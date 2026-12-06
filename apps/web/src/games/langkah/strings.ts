@@ -1,7 +1,8 @@
 /**
  * Every player-facing text of Langkah Maut (Indonesian, no em dash). Code stays English.
  */
-import type { Choice, Dir, FallWhy, Stage } from './logic';
+import type { Level } from '../common/level';
+import type { Choice, Cue, Dir, FallWhy, Stage } from './logic';
 
 export const ARROW: Record<Dir, string> = { up: '↑', right: '→', down: '↓', left: '←' };
 
@@ -22,6 +23,20 @@ export function cueWord(stage: Stage, d: Dir): string {
     default:
       return DIR_WORD[d];
   }
+}
+
+/** The word under a cue: special cues say what to do instead of the move. */
+export function cueWordOf(stage: Stage, c: Pick<Cue, 'dir' | 'kind'>): string {
+  if (c.kind === 'stop') return 'JANGAN!';
+  if (c.kind === 'flip') return 'TERBALIK!';
+  return cueWord(stage, c.dir);
+}
+
+/** A cue on the phone's preview: the arrow, or what a special cue asks. */
+export function cueGlyph(c: Pick<Cue, 'dir' | 'kind'>): string {
+  if (c.kind === 'stop') return 'JANGAN';
+  if (c.kind === 'flip') return `${ARROW[c.dir]} BALIK`;
+  return ARROW[c.dir];
 }
 
 export function formatSpeed(x: number): string {
@@ -118,6 +133,22 @@ export const STR = {
   totalCol: 'Total',
   stepsCol: 'Rekor',
   help: 'Tekan panah yang sama di HP tepat waktu. Salah arah atau terlambat = jatuh!',
+  helpBeat: (stop: boolean, flip: boolean) =>
+    [
+      'Tekan saat panah menyala terang, tepat di ketukan. Terlalu cepat atau terlambat = jatuh!',
+      stop ? 'Panah merah JANGAN: diam, jangan tekan apa pun.' : '',
+      flip ? 'Panah TERBALIK: tekan arah sebaliknya.' : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
+  levels: { santai: 'Santai', seru: 'Seru', gila: 'Gila' } satisfies Record<Level, string>,
+  held: 'TAHAN!',
+  streak: (n: number) => `${n} PAS BERUNTUN!`,
+  streakToast: (name: string, n: number) => `${name}: ${n} PAS beruntun!`,
+  finalGo: 'BABAK TERAKHIR!',
+  finalBanner: 'BABAK TERAKHIR: POIN GANDA!',
+  firstStop: 'AWAS! PANAH MERAH = JANGAN TEKAN',
+  firstFlip: 'PANAH TERBALIK! TEKAN ARAH SEBALIKNYA',
 
   /* Phone */
   phoneEyebrow: (i: number, stage: Stage) => `Babak ${i + 1} · ${STAGE_INFO[stage].name}`,
@@ -136,7 +167,8 @@ export const STR = {
   fellWhy: {
     wrong: 'Salah arah.',
     late: 'Terlambat.',
-    early: 'Terlalu cepat, laser belum dekat.',
+    early: 'Terlalu cepat, tunggu sampai tepat ketukannya.',
+    trap: 'Panahnya JANGAN, harusnya diam.',
   } satisfies Record<FallWhy, string>,
   nearRecord: (short: number, best: number) => `Kurang ${short} langkah dari rekormu (${best})`,
   newRecord: (steps: number) => `Rekor baru: ${steps} langkah!`,

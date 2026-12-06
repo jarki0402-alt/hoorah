@@ -1,13 +1,20 @@
 /**
  * Lantai Runtuh rules (pure, no rendering): seven rounds on one tile stage, each with its own
- * rule (Kotak acak, Angka, Warna, Simbol, Jangan diam, Gelombang, Gelap). Wrong tiles crumble
- * into the dark. Surviving a round scores 50, falling keeps points for the time survived, and
- * the fallen come back next round. The last round (Gelap) scores double. DORONG shoves the
- * nearest player in front, then rests 3 seconds (owner's decision 2026-11-22).
+ * rule (Kotak acak, Angka, Warna, Simbol, Jangan diam, Gelombang, Campur, Gelap). Wrong tiles
+ * crumble into the dark. Surviving a round scores 50 and the fallen come back next round. The last
+ * round (Gelap) scores double. DORONG shoves the nearest player in front, then rests 3 seconds
+ * (owner's decision 2026-11-22).
+ *
+ * Difficulty (PRD 6.6), see `LEVEL_RULES`: Santai keeps the classic lineup and numbers, and a fall
+ * still keeps points for the time survived. Seru and Gila drop the luck-only opener for a combined
+ * call round (Campur: colour and sum at once), shorten every countdown (more so in later rounds),
+ * leave fewer safe tiles, ask harder sums, speed the continuous rounds up, and a fall forfeits
+ * that round's points. Gila plays four calls per call round.
  */
 import type { Fruit, Look } from '@hoorah/protocol';
 import { rng, shuffle, type V3 } from '../../shared/kotak/math';
 import { KotakSim } from '../../shared/kotak/sim';
+import { LEVEL_DEFAULT, type Level } from '../common/level';
 import {
   COLOR_IDS,
   COLS,
@@ -15,6 +22,7 @@ import {
   colOf,
   colorLayout,
   makeSum,
+  mixLayout,
   numberLayout,
   ROWS,
   randomFaces,
@@ -25,14 +33,120 @@ import {
   spreadTiles,
   startTiles,
   symbolLayout,
+  TILE,
+  TILE_GAP,
   TILES,
   type TileFace,
   tileCenter,
   tileSolids,
 } from './arena';
 
-export const RULES = ['acak', 'angka', 'warna', 'simbol', 'diam', 'gelombang', 'gelap'] as const;
+export const RULES = ['acak', 'angka', 'warna', 'simbol', 'diam', 'gelombang', 'gelap', 'campur'] as const;
 export type Rule = (typeof RULES)[number];
+type CallRule = 'angka' | 'warna' | 'simbol' | 'campur' | 'gelap';
+
+/** Most rounds in a session (one per rule of the level's lineup). */
+export const MAX_ROUNDS = 7;
+
+/** One call round's plan: countdown and safe tiles per call, sum difficulty steps (Angka, Campur). */
+export interface CallPlan {
+  counts: readonly number[];
+  safe: readonly number[];
+  /** Gelap: seconds the safe tiles glow first. */
+  show?: readonly number[];
+  sums?: readonly number[];
+}
+
+/** The numbers a difficulty level changes. */
+export interface LevelRules {
+  lineup: readonly Rule[];
+  calls: Readonly<Record<CallRule, CallPlan>>;
+  /** Fewest safe tiles a call leaves. */
+  minSafe: number;
+  /** Gelap leaves at least one safe tile per this many players. */
+  darkShare: number;
+  /** Countdowns shrink by up to this fraction towards the last round. */
+  lateSqueeze: number;
+  /** A fall keeps points for the time survived (Santai) or forfeits the round (Seru, Gila). */
+  fallKeeps: boolean;
+  /** Decoy numbers lean on answer ± 1. */
+  nearDecoys: boolean;
+  /** Kotak acak: seconds between waves at the start and how much they speed up; tiles per wave; warning. */
+  random: { gap: number; gapDrop: number; tiles: number; tilesAdd: number; warn: number };
+  /** Jangan diam: standing longer than this cracks the tile; crack warning; random drops per 3 s. */
+  still: { limit: number; warn: number; drops: number };
+  /** Gelombang: seconds between waves at the start and how much they speed up; warning. */
+  wave: { gap: number; gapDrop: number; warn: number };
+}
+
+export const LEVEL_RULES: Readonly<Record<Level, LevelRules>> = {
+  santai: {
+    lineup: ['acak', 'angka', 'warna', 'simbol', 'diam', 'gelombang', 'gelap'],
+    calls: {
+      angka: { counts: [7, 6, 5], safe: [6, 5, 4], sums: [0, 0, 1] },
+      warna: { counts: [5, 4.5, 4], safe: [8, 6, 5] },
+      simbol: { counts: [5, 4.5, 4], safe: [8, 6, 5] },
+      campur: { counts: [7, 6.5, 6], safe: [5, 4, 4], sums: [0, 1, 1] },
+      gelap: { counts: [2.6, 2.3, 2], show: [2.2, 1.8, 1.5], safe: [6, 5, 4] },
+    },
+    minSafe: 3,
+    darkShare: 2,
+    lateSqueeze: 0,
+    fallKeeps: true,
+    nearDecoys: false,
+    random: { gap: 2.6, gapDrop: 1.3, tiles: 3, tilesAdd: 5, warn: 1.1 },
+    still: { limit: 0.9, warn: 0.65, drops: 2 },
+    wave: { gap: 3.8, gapDrop: 1.4, warn: 1.4 },
+  },
+  seru: {
+    lineup: ['warna', 'simbol', 'angka', 'diam', 'gelombang', 'campur', 'gelap'],
+    calls: {
+      angka: { counts: [6.5, 6, 5.5], safe: [5, 4, 3], sums: [1, 2, 3] },
+      warna: { counts: [4, 3.5, 3], safe: [6, 5, 4] },
+      simbol: { counts: [4.2, 3.8, 3.2], safe: [6, 5, 4] },
+      campur: { counts: [6, 5.5, 5], safe: [4, 3, 3], sums: [2, 3, 4] },
+      gelap: { counts: [2.4, 2.1, 1.8], show: [1.8, 1.5, 1.2], safe: [5, 4, 3] },
+    },
+    minSafe: 3,
+    darkShare: 3,
+    lateSqueeze: 0.1,
+    fallKeeps: false,
+    nearDecoys: false,
+    random: { gap: 2.3, gapDrop: 1.2, tiles: 4, tilesAdd: 6, warn: 0.95 },
+    still: { limit: 0.8, warn: 0.55, drops: 3 },
+    wave: { gap: 3.5, gapDrop: 1.4, warn: 1.3 },
+  },
+  gila: {
+    lineup: ['warna', 'simbol', 'angka', 'diam', 'gelombang', 'campur', 'gelap'],
+    calls: {
+      angka: { counts: [6, 5.5, 5, 4.5], safe: [4, 3, 3, 2], sums: [3, 5, 6, 7] },
+      warna: { counts: [3, 2.7, 2.4, 2.1], safe: [5, 4, 3, 3] },
+      simbol: { counts: [3.2, 2.9, 2.6, 2.3], safe: [4, 4, 3, 2] },
+      campur: { counts: [5.5, 5, 4.5, 4], safe: [3, 3, 2, 2], sums: [3, 4, 5, 6] },
+      gelap: { counts: [2.2, 1.9, 1.7, 1.5], show: [1.4, 1.2, 1, 0.9], safe: [4, 3, 3, 2] },
+    },
+    minSafe: 2,
+    darkShare: 3,
+    lateSqueeze: 0.12,
+    fallKeeps: false,
+    nearDecoys: true,
+    random: { gap: 2, gapDrop: 1.1, tiles: 5, tilesAdd: 7, warn: 0.8 },
+    still: { limit: 0.7, warn: 0.5, drops: 4 },
+    wave: { gap: 3.2, gapDrop: 1.3, warn: 1.15 },
+  },
+};
+
+/**
+ * The rules of a session of `n` rounds on `level`: the full lineup, or a shorter one that keeps
+ * the dark final (and on Seru and Gila the combined round just before it).
+ */
+export function lineupFor(level: Level, n: number): Rule[] {
+  const full = LEVEL_RULES[level].lineup;
+  const k = Math.max(1, Math.min(full.length, Math.floor(n)));
+  if (k >= full.length) return [...full];
+  if (level !== 'santai' && k >= 3) return [...full.slice(0, k - 2), 'campur', 'gelap'];
+  return [...full.slice(0, k - 1), 'gelap'];
+}
 
 export interface PlayerInfo {
   id: number;
@@ -57,6 +171,8 @@ export const TIMING = {
   pushCredit: 2.5,
   /** Moved off a tile this long before it fell: a near miss (s). */
   nearMiss: 0.5,
+  /** Fell this close to a safe tile's edge: "Hampir!" (m). */
+  almost: 0.9,
   /** Continuous rounds last this long (s). */
   continuous: 34,
 } as const;
@@ -92,6 +208,10 @@ export interface Stats {
   distance: number;
   /** Survived the final round. */
   finalSurvivor: boolean;
+  /** Falls that missed a safe tile by a hair. */
+  almosts: number;
+  /** Longest run of rounds survived in a row. */
+  bestStreak: number;
 }
 
 export interface Contestant extends PlayerInfo {
@@ -103,6 +223,10 @@ export interface Contestant extends PlayerInfo {
   /** Sim time when the last push happened (cooldown), -Infinity = never. */
   pushedAt: number;
   stats: Stats;
+  /** Rounds survived in a row (0 after a fall). */
+  streak: number;
+  /** The last fall missed a safe tile by this many seconds of running, or null (not close, shoved). */
+  almost: number | null;
 }
 
 export type RuntuhEvent =
@@ -119,6 +243,10 @@ export type RuntuhEvent =
   | { k: 'fall'; id: number; at: V3; by: number | null }
   | { k: 'push'; id: number; target: number | null }
   | { k: 'nearMiss'; id: number; gap: number }
+  /** Fell this many seconds of running short of a safe tile. */
+  | { k: 'almost'; id: number; late: number }
+  /** The last call of a call round (Seru and Gila announce it). */
+  | { k: 'lastCall' }
   | { k: 'roundEnd'; no: number; points: Map<number, number> }
   | { k: 'final' }
   | { k: 'done' };
@@ -136,17 +264,23 @@ const newStats = (): Stats => ({
   nearMisses: 0,
   distance: 0,
   finalSurvivor: false,
+  almosts: 0,
+  bestStreak: 0,
 });
 
 export interface MatchOptions {
   players: PlayerInfo[];
   rounds?: number;
   seed: number;
+  /** Difficulty picked on the main screen (default Seru). */
+  level?: Level;
 }
 
 export class RuntuhMatch {
   readonly players: Contestant[];
   readonly rules: Rule[];
+  readonly level: Level;
+  readonly tuning: LevelRules;
   readonly sim: KotakSim;
   readonly rnd: () => number;
   round = 0;
@@ -172,15 +306,18 @@ export class RuntuhMatch {
   private events: RuntuhEvent[] = [];
   private nextWave = 0;
   private lastSecond = -1;
-  private readonly onTile = new Map<number, { tile: number; since: number; last: number; leftAt: number }>();
+  private readonly onTile = new Map<
+    number,
+    { tile: number; since: number; last: number; leftAt: number; x: number; z: number }
+  >();
   private readonly shovedBy = new Map<number, { by: number; t: number }>();
   private readonly fellAt = new Map<number, number>();
 
   constructor(opts: MatchOptions) {
     this.rnd = rng(opts.seed);
-    const n = Math.max(1, Math.min(RULES.length, Math.floor(opts.rounds ?? RULES.length)));
-    // Fewer rounds keep the opener and the dark final.
-    this.rules = n >= RULES.length ? [...RULES] : [...RULES.slice(0, n - 1), 'gelap'];
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    this.tuning = LEVEL_RULES[this.level];
+    this.rules = lineupFor(this.level, opts.rounds ?? MAX_ROUNDS);
     this.players = opts.players.map((p) => this.makeContestant(p));
     this.sim = new KotakSim({ speed: 5.4, killY: -3, crowd: 1, stun: 0.55 });
     for (const def of tileSolids()) this.sim.addSolid(def);
@@ -194,7 +331,16 @@ export class RuntuhMatch {
   }
 
   private makeContestant(p: PlayerInfo): Contestant {
-    return { ...p, rounds: [], total: 0, out: false, pushedAt: -Infinity, stats: newStats() };
+    return {
+      ...p,
+      rounds: [],
+      total: 0,
+      out: false,
+      pushedAt: -Infinity,
+      stats: newStats(),
+      streak: 0,
+      almost: null,
+    };
   }
 
   get rule(): Rule {
@@ -331,6 +477,7 @@ export class RuntuhMatch {
     const spots = shuffle(startTiles(this.players.length), this.rnd);
     this.players.forEach((p, i) => {
       p.out = false;
+      p.almost = null;
       const c = tileCenter(spots[i % spots.length] ?? 0);
       this.sim.place(p.id, { x: c.x, y: 0, z: c.z }, 0, 999);
     });
@@ -343,40 +490,32 @@ export class RuntuhMatch {
     this.events.push({ k: 'round', no, rule: this.rule });
   }
 
+  /** Countdowns shrink towards the last round on Seru and Gila (three-act curve). */
+  get squeeze(): number {
+    const late = this.rules.length > 1 ? this.round / (this.rules.length - 1) : 1;
+    return 1 - this.tuning.lateSqueeze * late;
+  }
+
   private planCalls(): Call[] {
+    const rule = this.rule;
+    if (rule !== 'angka' && rule !== 'warna' && rule !== 'simbol' && rule !== 'campur' && rule !== 'gelap')
+      return [];
+    const plan = this.tuning.calls[rule];
     const n = this.players.length;
-    const atLeast = (k: number) => Math.max(3, Math.min(k, TILES - 4));
-    switch (this.rule) {
-      case 'angka':
-        return [7, 6, 5].map((count, i) => ({
-          count,
-          show: 0,
-          sum: makeSum(i, this.rnd),
-          targets: spreadTiles(atLeast([6, 5, 4][i]!), this.rnd),
-        }));
-      case 'warna':
-        return [5, 4.5, 4].map((count, i) => ({
-          count,
-          show: 0,
-          color: COLOR_IDS[Math.floor(this.rnd() * COLOR_IDS.length)]!,
-          targets: spreadTiles(atLeast([8, 6, 5][i]!), this.rnd),
-        }));
-      case 'simbol':
-        return [5, 4.5, 4].map((count, i) => ({
-          count,
-          show: 0,
-          symbol: SYMBOL_IDS[Math.floor(this.rnd() * SYMBOL_IDS.length)]!,
-          targets: spreadTiles(atLeast([8, 6, 5][i]!), this.rnd),
-        }));
-      case 'gelap':
-        return [0, 1, 2].map((i) => ({
-          count: [2.6, 2.3, 2][i]!,
-          show: [2.2, 1.8, 1.5][i]!,
-          targets: spreadTiles(atLeast(Math.max([6, 5, 4][i]!, Math.ceil(n / 2))), this.rnd),
-        }));
-      default:
-        return [];
-    }
+    const floor = rule === 'gelap' ? Math.ceil(n / this.tuning.darkShare) : 0;
+    const safe = (k: number) => Math.max(this.tuning.minSafe, floor, Math.min(k, TILES - 4));
+    const pick = <T>(list: readonly T[]) => list[Math.floor(this.rnd() * list.length)]!;
+    return plan.counts.map((count, i) => {
+      const call: Call = {
+        count: rule === 'gelap' ? count : Math.round(count * this.squeeze * 10) / 10,
+        show: plan.show?.[i] ?? 0,
+        targets: spreadTiles(safe(plan.safe[i]!), this.rnd),
+      };
+      if (rule === 'warna' || rule === 'campur') call.color = pick(COLOR_IDS);
+      if (rule === 'simbol') call.symbol = pick(SYMBOL_IDS);
+      if (rule === 'angka' || rule === 'campur') call.sum = makeSum(plan.sums?.[i] ?? 0, this.rnd);
+      return call;
+    });
   }
 
   /** The call being played, if any. */
@@ -501,8 +640,13 @@ export class RuntuhMatch {
       const tile = b.ground >= 0 ? (this.sim.solids[b.ground]?.def.tag ?? -1) : -1;
       const cur = this.onTile.get(b.id);
       if (!cur) {
-        this.onTile.set(b.id, { tile, since: t, last: -1, leftAt: -Infinity });
+        this.onTile.set(b.id, { tile, since: t, last: -1, leftAt: -Infinity, x: b.pos.x, z: b.pos.z });
         continue;
+      }
+      if (b.ground >= 0) {
+        // Last spot with ground underfoot ("Hampir!" measures from here).
+        cur.x = b.pos.x;
+        cur.z = b.pos.z;
       }
       if (tile !== cur.tile && tile >= 0) {
         if (cur.tile >= 0) {
@@ -529,24 +673,26 @@ export class RuntuhMatch {
   private ruleRandom(): void {
     const k = Math.min(1, this.phaseT / TIMING.continuous);
     if (this.phaseT < this.nextWave) return;
-    this.nextWave = this.phaseT + 2.6 - 1.3 * k;
-    const n = Math.round(3 + 5 * k);
+    const r = this.tuning.random;
+    this.nextWave = this.phaseT + r.gap - r.gapDrop * k;
+    const n = Math.round(r.tiles + r.tilesAdd * k);
     const pick = shuffle(this.solidTiles(), this.rnd).slice(0, n);
-    this.dropTiles(pick, 1.1 - 0.25 * k, 2.6);
+    this.dropTiles(pick, r.warn - 0.25 * k, 2.6);
     this.events.push({ k: 'wave', tiles: pick });
   }
 
   /** Jangan diam: a tile you stand on too long cracks; a few random tiles fall too. */
   private ruleStill(): void {
     const t = this.sim.t;
+    const still = this.tuning.still;
     for (const [id, s] of this.onTile) {
       if (s.tile < 0 || this.player(id)?.out !== false) continue;
       const solid = this.sim.solids[s.tile];
-      if (solid?.state === 'solid' && t - s.since > 0.9) this.sim.crumble(s.tile, 0.65, 3.5);
+      if (solid?.state === 'solid' && t - s.since > still.limit) this.sim.crumble(s.tile, still.warn, 3.5);
     }
     if (this.phaseT >= this.nextWave) {
       this.nextWave = this.phaseT + 3;
-      if (this.phaseT > 1) this.dropTiles(shuffle(this.solidTiles(), this.rnd).slice(0, 2), 0.9, 3);
+      if (this.phaseT > 1) this.dropTiles(shuffle(this.solidTiles(), this.rnd).slice(0, still.drops), 0.9, 3);
     }
   }
 
@@ -554,12 +700,13 @@ export class RuntuhMatch {
   private ruleWave(): void {
     if (this.phaseT < this.nextWave) return;
     const k = Math.min(1, this.phaseT / TIMING.continuous);
-    this.nextWave = this.phaseT + 3.8 - 1.4 * k;
+    const w = this.tuning.wave;
+    this.nextWave = this.phaseT + w.gap - w.gapDrop * k;
     const side = Math.floor(this.rnd() * 4);
     const horizontal = side < 2;
     const lines = horizontal ? COLS : ROWS;
     const depth = horizontal ? 3 + (k > 0.5 ? 1 : 0) : 2 + (k > 0.6 ? 1 : 0);
-    const warn = 1.4 - 0.4 * k;
+    const warn = w.warn - 0.4 * k;
     const tiles: number[] = [];
     for (let i = 0; i < TILES; i++) {
       const line = horizontal ? colOf(i) : rowOf(i);
@@ -581,9 +728,11 @@ export class RuntuhMatch {
       return;
     }
     // Lay the stage out so exactly the targets answer the call.
-    if (c.color) this.faces = colorLayout(this.faces, c.color, c.targets, this.rnd);
+    if (c.color && c.sum) this.faces = mixLayout(this.faces, c.color, c.sum.answer, c.targets, this.rnd);
+    else if (c.color) this.faces = colorLayout(this.faces, c.color, c.targets, this.rnd);
     else if (c.symbol) this.faces = symbolLayout(this.faces, c.symbol, c.targets, this.rnd);
-    else if (c.sum) this.faces = numberLayout(this.faces, c.sum.answer, c.targets, this.rnd);
+    else if (c.sum)
+      this.faces = numberLayout(this.faces, c.sum.answer, c.targets, this.rnd, this.tuning.nearDecoys);
     this.faceVersion++;
     if (this.rule === 'gelap') {
       this.dark = true;
@@ -595,6 +744,8 @@ export class RuntuhMatch {
     }
     this.lastSecond = -1;
     this.events.push({ k: 'call', index: this.callIndex, call: c });
+    if (this.level !== 'santai' && this.calls.length > 1 && this.callIndex === this.calls.length - 1)
+      this.events.push({ k: 'lastCall' });
   }
 
   private ruleCalls(dt: number): void {
@@ -674,14 +825,40 @@ export class RuntuhMatch {
       if (pusher) pusher.stats.knockouts++;
     }
     this.events.push({ k: 'fall', id, at: { ...b.pos }, by });
+    // "Hampir!": not shoved, and the last spot with ground underfoot was a hair from a safe tile.
+    const spot = this.onTile.get(id);
+    const gap = by === null && spot ? this.gapToSafe(spot.x, spot.z) : Infinity;
+    if (gap > 0 && gap <= TIMING.almost) {
+      const late = gap / this.sim.tuning.speed;
+      p.almost = late;
+      p.stats.almosts++;
+      this.events.push({ k: 'almost', id, late });
+    }
   }
 
-  /** Points a player has so far this round (fallen: kept; standing: survival points). */
+  /** Metres from (x, z) to the nearest tile that is safe right now (0 = on one, Infinity = none). */
+  gapToSafe(x: number, z: number): number {
+    const c = this.call;
+    const inCall = c && this.callStage === 'drop';
+    const safe = inCall ? c.targets : this.solidTiles();
+    const half = TILE / 2 - TILE_GAP / 2;
+    let best = Infinity;
+    for (const i of safe) {
+      if (this.sim.solids[i]?.state === 'gone') continue;
+      const t = tileCenter(i);
+      const dx = Math.max(0, Math.abs(x - t.x) - half);
+      const dz = Math.max(0, Math.abs(z - t.z) - half);
+      best = Math.min(best, Math.hypot(dx, dz));
+    }
+    return best;
+  }
+
+  /** Points a player has so far this round (standing: survival points; fallen: Santai keeps some). */
   roundPoints(p: Contestant): number {
     const m = this.multiplier;
     if (!p.out) return SURVIVE_POINTS * m;
     const at = this.fellAt.get(p.id);
-    if (at === undefined) return 0;
+    if (at === undefined || !this.tuning.fallKeeps) return 0;
     const k = Math.max(0, Math.min(1, at / Math.max(1, this.roundLength)));
     return (10 + Math.round((30 * k) / 5) * 5) * m;
   }
@@ -696,8 +873,10 @@ export class RuntuhMatch {
       points.set(p.id, pts);
       if (!p.out) {
         p.stats.survived++;
+        p.streak++;
+        p.stats.bestStreak = Math.max(p.stats.bestStreak, p.streak);
         if (this.isFinal) p.stats.finalSurvivor = true;
-      }
+      } else if (!late) p.streak = 0;
     }
     for (const p of this.players) this.sim.setMove(p.id, 0, 0);
     this.dark = false;

@@ -66,6 +66,9 @@ export interface Duck {
 /** Sounds that duck the music, with how deep and how long. */
 export const DUCKS: Readonly<Record<string, Duck>> = {
   weker: { depth: 0.45, hold: 0.95 },
+  // Promo break logo and Pass card sit over the ad song.
+  'ad-jingle': { depth: 0.45, hold: 1.1 },
+  'ad-pass': { depth: 0.6, hold: 2.2 },
   gong: { depth: 0.35, hold: 1.4 },
   rooster: { depth: 0.4, hold: 2.4 },
   bell: { depth: 0.5, hold: 0.9 },

@@ -9,21 +9,26 @@
  */
 import { type Fruit, type Look, type PlayerInfo, sameLook, u16Delta } from '@hoorah/protocol';
 import type { GameAward, GameResult } from '@hoorah/sdk';
+import { LEVEL_DEFAULT, type Level } from '../common/level';
+import { type Act, actOf, type LevelRules, perAct, type RaceRules, rulesFor, SONG_BPM } from './rules';
 import { STR } from './strings';
+import { TempoMap } from './tempo';
 
-/** Tempo of the hop rhythm. The `karung` song plays at the same tempo. */
-export const BPM = 98;
+/** Written tempo of the `karung` song; races on Santai (and Seru's first) stay on it. */
+export const BPM = SONG_BPM;
 export const BEAT_MS = 60_000 / BPM;
 
 export type Phase = 'waiting' | 'countdown' | 'race' | 'raceEnd' | 'standings' | 'matchEnd' | 'done';
-export type HopKind = 'none' | 'long' | 'short' | 'super' | 'stumble';
+/** `leap`: the double hop over a hole. */
+export type HopKind = 'none' | 'long' | 'short' | 'super' | 'leap' | 'stumble';
+/** Why a racer went down: mashing, tapping on a rest beat, or falling into a hole. */
+export type StumbleReason = 'mash' | 'rest' | 'hole';
 
 export interface Tuning {
   /** Simulation step for phases. */
   stepMs: number;
   /** Delay after the game becomes ready before the first countdown. */
   startDelayMs: number;
-  beatMs: number;
   /** Beats per countdown number (3, 2, 1); the race starts on beat 3 * countBeats. */
   countBeats: number;
   /** Time from the countdown call until beat 0 (music scheduling plus output latency). */
@@ -42,14 +47,17 @@ export interface Tuning {
   longHop: number;
   shortHop: number;
   superHop: number;
-  /** A tap within this many ms of a beat is on the beat. */
-  beatWindowMs: number;
+  /** A hole is jumped from this close (metres): from here only a double hop gets you over. */
+  holeEdge: number;
+  /** A clean double hop lands this far past the hole. */
+  leapPast: number;
+  /** How long after the second tap's window we wait for a late frame before calling a fall. */
+  leapGraceMs: number;
   /**
    * Mashing makes the racer stumble: two taps closer than this fraction of a beat, or two taps
    * that belong to the same beat (nearest beat), e.g. tapping at double tempo.
    */
   mashBeats: number;
-  stumbleMs: number;
   /** Every n-th on-beat hop in a row is a super hop. */
   superEvery: number;
   /** Air time of a hop (also used to time the exact moment a hop crosses the line). */
@@ -67,14 +75,14 @@ export interface Tuning {
 }
 
 /**
- * Track 50 m: a perfect rhythm (1 + 1 + 2.2 m every 3 beats) finishes in ~36 beats (22 s), a
- * decent one in ~30-35 s, someone who taps off the beat (0.4 m per hop) would need over a minute,
- * so the first-finisher grace usually ends the race.
+ * Track 50 m: a perfect rhythm (1 + 1 + 2.2 m every 3 beats) finishes in ~36 beats (22 s at the
+ * song's 98 bpm), a decent one in ~30-35 s, someone who taps off the beat (0.4 m per hop) would
+ * need over a minute, so the first-finisher grace usually ends the race. Tempo, beat window,
+ * tumble length, rests and holes come from the level (rules.ts).
  */
 export const DEFAULT_TUNING: Tuning = {
   stepMs: 10,
   startDelayMs: 800,
-  beatMs: BEAT_MS,
   countBeats: 2,
   musicLeadMs: 90,
   raceMs: 60_000,
@@ -87,9 +95,10 @@ export const DEFAULT_TUNING: Tuning = {
   longHop: 1,
   shortHop: 0.4,
   superHop: 2.2,
-  beatWindowMs: 110,
+  holeEdge: 1,
+  leapPast: 1.2,
+  leapGraceMs: 400,
   mashBeats: 0.35,
-  stumbleMs: 1_500,
   superEvery: 3,
   hopMs: 380,
   maxTapLagMs: 2_000,
@@ -131,6 +140,18 @@ export interface Racer {
   raceOnBeat: number;
   raceSupers: number;
   raceStumbles: number;
+  /** Holes cleared and holes fallen into this race. */
+  raceLeaps: number;
+  raceFalls: number;
+  /** Taps on rest beats this race. */
+  raceRestHits: number;
+  /** Server time the second tap of a double hop is due, NaN when not jumping. */
+  leapDue: number;
+  /** Beat of the first tap of that double hop and the hole being jumped. */
+  leapBeat: number;
+  leapHole: number;
+  /** Server time of the latest near miss ("Hampir!"), -Infinity when none. */
+  nearAt: number;
   /** Server times of recent taps (newest last), for the tap rate on the phone. */
   recent: number[];
   /* whole match */
@@ -142,6 +163,8 @@ export interface Racer {
   supers: number;
   stumbles: number;
   maxStreak: number;
+  leaps: number;
+  falls: number;
 }
 
 export type MatchEvent =
@@ -149,7 +172,9 @@ export type MatchEvent =
   | { type: 'waiting' }
   | { type: 'countdown'; race: number; anchor: number }
   | { type: 'count'; value: number }
-  | { type: 'go'; race: number }
+  | { type: 'go'; race: number; bpm: number }
+  | { type: 'faster'; bpm: number }
+  | { type: 'fall'; id: number }
   | { type: 'finish'; id: number; place: number; close: boolean }
   | { type: 'lastCall' }
   | { type: 'warning' }
@@ -170,6 +195,12 @@ export interface HopResult {
   offset: number;
   /** This hop crossed the finish line. */
   finished: boolean;
+  /** Missed the beat window by a hair ("Hampir!"). */
+  near: boolean;
+  /** First tap of a double hop landed: the second is due at this server time (NaN otherwise). */
+  leapDue: number;
+  /** Why a `stumble` happened. */
+  reason: StumbleReason | null;
 }
 
 const NO_EVENTS: readonly MatchEvent[] = [];
@@ -190,7 +221,15 @@ export function pointsFor(place: number, moved: boolean, table = DEFAULT_TUNING.
 
 export class KarungMatch {
   readonly tuning: Tuning;
+  readonly level: Level;
+  readonly rules: LevelRules;
   readonly totalRaces: number;
+  /** Escalation act of the current race, fixed when its countdown starts. */
+  act: Act = 1;
+  /** Beat grid of the current race (tempo steps and rests). */
+  tempo: TempoMap;
+  /** Hole distances of the current race. */
+  holes: readonly number[] = [];
 
   phase: Phase = 'waiting';
   phaseStart = 0;
@@ -218,6 +257,8 @@ export class KarungMatch {
   private readonly racers = new Map<number, Racer>();
   private joinCounter = 0;
   private warned = false;
+  /** Tempo step already announced this race. */
+  private tempoStep = 0;
   private frozenElapsed = 0;
   private events: MatchEvent[] = [];
   private readonly result: HopResult = {
@@ -228,11 +269,43 @@ export class KarungMatch {
     streak: 0,
     offset: Number.NaN,
     finished: false,
+    near: false,
+    leapDue: Number.NaN,
+    reason: null,
   };
 
-  constructor(opts: { rounds?: number; tuning?: Partial<Tuning> } = {}) {
+  constructor(
+    opts: { rounds?: number; level?: Level; rules?: Partial<LevelRules>; tuning?: Partial<Tuning> } = {},
+  ) {
     this.tuning = { ...DEFAULT_TUNING, ...opts.tuning };
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    this.rules = { ...rulesFor(this.level), ...opts.rules };
     this.totalRaces = parseRounds(opts.rounds ?? 3);
+    this.tempo = this.makeTempo(0, this.raceRules);
+  }
+
+  /** Rules of the current race (its act). */
+  get raceRules(): RaceRules {
+    return perAct(this.rules.races, this.act);
+  }
+
+  get beatWindow(): number {
+    return this.rules.beatWindowMs;
+  }
+
+  private makeTempo(anchor: number, race: RaceRules): TempoMap {
+    return new TempoMap(anchor, 3 * this.tuning.countBeats, {
+      startBpm: race.startBpm,
+      endBpm: race.endBpm,
+      stepBpm: race.stepBpm,
+      stepBeats: this.rules.stepBeats,
+      rests: race.rests,
+    });
+  }
+
+  /** Length of one countdown number (ms), at the race's start tempo. */
+  get countStepMs(): number {
+    return this.tuning.countBeats * this.tempo.beatMsAt(0);
   }
 
   /* ------------------------------------------------------------------ players */
@@ -300,6 +373,13 @@ export class KarungMatch {
       raceOnBeat: 0,
       raceSupers: 0,
       raceStumbles: 0,
+      raceLeaps: 0,
+      raceFalls: 0,
+      raceRestHits: 0,
+      leapDue: Number.NaN,
+      leapBeat: 0,
+      leapHole: 0,
+      nearAt: Number.NEGATIVE_INFINITY,
       recent: [],
       points: 0,
       wins: 0,
@@ -309,6 +389,8 @@ export class KarungMatch {
       supers: 0,
       stumbles: 0,
       maxStreak: 0,
+      leaps: 0,
+      falls: 0,
     };
   }
 
@@ -364,7 +446,7 @@ export class KarungMatch {
         if (now >= tu.startDelayMs && this.connectedCount() >= 2) this.startCountdown(now);
         return;
       case 'countdown': {
-        const k = Math.floor((now - this.countStart) / (tu.countBeats * tu.beatMs));
+        const k = Math.floor((now - this.countStart) / this.countStepMs);
         const value = 3 - Math.max(0, k);
         if (value >= 1) {
           if (value !== this.countValue) {
@@ -434,6 +516,11 @@ export class KarungMatch {
       r.raceOnBeat = 0;
       r.raceSupers = 0;
       r.raceStumbles = 0;
+      r.raceLeaps = 0;
+      r.raceFalls = 0;
+      r.raceRestHits = 0;
+      r.leapDue = Number.NaN;
+      r.nearAt = Number.NEGATIVE_INFINITY;
       r.recent.length = 0;
     }
     this.firstFinishT = null;
@@ -443,7 +530,12 @@ export class KarungMatch {
     this.countValue = 3;
     this.countStart = now + tu.musicLeadMs;
     this.anchor = Math.round(this.serverAt(now) + tu.musicLeadMs);
-    this.raceStartServer = this.anchor + 3 * tu.countBeats * tu.beatMs;
+    this.act = actOf(this.race, this.totalRaces);
+    const race = this.raceRules;
+    this.holes = race.holes.filter((h) => h > tu.holeEdge && h < tu.trackLength - tu.holeEdge);
+    this.tempo = this.makeTempo(this.anchor, race);
+    this.tempoStep = 0;
+    this.raceStartServer = this.tempo.startAt;
     this.emit({ type: 'roster' });
     this.emit({ type: 'countdown', race: this.race, anchor: this.anchor });
     this.emit({ type: 'count', value: 3 });
@@ -463,12 +555,25 @@ export class KarungMatch {
     this.raceStartT = now;
     this.countValue = 0;
     for (const r of this.field()) r.races++;
-    this.emit({ type: 'go', race: this.race });
+    this.emit({ type: 'go', race: this.race, bpm: this.tempo.bpmAt(this.raceStartServer) });
   }
 
   private checkRace(now: number): void {
     const tu = this.tuning;
     const elapsed = now - this.raceStartT;
+    const server = this.serverAt(now);
+    const step = this.tempo.stepAt(server);
+    if (step > this.tempoStep) {
+      this.tempoStep = step;
+      this.emit({ type: 'faster', bpm: this.tempo.bpmAt(server) });
+    }
+    // A double hop whose second tap never came: down into the hole.
+    for (const r of this.racers.values()) {
+      if (!Number.isNaN(r.leapDue) && server > r.leapDue + this.beatWindow + tu.leapGraceMs) {
+        this.fall(r, r.leapDue + this.beatWindow);
+        this.emit({ type: 'fall', id: r.id });
+      }
+    }
     let racing = 0;
     let connected = 0;
     for (const r of this.racers.values()) {
@@ -550,8 +655,8 @@ export class KarungMatch {
 
   /** Beat index nearest to server time `at`, and how far from it the time is. */
   beatOf(at: number): { beat: number; offset: number } {
-    const beat = Math.round((at - this.anchor) / this.tuning.beatMs);
-    return { beat, offset: at - (this.anchor + beat * this.tuning.beatMs) };
+    const beat = Math.round(this.tempo.beatAt(at));
+    return { beat, offset: at - this.tempo.timeOf(beat) };
   }
 
   /**
@@ -569,6 +674,9 @@ export class KarungMatch {
     res.streak = 0;
     res.offset = Number.NaN;
     res.finished = false;
+    res.near = false;
+    res.leapDue = Number.NaN;
+    res.reason = null;
     const r = this.racers.get(id);
     if (!r || r.gone) return res;
     const counter = taps & 0xffff;
@@ -578,11 +686,12 @@ export class KarungMatch {
     if (this.phase !== 'race' || r.lane === null || r.finishAt !== null) return res;
     res.from = r.dist;
     res.to = r.dist;
+    const window = this.beatWindow;
     const lag = server - atMs;
     const trusted = lag <= tu.maxTapLagMs && lag >= -tu.maxTapLeadMs;
     const at = trusted ? atMs : server;
     // A false start before the go beat does nothing.
-    if (at < this.raceStartServer - tu.beatWindowMs) return res;
+    if (at < this.raceStartServer - window) return res;
     r.recent.push(at);
     if (r.recent.length > RECENT_MAX) r.recent.shift();
     const { beat, offset } = this.beatOf(at);
@@ -594,18 +703,43 @@ export class KarungMatch {
     }
     // Still on the ground after a tumble: taps only count toward the next mash check.
     if (at < r.stumbleUntil) return res;
-    if (delta > 1 || sameBeat || sinceLast < tu.mashBeats * tu.beatMs) {
-      r.stumbleUntil = at + tu.stumbleMs;
-      r.streak = 0;
-      r.raceStumbles++;
-      r.stumbles++;
+    // The second tap of a double hop: on the half beat clears the hole, anything else drops in.
+    if (!Number.isNaN(r.leapDue)) {
+      if (trusted && delta === 1 && Math.abs(at - r.leapDue) <= window) return this.leap(r, at, res);
+      this.fall(r, at);
       res.kind = 'stumble';
+      res.reason = 'hole';
+      return res;
+    }
+    if (delta > 1 || sameBeat || sinceLast < tu.mashBeats * this.tempo.beatMsAt(beat)) {
+      this.trip(r, at, 'mash', res);
       return res;
     }
     res.offset = offset;
+    const onBeat = trusted && Math.abs(offset) <= window;
+    if (onBeat && this.tempo.isRest(beat)) {
+      r.raceRestHits++;
+      this.trip(r, at, 'rest', res);
+      return res;
+    }
+    const hole = this.holeAhead(r);
+    if (hole !== null) {
+      if (!onBeat) {
+        this.fall(r, at);
+        res.kind = 'stumble';
+        res.reason = 'hole';
+        return res;
+      }
+      // Crouch on the beat; the second tap is due half a beat later.
+      r.leapBeat = beat;
+      r.leapHole = hole;
+      r.leapDue = this.tempo.timeOf(beat) + this.tempo.beatMsAt(beat) / 2;
+      res.leapDue = r.leapDue;
+      return res;
+    }
     let hop: number;
-    if (trusted && Math.abs(offset) <= tu.beatWindowMs) {
-      r.streak = r.streak > 0 && r.lastBeat === beat - 1 ? r.streak + 1 : 1;
+    if (onBeat) {
+      r.streak = r.streak > 0 && r.lastBeat === this.tempo.prevNote(beat) ? r.streak + 1 : 1;
       r.lastBeat = beat;
       r.raceOnBeat++;
       r.onBeat++;
@@ -623,12 +757,41 @@ export class KarungMatch {
       r.streak = 0;
       hop = tu.shortHop;
       res.kind = 'short';
+      if (trusted && Math.abs(offset) <= window + this.rules.nearMissMs && !this.tempo.isRest(beat)) {
+        res.near = true;
+        r.nearAt = at;
+      }
     }
+    return this.land(r, at, this.clampToHole(r.dist, r.dist + hop), res);
+  }
+
+  /** A clean double hop: over the hole, the streak goes on. */
+  private leap(r: Racer, at: number, res: HopResult): HopResult {
+    const beat = r.leapBeat;
+    // Both taps belong to the crouch beat, so a tap on the next beat is not "two on one beat".
+    r.lastTapBeat = beat;
+    r.streak = r.streak > 0 && r.lastBeat === this.tempo.prevNote(beat) ? r.streak + 1 : 1;
+    r.lastBeat = beat;
+    r.raceOnBeat++;
+    r.onBeat++;
+    r.raceLeaps++;
+    r.leaps++;
+    if (r.streak > r.maxStreak) r.maxStreak = r.streak;
+    res.kind = 'leap';
+    res.offset = at - r.leapDue;
+    r.leapDue = Number.NaN;
+    return this.land(r, at, this.clampToHole(r.leapHole, r.leapHole + this.tuning.leapPast), res);
+  }
+
+  /** Move the racer to `to` and handle crossing the line. */
+  private land(r: Racer, at: number, to: number, res: HopResult): HopResult {
+    const tu = this.tuning;
     r.hops++;
     const from = r.dist;
-    r.dist = from + hop;
+    const hop = Math.max(0.01, to - from);
+    r.dist = to;
     res.from = from;
-    res.to = r.dist;
+    res.to = to;
     res.streak = r.streak;
     if (r.dist >= tu.trackLength) {
       // The exact moment the body crosses the line, partway through the hop's air time.
@@ -646,6 +809,45 @@ export class KarungMatch {
     return res;
   }
 
+  /** A tumble: on the ground for a while, streak gone. */
+  private trip(r: Racer, at: number, reason: StumbleReason, res: HopResult): void {
+    r.stumbleUntil = at + this.rules.stumbleMs;
+    r.streak = 0;
+    r.raceStumbles++;
+    r.stumbles++;
+    res.kind = 'stumble';
+    res.reason = reason;
+  }
+
+  /** Into the hole: a tumble at its edge, then try again. */
+  private fall(r: Racer, at: number): void {
+    r.leapDue = Number.NaN;
+    r.stumbleUntil = at + this.rules.stumbleMs;
+    r.streak = 0;
+    r.raceStumbles++;
+    r.stumbles++;
+    r.raceFalls++;
+    r.falls++;
+  }
+
+  /** The hole right in front of the racer (within `holeEdge`), or null. */
+  holeAhead(r: Racer): number | null {
+    for (const h of this.holes) if (r.dist >= h - this.tuning.holeEdge && r.dist < h) return h;
+    return null;
+  }
+
+  /** The next hole past the racer, or null. */
+  nextHole(r: Racer): number | null {
+    for (const h of this.holes) if (h > r.dist) return h;
+    return null;
+  }
+
+  /** A hop never crosses a hole: it lands at the edge instead. */
+  private clampToHole(from: number, to: number): number {
+    for (const h of this.holes) if (from < h && to >= h) return h - this.tuning.holeEdge / 2;
+    return to;
+  }
+
   private connectedRacing(): number {
     let n = 0;
     for (const r of this.racers.values())
@@ -659,9 +861,21 @@ export class KarungMatch {
   streakOf(id: number, server = this.server): number {
     const r = this.racers.get(id);
     if (!r || r.streak === 0 || this.phase !== 'race') return 0;
-    const tu = this.tuning;
-    const lastBeatAt = this.anchor + r.lastBeat * tu.beatMs;
-    return server - lastBeatAt <= tu.beatMs + tu.beatWindowMs * 2 ? r.streak : 0;
+    const due = this.tempo.timeOf(this.tempo.nextNote(r.lastBeat));
+    return server <= due + this.beatWindow * 2 ? r.streak : 0;
+  }
+
+  /** A rest beat now or within the next `ahead` beats (for the TAHAN! cue). */
+  restNear(server: number, ahead: number): boolean {
+    if (this.phase !== 'race' || this.raceRules.rests === 'none') return false;
+    const from = Math.round(this.tempo.beatAt(server));
+    for (let b = from; b <= from + ahead; b++) if (this.tempo.isRest(b)) return true;
+    return false;
+  }
+
+  /** Tempo (bpm) right now. */
+  bpmAt(server = this.server): number {
+    return this.tempo.bpmAt(server);
   }
 
   stumbling(id: number, server = this.server): boolean {

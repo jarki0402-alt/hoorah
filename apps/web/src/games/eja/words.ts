@@ -2,8 +2,10 @@
  * Juara Eja word bank, written for this game: family-friendly words with short definitions in our
  * own words (nothing copied from a dictionary). Each line is `word|definition`; words are
  * lowercase a-z only. Three tiers per language: 1 Mudah (everyday, short), 2 Sedang (longer or
- * less common), 3 Sulit (long words and spellings people often get wrong). `WORDS` parses and
- * validates the lists once.
+ * less common), 3 Sulit (long words and spellings people often get wrong). The trap lists are Sulit
+ * words grown-ups misspell all the time (Indonesian: the KBBI baku form, e.g. "apotek" not
+ * "apotik"); Seru and Gila deal them, Santai never does. `WORDS` parses and validates the lists
+ * once.
  */
 
 export type Lang = 'id' | 'en';
@@ -13,6 +15,8 @@ export interface EjaWord {
   word: string;
   def: string;
   tier: Tier;
+  /** From the trap list (always Sulit). */
+  trap: boolean;
 }
 
 const ID_1 = `
@@ -519,6 +523,146 @@ language|The words people use to speak and write.
 knowledge|What you know and have learned.
 `;
 
+/** Baku spellings people often get wrong (checked against KBBI). */
+const ID_TRAP = `
+hakikat|Inti atau sifat dasar yang sebenarnya dari sesuatu.
+frekuensi|Seberapa sering sesuatu terjadi dalam waktu tertentu.
+teoretis|Berdasarkan teori, belum tentu sudah dibuktikan.
+aktivitas|Kegiatan atau kesibukan yang sedang dilakukan.
+efektivitas|Seberapa berhasil sebuah cara mencapai tujuannya.
+kreativitas|Kemampuan menciptakan hal baru yang berbeda.
+kompleks|Rumit dan terdiri dari banyak bagian yang saling terkait.
+konkret|Nyata dan bisa dilihat atau diraba, bukan bayangan.
+andal|Dapat dipercaya dan selalu bekerja dengan baik.
+imbauan|Ajakan atau permintaan resmi yang disampaikan dengan halus.
+utang|Uang atau barang pinjaman yang wajib dikembalikan.
+embusan|Tiupan angin atau udara yang keluar pelan.
+lembap|Agak basah, seperti udara sebelum hujan.
+cendekiawan|Orang yang berilmu tinggi dan tajam pikirannya.
+kualifikasi|Syarat keahlian yang harus dipenuhi untuk sebuah tugas.
+ekstrem|Paling ujung atau sangat keras, jauh dari biasa.
+azan|Seruan untuk memanggil umat Islam salat.
+zaman|Masa atau kurun waktu tertentu dalam sejarah.
+rezeki|Segala yang didapat untuk memenuhi kebutuhan hidup.
+mukjizat|Kejadian luar biasa yang di luar kemampuan manusia.
+nakhoda|Pemimpin sebuah kapal.
+sekretaris|Orang yang mengurus surat dan jadwal di kantor.
+kategori|Kelompok atau golongan menurut jenisnya.
+sistematis|Teratur dan tersusun langkah demi langkah.
+diagnosis|Penentuan penyakit oleh dokter setelah memeriksa.
+hipotesis|Dugaan sementara yang masih harus dibuktikan.
+metode|Cara teratur untuk mengerjakan sesuatu.
+telanjur|Sudah terjadi dan tidak bisa dibatalkan lagi.
+merek|Nama atau tanda dagang sebuah produk.
+paspor|Dokumen resmi untuk bepergian ke luar negeri.
+provinsi|Wilayah besar di bawah negara, dipimpin gubernur.
+respons|Tanggapan atau reaksi terhadap sesuatu.
+survei|Pengumpulan data dengan bertanya atau meninjau langsung.
+kaus|Baju dari kain rajut yang nyaman dipakai sehari-hari.
+hierarki|Susunan tingkatan dari atas ke bawah.
+koordinasi|Kerja sama yang diatur supaya semua bagian selaras.
+standardisasi|Penyesuaian supaya semuanya memenuhi ukuran yang sama.
+miliar|Seribu juta.
+kuesioner|Daftar pertanyaan tertulis untuk mengumpulkan pendapat.
+ekuivalen|Sama nilainya atau sebanding.
+antre|Berdiri berbaris menunggu giliran.
+cabai|Buah kecil merah atau hijau yang rasanya pedas.
+napas|Udara yang keluar masuk paru-paru.
+atmosfer|Lapisan udara yang menyelimuti bumi.
+karisma|Daya tarik pribadi yang membuat orang kagum.
+jenderal|Pangkat tertinggi dalam tentara.
+manajemen|Cara mengatur orang dan sumber daya agar tujuan tercapai.
+olahraga|Gerak badan untuk menjaga tubuh tetap sehat.
+beterbangan|Banyak yang terbang ke sana kemari.
+memesona|Sangat menarik hati dan membuat kagum.
+memengaruhi|Membuat sesuatu atau seseorang ikut berubah.
+orisinal|Asli, bukan tiruan atau salinan.
+fotokopi|Salinan dokumen hasil mesin penggandaan.
+asas|Dasar atau prinsip yang menjadi pegangan.
+subjek|Pelaku dalam kalimat, atau pokok pembicaraan.
+teknik|Cara atau keterampilan membuat dan mengerjakan sesuatu.
+konsekuensi|Akibat yang harus ditanggung dari suatu perbuatan.
+persentase|Bagian dari seratus, ditulis dengan tanda persen.
+saksama|Teliti dan cermat, tidak terburu-buru.
+makhluk|Segala yang hidup dan diciptakan, seperti manusia dan hewan.
+ikhlas|Tulus memberi atau berbuat tanpa mengharap balasan.
+khawatir|Cemas dan takut terjadi sesuatu yang buruk.
+telantar|Terbengkalai dan tidak terurus.
+cedera|Luka pada tubuh, misalnya saat berolahraga.
+sertifikat|Surat resmi tanda bukti keahlian atau kepemilikan.
+kedaluwarsa|Sudah lewat batas waktu pakai, misalnya makanan.
+nomor|Angka penanda urutan.
+salat|Ibadah umat Islam lima kali sehari.
+saraf|Serat dalam tubuh yang membawa rasa dan perintah otak.
+hafal|Ingat di luar kepala tanpa melihat catatan.
+prangko|Kertas kecil bergambar yang ditempel di surat sebagai ongkos kirim.
+menyontek|Meniru jawaban teman diam-diam saat ujian.
+becermin|Melihat diri sendiri di kaca.
+kaidah|Aturan yang sudah pasti dan dijadikan patokan.
+detail|Bagian yang kecil-kecil dan terperinci.
+elite|Kelompok kecil orang terpandang atau terbaik.
+insaf|Sadar akan kesalahan dan ingin memperbaiki diri.
+lubang|Bagian yang berongga atau tembus.
+wudu|Membasuh anggota tubuh sebelum salat.
+ustaz|Guru agama Islam.
+khotbah|Ceramah agama, misalnya sebelum salat Jumat.
+`;
+
+/** English words people often misspell (one spelling in both US and UK English). */
+const EN_TRAP = `
+accommodate|To have enough room for someone or something.
+embarrass|To make someone feel awkward or ashamed.
+occurrence|Something that happens.
+conscience|The inner voice that tells you right from wrong.
+conscious|Awake and aware of what is around you.
+definitely|Without any doubt.
+millennium|A period of one thousand years.
+mischievous|Playfully naughty.
+pronunciation|The way a word is said out loud.
+questionnaire|A written list of questions people answer.
+privilege|A special right or advantage.
+recommend|To suggest something as good.
+occasionally|Now and then, but not often.
+entrepreneur|A person who starts their own business.
+maintenance|The work of keeping something in good condition.
+threshold|The strip under a doorway, or the point where something starts.
+weird|Strange and unusual.
+foreign|From another country.
+sergeant|A rank in the army or police.
+colleague|A person you work with.
+committee|A group chosen to plan or decide things.
+guarantee|A firm promise that something will happen.
+independent|Free and not controlled by others.
+lightning|The bright flash in the sky during a storm.
+possession|Something that you own.
+publicly|In a way that everyone can see or hear.
+schedule|A plan that lists when things will happen.
+vacuum|A space with no air, or a machine that sucks up dust.
+acquire|To get or obtain something.
+apparent|Clear and easy to see.
+argument|A disagreement, or reasons given for an idea.
+existence|The state of being real or alive.
+fluorescent|Glowing very brightly, like some lamps and markers.
+gauge|A tool that measures an amount, like fuel.
+grateful|Feeling thankful.
+hierarchy|An order of ranks from highest to lowest.
+unnecessary|Not needed at all.
+parliament|The group of people who make a country's laws.
+perseverance|Keeping on trying even when it is hard.
+colonel|A high rank of officer in the army.
+queue|A line of people waiting their turn.
+camouflage|Colors or patterns that help something hide.
+silhouette|A dark shape seen against a bright background.
+acquaintance|Someone you know a little, but not well.
+exaggerate|To make something sound bigger than it is.
+noticeable|Easy to see or notice.
+indispensable|Too important to do without.
+leisure|Free time to relax.
+tongue|The soft part in your mouth used for tasting.
+aisle|A walkway between rows of seats.
+rhyme|Words that end with the same sound.
+`;
+
 /** Clean a typed or listed word: lowercase letters a-z only. */
 export function normalizeWord(raw: string): string {
   return raw
@@ -528,7 +672,7 @@ export function normalizeWord(raw: string): string {
     .replace(/[^a-z]/g, '');
 }
 
-function parse(text: string, tier: Tier): EjaWord[] {
+function parse(text: string, tier: Tier, trap = false): EjaWord[] {
   const out: EjaWord[] = [];
   for (const line of text.split('\n')) {
     const trimmed = line.trim();
@@ -538,7 +682,7 @@ function parse(text: string, tier: Tier): EjaWord[] {
     const word = normalizeWord(trimmed.slice(0, bar));
     const def = trimmed.slice(bar + 1).trim();
     if (word.length < 3 || !def) continue;
-    out.push({ word, def, tier });
+    out.push({ word, def, tier, trap });
   }
   return out;
 }
@@ -554,8 +698,8 @@ function unique(list: EjaWord[]): EjaWord[] {
 }
 
 export const RAW_WORDS: Readonly<Record<Lang, readonly EjaWord[]>> = {
-  id: [...parse(ID_1, 1), ...parse(ID_2, 2), ...parse(ID_3, 3)],
-  en: [...parse(EN_1, 1), ...parse(EN_2, 2), ...parse(EN_3, 3)],
+  id: [...parse(ID_1, 1), ...parse(ID_2, 2), ...parse(ID_3, 3), ...parse(ID_TRAP, 3, true)],
+  en: [...parse(EN_1, 1), ...parse(EN_2, 2), ...parse(EN_3, 3), ...parse(EN_TRAP, 3, true)],
 };
 
 export const WORDS: Readonly<Record<Lang, readonly EjaWord[]>> = {

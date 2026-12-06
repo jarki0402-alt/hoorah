@@ -36,6 +36,8 @@ export type Stage = (typeof STAGES)[number];
 const BANNER_TONES: readonly Banner['tone'][] = ['bomb', 'drop', 'boom'];
 const MAX_RUNNERS = 8;
 const MAX_BOMBS = 2;
+/** Hearts drawn per card when nothing says otherwise. */
+const DEFAULT_LIVES = 3;
 
 /** Runner flags (bit mask). */
 export const FLAG = { out: 1, immune: 2, frozen: 4, stunned: 8, offline: 16 } as const;
@@ -89,6 +91,8 @@ export interface BomMirror {
   ic: IntroCard | null;
   sc: { t: string; l: string; s: string; r: ScoreRow[] } | null;
   ev: EventEntry[];
+  /** Lives each runner started with (hearts per card). */
+  ml: number;
 }
 
 export interface MirrorSource {
@@ -192,6 +196,7 @@ export function toMirror(src: MirrorSource): BomMirror {
         }
       : null,
     ev: [...src.events],
+    ml: m ? m.cfg.lives : DEFAULT_LIVES,
   };
 }
 
@@ -258,7 +263,7 @@ function parseIntro(v: unknown): IntroCard | null | undefined {
   if (v === null) return null;
   if (!isObj(v) || !isText(v.of, 80) || !isText(v.name, 80) || !isText(v.line, 200)) return undefined;
   if (!isBool(v.final) || !isBool(v.how)) return undefined;
-  return { of: v.of, name: v.name, line: v.line, final: v.final, how: v.how };
+  return { of: v.of, name: v.name, line: v.line, final: v.final, how: v.how, dash: v.dash === true };
 }
 
 function parseScoreRow(v: unknown): ScoreRow | null {
@@ -290,15 +295,22 @@ function parseShow(v: unknown): ShowEvent | null {
   if (!isObj(v)) return null;
   switch (v.k) {
     case 'final':
+      return isBool(v.two) ? { k: 'final', two: v.two } : null;
     case 'go':
     case 'win':
       return { k: v.k };
+    case 'dash':
+      return isId(v.id) ? { k: 'dash', id: v.id } : null;
+    case 'escape': {
+      const ids = parseList(v.ids, (x) => (isId(x) ? x : null), MAX_RUNNERS);
+      return ids && ids.length > 0 ? { k: 'escape', ids } : null;
+    }
     case 'pass':
       return isId(v.from) && isId(v.to) && isBool(v.near)
         ? { k: 'pass', from: v.from, to: v.to, near: v.near }
         : null;
     case 'refused':
-      return isId(v.id) ? { k: 'refused', id: v.id } : null;
+      return isId(v.id) && isBool(v.miss) ? { k: 'refused', id: v.id, miss: v.miss } : null;
     case 'boom': {
       const at = parseV3(v.at);
       return isId(v.id) && isBool(v.out) && at ? { k: 'boom', id: v.id, out: v.out, at } : null;
@@ -361,6 +373,7 @@ export function applyMirror(json: unknown): BomMirror | null {
     ic,
     sc,
     ev,
+    ml: isInt(j.ml) && j.ml >= 1 && j.ml <= 9 ? j.ml : DEFAULT_LIVES,
   };
 }
 

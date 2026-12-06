@@ -9,6 +9,9 @@
  * Computer snakes (PRD 6.4): a lone player gets four opponents that look like normal players. With
  * two or more people there are none, but the same brain steers a snake whose phone dropped until
  * it reconnects.
+ *
+ * Demo mode (`?demo=N`, promo clips and layout checks): `autopilot()` hands every snake to a brain
+ * and `fastForward()` plays the opening offline so the first frame is already mid-match.
  */
 import type { PlayerInfo, RelayedInput } from '@hoorah/protocol';
 import type { GameResult, HoorahGame } from '@hoorah/sdk';
@@ -21,7 +24,7 @@ import { FEED_MS, GO_MS, koFlourish, leadFlourish, warningFlourish } from './eff
 import type { BoardRow, Hud, HudState, Overlay, PodiumPlace } from './hud';
 import { type PadCommand, PadInputs } from './input';
 import { panelRect } from './layout';
-import { type ArenaEvent, ArenaMatch, type Snake } from './logic';
+import { type ArenaEvent, ArenaMatch, type Snake, type Tuning } from './logic';
 import { MIRROR_MS, MirrorFeed } from './mirror';
 import { buildResult, soloOutcome } from './results';
 import { type ArenaScene, HEAD_SCALE } from './scene';
@@ -36,6 +39,11 @@ const WARN_SHOW_MS = 2200;
 const SFX_EAT_MS = 80;
 const SFX_BIG_MS = 120;
 const SFX_BOOST_MS = 260;
+/**
+ * Brain skills in demo mode, cycled per snake: sharp ones hunt and boost, clumsy ones blunder
+ * into bodies and fences, so a few seconds of footage always has some action.
+ */
+const DEMO_SKILLS = [0.95, 0.1, 0.85, 0.2, 0.9, 0.05] as const;
 
 export class Driver {
   readonly match: ArenaMatch;
@@ -66,6 +74,8 @@ export class Driver {
   private mirrorNow = false;
   private stageW = 1280;
   private stageH = 720;
+  /** Demo mode: every snake is steered by a brain and phone input is ignored. */
+  private piloted = false;
 
   constructor(
     private readonly game: HoorahGame,
@@ -74,14 +84,39 @@ export class Driver {
     private readonly phaser: Phaser.Game,
     roundMs: number,
     aspect: number,
+    tuning?: Partial<Tuning>,
   ) {
-    this.match = new ArenaMatch({ roundMs, aspect });
+    this.match = new ArenaMatch({ roundMs, aspect, tuning });
     this.cpus = soloOpponents(game.players, SOLO_OPPONENTS);
     const skills = fieldSkills(cpuSkill(game.gameId), this.cpus.length);
     this.cpus.forEach((cpu, i) => {
       this.brains.set(cpu.id, new SnakeBrain(skills[i] ?? 0.5));
     });
     this.onPlayers();
+  }
+
+  /** Demo mode: a brain (mixed skills) steers every person's snake too. */
+  autopilot(): void {
+    this.piloted = true;
+    this.game.allPlayers.forEach((p, i) => {
+      this.brains.set(p.id, new SnakeBrain(DEMO_SKILLS[i % DEMO_SKILLS.length]!));
+    });
+  }
+
+  /**
+   * Plays the intro, the countdown and `playMs` of the round right away (events dropped), so the
+   * first drawn frame is already a busy match. Call before the scene attaches and `start()`.
+   */
+  fastForward(playMs: number): void {
+    const m = this.match;
+    const step = m.tuning.stepMs;
+    const ahead = () =>
+      m.phase === 'play' ? m.now - m.playStart < playMs : m.phase === 'intro' || m.phase === 'countdown';
+    while (ahead()) {
+      this.steer();
+      m.update(step);
+      m.drainEvents();
+    }
   }
 
   start(): void {
@@ -159,7 +194,7 @@ export class Driver {
   }
 
   private onInput(input: RelayedInput & { atMs: number }): void {
-    if (this.ended || this.takeover.has(input.from) || isCpu(input.from)) return;
+    if (this.ended || this.piloted || this.takeover.has(input.from) || isCpu(input.from)) return;
     const cmd = this.pads.frame(input.from, input.op, input.buttons, this.clock.now());
     if (cmd) this.applyPad(input.from, cmd);
   }
@@ -173,14 +208,7 @@ export class Driver {
     this.lastT = t;
     const m = this.match;
     this.pads.releaseStale(t, this.applyPad);
-    if (m.phase === 'play') {
-      for (const [id, brain] of this.brains) {
-        const s = m.snake(id);
-        if (!s || s.gone) continue;
-        const cmd = brain.update(m, s, this.sensors);
-        m.setInput(id, cmd.turn, cmd.boost);
-      }
-    }
+    this.steer();
     m.update(dt);
     const events = m.drainEvents();
     for (let i = 0; i < events.length; i++) {
@@ -200,6 +228,18 @@ export class Driver {
       this.lastHud = t;
       this.hud.setState(this.hudState(t));
       this.hud.pruneFeed(t, FEED_MS);
+    }
+  }
+
+  /** Brains steer the computer snakes and the covered seats during play. */
+  private steer(): void {
+    const m = this.match;
+    if (m.phase !== 'play') return;
+    for (const [id, brain] of this.brains) {
+      const s = m.snake(id);
+      if (!s || s.gone) continue;
+      const cmd = brain.update(m, s, this.sensors);
+      m.setInput(id, cmd.turn, cmd.boost);
     }
   }
 
@@ -321,7 +361,7 @@ export class Driver {
 
   /** Teach the remembered skill how the lone player did, once per match. */
   private reportSolo(result: GameResult): void {
-    if (this.reported || this.cpus.length === 0) return;
+    if (this.reported || this.piloted || this.cpus.length === 0) return;
     const people = this.match.field().filter((s) => !isCpu(s.id));
     if (people.length !== 1) return;
     const outcome = soloOutcome(result, people[0]!.id);

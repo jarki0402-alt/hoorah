@@ -2,6 +2,8 @@ import type { Fruit, PlayerInfo } from '@hoorah/protocol';
 import { lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import { seeded } from '../../shared/art/svg';
+import type { Level } from '../common/level';
+import { factsOf, hudFrom } from './board';
 import { GameClock } from './clock';
 import { Commentator, HOLD_MS } from './commentary';
 import {
@@ -14,8 +16,9 @@ import {
   type Team,
   type Tuning,
 } from './logic';
+import { actOf, type LevelRules, rulesFor, sustainRate } from './rules';
 import { formatClock, formatRate } from './strings';
-import { tapView, viewFor } from './views';
+import { betweenView, tapView, viewFor } from './views';
 
 /** Server clock runs far from game time so the two can never be confused in tests. */
 const OFFSET = 1_000_000;
@@ -53,8 +56,16 @@ function runUntil(run: Run, until: (m: TarikMatch) => boolean, limitMs = 300_000
   }
 }
 
-function newRun(n = 2, opts: { rounds?: number; tuning?: Partial<Tuning> } = {}): Run {
-  const m = new TarikMatch({ rounds: 3, ...opts });
+interface RunOpts {
+  rounds?: number;
+  level?: Level;
+  rules?: Partial<LevelRules>;
+  tuning?: Partial<Tuning>;
+}
+
+/** Classic rules (Santai) unless a test asks for a level: the basics do not depend on napas. */
+function newRun(n = 2, opts: RunOpts = {}): Run {
+  const m = new TarikMatch({ rounds: 3, level: 'santai', ...opts });
   m.setPlayers(players(n));
   const run: Run = { m, t: 0, counters: new Map(), events: [...m.drainEvents()] };
   return run;
@@ -470,12 +481,11 @@ describe('force and rope', () => {
 /* ------------------------------------------------------------------ super pull */
 
 describe('super pull timing', () => {
-  const P = DEFAULT_TUNING.ringPeriodMs;
   /** Game time of the end of ring cycle n (server = game + OFFSET in these tests). */
-  const cycleEnd = (run: Run, n: number) => run.m.ringStart - OFFSET + n * P;
+  const cycleEnd = (run: Run, n: number) => run.m.ringStart - OFFSET + n * run.m.ringPeriod;
 
-  it('counts a deliberate tap within ±90 ms of a cycle end as SUPER', () => {
-    for (const off of [-90, -40, 0, 60, 90]) {
+  it('counts a deliberate tap within ±100 ms of a cycle end as SUPER on Santai', () => {
+    for (const off of [-100, -40, 0, 60, 100]) {
       const run = toPull(newRun(2));
       at(run, cycleEnd(run, 1) + off);
       const r = tap(run, 1);
@@ -485,7 +495,7 @@ describe('super pull timing', () => {
   });
 
   it('rejects taps just outside the window and on cycle 0', () => {
-    for (const off of [-91, 91, 300]) {
+    for (const off of [-101, 101, 300]) {
       const run = toPull(newRun(2));
       at(run, cycleEnd(run, 1) + off);
       expect(tap(run, 1).super, `offset ${off}`).toBe(false);
@@ -516,7 +526,7 @@ describe('super pull timing', () => {
     expect(tap(run, 1).super).toBe(false);
 
     const ok = toPull(newRun(2));
-    at(ok, cycleEnd(ok, 1) - 300);
+    at(ok, cycleEnd(ok, 1) - 320);
     tap(ok, 1);
     at(ok, cycleEnd(ok, 1));
     expect(tap(ok, 1).super).toBe(true);
@@ -538,7 +548,7 @@ describe('super pull timing', () => {
 
   it('builds a combo over consecutive cycles and breaks it after a missed cycle', () => {
     // Weak rope so the solo supers do not end the round.
-    const run = toPull(newRun(2, { tuning: { pullGain: 0.001 } }));
+    const run = toPull(newRun(2, { rules: { pullGain: [0.001, 0.001, 0.001] } }));
     for (let n = 1; n <= 4; n++) {
       at(run, cycleEnd(run, n));
       expect(tap(run, 1).combo).toBe(n);
@@ -547,7 +557,7 @@ describe('super pull timing', () => {
     // Still alive until cycle 5's window (plus grace for late frames) has passed.
     at(run, cycleEnd(run, 5) + 300);
     expect(run.m.comboOf(1)).toBe(4);
-    at(run, cycleEnd(run, 5) + DEFAULT_TUNING.superWindowMs + DEFAULT_TUNING.superGraceMs + 10);
+    at(run, cycleEnd(run, 5) + run.m.superWindow + DEFAULT_TUNING.superGraceMs + 10);
     expect(run.m.comboOf(1)).toBe(0);
     at(run, cycleEnd(run, 6));
     expect(tap(run, 1).combo).toBe(1);
@@ -557,14 +567,14 @@ describe('super pull timing', () => {
 
   it('adds an impulse worth 6 taps for the team', () => {
     const plain = toPull(newRun(2));
-    at(plain, cycleEnd(plain, 1) - 300);
+    at(plain, cycleEnd(plain, 1) - 320);
     tap(plain, 1);
-    at(plain, cycleEnd(plain, 1) + 95);
+    at(plain, cycleEnd(plain, 1) + 250);
     tap(plain, 1);
     at(plain, cycleEnd(plain, 1) + 1500);
 
     const boosted = toPull(newRun(2));
-    at(boosted, cycleEnd(boosted, 1) - 300);
+    at(boosted, cycleEnd(boosted, 1) - 320);
     tap(boosted, 1);
     at(boosted, cycleEnd(boosted, 1));
     expect(tap(boosted, 1).super).toBe(true);
@@ -591,7 +601,7 @@ describe('super pull timing', () => {
 
 describe('round clock', () => {
   it('gives the round to the leader when time runs out', () => {
-    const run = toPull(newRun(2, { tuning: { pullGain: 0.001 } }));
+    const run = toPull(newRun(2, { rules: { pullGain: [0.001, 0.001, 0.001] } }));
     mash(run, [{ id: 2, rate: 8 }], 46_000);
     const end = run.events.find((e) => e.type === 'roundEnd');
     expect(end).toEqual({ type: 'roundEnd', round: 1, winner: 'blue', reason: 'time' });
@@ -718,7 +728,7 @@ describe('result', () => {
     return run;
   }
 
-  it('ranks the winning team first with score = taps + supers * 6', () => {
+  it('ranks the winning team first with score = taps + super impulses', () => {
     const run = finished(2, { 1: 9, 2: 6 });
     const result = buildResult(run.m);
     expect(result.title).toBe('Tim Merah juara!');
@@ -728,7 +738,8 @@ describe('result', () => {
       [2, 2],
     ]);
     const p1 = run.m.member(1)!;
-    expect(result.ranking[0]?.score).toBe(p1.taps + p1.supers * 6);
+    expect(result.ranking[0]?.score).toBe(p1.taps + p1.bonus);
+    expect(p1.bonus).toBe(p1.supers * 6);
     expect(result.ranking[0]?.label).toBe('Tim Merah');
   });
 
@@ -752,7 +763,7 @@ describe('result', () => {
     // collect both Raja Kombo and Kapten Tim while player 4 gets nothing.
     const run = newRun(4, { rounds: 1 });
     runUntil(run, (m) => m.phase === 'pull');
-    const P = DEFAULT_TUNING.ringPeriodMs;
+    const P = run.m.ringPeriod;
     for (let n = 1; n <= 2; n++) {
       at(run, run.m.ringStart - OFFSET + n * P);
       tap(run, 1);
@@ -789,7 +800,7 @@ describe('result', () => {
   it('awards Raja Kombo for the longest super streak', () => {
     const run = newRun(2, { rounds: 1 });
     runUntil(run, (m) => m.phase === 'pull');
-    const P = DEFAULT_TUNING.ringPeriodMs;
+    const P = run.m.ringPeriod;
     for (let n = 1; n <= 3; n++) {
       at(run, run.m.ringStart - OFFSET + n * P);
       tap(run, 2);
@@ -906,5 +917,254 @@ describe('commentator', () => {
     expect(c.current).toMatchObject({ bold: 'Sari', text: ' ngebut 9,4 ketukan per detik!' });
     expect(c.sample({ p: 0, fastest: null }, 20_000)).toBe(true);
     expect(c.current?.bold).toBe('');
+  });
+});
+
+/* ------------------------------------------------------------------ levels, napas, Licin */
+
+describe('levels', () => {
+  it('tightens the super window per level, never below 80 ms', () => {
+    expect(rulesFor('santai').superWindowMs).toBe(100);
+    expect(rulesFor('seru').superWindowMs).toBe(90);
+    expect(rulesFor('gila').superWindowMs).toBe(80);
+  });
+
+  it('speeds the ring up every act, faster on harder levels', () => {
+    for (const level of ['santai', 'seru', 'gila'] as const) {
+      const [a, b, c] = rulesFor(level).ringPeriodMs;
+      expect(b).toBeLessThan(a);
+      expect(c).toBeLessThan(b);
+    }
+    expect(rulesFor('gila').ringPeriodMs[2]).toBeLessThan(rulesFor('seru').ringPeriodMs[2]);
+  });
+
+  it('keeps Santai free of napas and Licin', () => {
+    expect(rulesFor('santai').stamina).toBeNull();
+    expect(rulesFor('santai').slick).toBeNull();
+    expect(rulesFor('seru').stamina).not.toBeNull();
+    expect(sustainRate(rulesFor('gila').stamina!)).toBeLessThan(sustainRate(rulesFor('seru').stamina!));
+  });
+
+  it('maps rounds to acts: first, middle, decider', () => {
+    expect(actOf(1, 3, false)).toBe(1);
+    expect(actOf(2, 3, false)).toBe(2);
+    expect(actOf(2, 3, true)).toBe(3);
+    expect(actOf(3, 3, false)).toBe(3);
+    expect(actOf(1, 1, true)).toBe(3);
+    expect(actOf(4, 7, false)).toBe(2);
+  });
+
+  it('defaults a match to Seru', () => {
+    expect(new TarikMatch().level).toBe('seru');
+  });
+});
+
+describe('escalation over a match', () => {
+  /** Red wins the round on its own with a steady, breath-safe pace. */
+  function redRound(run: Run): void {
+    runUntil(run, (m) => m.phase === 'pull');
+    mash(run, [{ id: 1, rate: 6 }], 45_000);
+  }
+  function blueRound(run: Run): void {
+    runUntil(run, (m) => m.phase === 'pull');
+    mash(run, [{ id: 2, rate: 6 }], 45_000);
+  }
+
+  it('shortens the ring each round on Seru and announces it at the countdown', () => {
+    const run = newRun(2, { level: 'seru' });
+    runUntil(run, (m) => m.phase === 'countdown');
+    expect(run.m.act).toBe(1);
+    expect(run.m.ringPeriod).toBe(1500);
+    expect(hudFrom(factsOf(run.m, run.t, () => true)).overlay).toMatchObject({
+      kind: 'count',
+      note: 'Siap-siap…',
+    });
+    redRound(run);
+    runUntil(run, (m) => m.phase === 'countdown');
+    expect(run.m.act).toBe(2);
+    expect(run.m.ringPeriod).toBe(1300);
+    expect(hudFrom(factsOf(run.m, run.t, () => true)).overlay).toMatchObject({
+      kind: 'count',
+      note: 'Makin cepat! Tali makin berat',
+    });
+    blueRound(run);
+    runUntil(run, (m) => m.phase === 'countdown');
+    expect(run.m.act).toBe(3);
+    expect(run.m.ringPeriod).toBe(1150);
+    expect(hudFrom(factsOf(run.m, run.t, () => true)).overlay).toMatchObject({
+      kind: 'count',
+      note: 'Babak terakhir! Cincin paling cepat',
+    });
+  });
+
+  it('makes the rope heavier (faster) in later acts on Seru', () => {
+    const r = rulesFor('seru').pullGain;
+    expect(r[1]).toBeGreaterThan(r[0]);
+    expect(r[2]).toBeGreaterThan(r[1]);
+  });
+});
+
+describe('napas', () => {
+  it('runs a 9 taps/s masher out of breath on Seru, and weak taps pull at 40 %', () => {
+    const run = toPull(newRun(2, { level: 'seru', rules: { pullGain: [0.001, 0.001, 0.001] } }));
+    mash(run, [{ id: 1, rate: 9 }], 10_000);
+    const m = run.m.member(1)!;
+    expect(run.events).toContainEqual({ type: 'winded', id: 1 });
+    expect(m.winded).toBe(true);
+    expect(m.windedCount).toBe(1);
+    expect(run.m.tapWeight(m)).toBe(0.4);
+    // Still mashing: the real rate stays high but the force is weak.
+    expect(run.m.teamRate('red')).toBeGreaterThanOrEqual(8);
+    expect(run.m.teamForce('red')).toBeLessThan(run.m.teamRate('red') * 0.5);
+  });
+
+  it('gives the breath back when the player eases off', () => {
+    const run = toPull(newRun(2, { level: 'seru', rules: { pullGain: [0.001, 0.001, 0.001] } }));
+    mash(run, [{ id: 1, rate: 9 }], 10_000);
+    expect(run.m.member(1)?.winded).toBe(true);
+    // recoverTo 0.4 at 0.65/s: about 0.62 s of rest.
+    at(run, run.t + 700);
+    expect(run.m.member(1)?.winded).toBe(false);
+    expect(run.m.tapWeight(run.m.member(1)!)).toBe(1);
+  });
+
+  it('never runs out at a breathing pace', () => {
+    const run = toPull(newRun(2, { level: 'seru', rules: { pullGain: [0.001, 0.001, 0.001] } }));
+    mash(run, [{ id: 1, rate: 6 }], 40_000);
+    expect(run.m.member(1)?.windedCount).toBe(0);
+  });
+
+  it('is off on Santai: mashing never tires', () => {
+    const run = toPull(newRun(2, { rules: { pullGain: [0.001, 0.001, 0.001] } }));
+    mash(run, [{ id: 1, rate: 12 }], 20_000);
+    expect(run.m.member(1)?.windedCount).toBe(0);
+    expect(run.m.member(1)?.stamina).toBe(1);
+  });
+
+  it('lets a paced player beat a masher on Seru, while mashing wins on Santai', () => {
+    const play = (level: Level) => {
+      const run = toPull(newRun(2, { level, rounds: 1 }));
+      mash(
+        run,
+        [
+          { id: 1, rate: 9.5, jitter: 0.1 },
+          { id: 2, rate: 6.2, jitter: 0.1 },
+        ],
+        60_000,
+      );
+      return run.m.lastWinner;
+    };
+    expect(play('seru')).toBe('blue');
+    expect(play('santai')).toBe('red');
+  });
+
+  it('refunds breath on a super and grows the impulse with the combo, capped per level', () => {
+    const run = toPull(newRun(2, { level: 'seru', rules: { pullGain: [0.001, 0.001, 0.001] } }));
+    const end = (n: number) => run.m.ringStart - OFFSET + n * run.m.ringPeriod;
+    at(run, end(1) - 600);
+    for (let i = 0; i < 3; i++) {
+      tap(run, 1);
+      at(run, run.t + 50);
+    }
+    const before = run.m.member(1)!.stamina;
+    at(run, end(1));
+    expect(tap(run, 1).super).toBe(true);
+    // One tap spent (0.1), the super gave 0.12 back, plus a moment of recovery.
+    expect(run.m.member(1)!.stamina).toBeGreaterThan(before);
+    for (let n = 2; n <= 5; n++) {
+      at(run, end(n));
+      tap(run, 1);
+    }
+    // 6, 7, 8, 8, 8 on Seru (two extra at most).
+    expect(run.m.member(1)?.bonus).toBe(6 + 7 + 8 + 8 + 8);
+    expect(run.m.superBonus(10)).toBe(8);
+    expect(new TarikMatch({ level: 'gila' }).superBonus(10)).toBe(10);
+    expect(new TarikMatch({ level: 'santai' }).superBonus(10)).toBe(6);
+  });
+});
+
+describe('near miss', () => {
+  const end = (run: Run, n: number) => run.m.ringStart - OFFSET + n * run.m.ringPeriod;
+
+  it('calls a deliberate tap just outside the window HAMPIR!', () => {
+    const run = toPull(newRun(2, { level: 'seru' }));
+    at(run, end(run, 1) + run.m.superWindow + 50);
+    const r = tap(run, 1);
+    expect(r.super).toBe(false);
+    expect(r.near).toBe(true);
+    const view = tapView(run.m, run.m.member(1) as never, run.t + OFFSET);
+    expect(view).toMatchObject({ kind: 'tap', label: 'HAMPIR!' });
+  });
+
+  it('does not call mashing or far misses near', () => {
+    const run = toPull(newRun(2, { level: 'seru' }));
+    at(run, end(run, 1) + run.m.superWindow + 150);
+    expect(tap(run, 1).near).toBe(false);
+    const busy = toPull(newRun(2, { level: 'seru' }));
+    at(busy, end(busy, 1) - 150);
+    tap(busy, 1);
+    at(busy, end(busy, 1) + busy.m.superWindow + 40);
+    expect(tap(busy, 1).near).toBe(false);
+  });
+});
+
+describe('Licin', () => {
+  it('has no Licin in the first round on Seru', () => {
+    const run = toPull(newRun(2, { level: 'seru', rules: { pullGain: [0.001, 0.001, 0.001] } }));
+    at(run, run.t + 44_000);
+    expect(eventTypes(run)).not.toContain('slick');
+  });
+
+  it('warns, doubles the rope speed, then dries up again (Seru, act 2)', () => {
+    const run = newRun(2, { level: 'seru', rules: { pullGain: [0.05, 0.001, 0.001] } });
+    runUntil(run, (m) => m.phase === 'pull');
+    mash(run, [{ id: 1, rate: 6 }], 45_000);
+    runUntil(run, (m) => m.phase === 'pull');
+    expect(run.m.act).toBe(2);
+    const start = run.m.pullStart;
+    at(run, start + 15_600);
+    expect(run.m.slick).toBe('soon');
+    expect(run.events.at(-1)).toEqual({ type: 'slickSoon' });
+    const dry = run.m.pullGain;
+    at(run, start + 17_100);
+    expect(run.m.slick).toBe('on');
+    expect(run.m.pullGain).toBeCloseTo(dry * 2);
+    const view = tapView(run.m, run.m.member(2) as never, run.t + OFFSET);
+    expect(view).toMatchObject({ label: 'LICIN!', lead: 'Licin! Tarikan berlipat' });
+    expect(hudFrom(factsOf(run.m, run.t, () => true)).slick).toBe('on');
+    at(run, start + 20_600);
+    expect(run.m.slick).toBe('none');
+    expect(eventTypes(run).slice(-3)).toEqual(['slickSoon', 'slick', 'slickEnd']);
+  });
+});
+
+describe('napas on the phone', () => {
+  it('shows breath on the meter and says LEMAS! when out of breath', () => {
+    const run = toPull(newRun(2, { level: 'seru', rules: { pullGain: [0.001, 0.001, 0.001] } }));
+    const fresh = tapView(run.m, run.m.member(1) as never, run.t + OFFSET);
+    expect(fresh).toMatchObject({ power: 1, label: 'TARIK!' });
+    mash(run, [{ id: 1, rate: 9 }], 10_000);
+    const view = tapView(run.m, run.m.member(1) as never, run.t + OFFSET);
+    expect(view).toMatchObject({ label: 'LEMAS!', lead: 'Napas habis! Jeda sebentar' });
+    if (view.kind !== 'tap') throw new Error('expected tap view');
+    expect(view.power).toBeLessThan(0.2);
+  });
+
+  it('tells a player who lost the round why', () => {
+    const run = toPull(newRun(2, { level: 'seru', rounds: 3 }));
+    mash(
+      run,
+      [
+        { id: 1, rate: 9.5 },
+        { id: 2, rate: 6.2 },
+      ],
+      60_000,
+    );
+    expect(run.m.lastWinner).toBe('blue');
+    const view = betweenView(run.m, run.m.member(1) as never);
+    expect(view).toMatchObject({ kind: 'message', tone: 'bad' });
+    if (view.kind !== 'message') throw new Error('expected message view');
+    expect(view.subtitle).toContain('lemas');
+    expect(view.stats?.map((st) => st.label)).toEqual(['Ketukan', 'Super', 'Lemas']);
   });
 });

@@ -41,6 +41,11 @@ function model(pawns: number[][], seats = 4): HudModel {
     seats: cards,
     turn: { seat: 0, color: 0, player: card(1), bonus: true, auto: false },
     dice: 6,
+    pair: false,
+    dice2: null,
+    spent: [],
+    powers: false,
+    shielded: [],
     rolling: false,
     rollId: 3,
     hint: 'Pilih bidak',
@@ -66,6 +71,23 @@ function source(m: HudModel, move: MirrorMove | null = null): MirrorSource {
 const wire = (s: LudoMirror): unknown => JSON.parse(JSON.stringify(s));
 
 describe('ludo mirror', () => {
+  it('round trip carries two dice, kotak kekuatan, perisai and level rules', () => {
+    const m = {
+      ...model([[0, 5, BASE, BASE]]),
+      pair: true,
+      dice2: 3,
+      spent: [1],
+      powers: true,
+      shielded: ['0-1'],
+      banner: { kind: 'intro' as const, key: 1, first: null, note: null, rules: ['Dua dadu'] },
+    };
+    const shown = applyMirror(wire(toMirror(source(m))))!;
+    expect(shown.model).toEqual(m);
+    // A die index out of range is refused.
+    const bad = { ...(wire(toMirror(source(m))) as Record<string, unknown>), spent: [2] };
+    expect(applyMirror(bad)).toBeNull();
+  });
+
   it('round trip rebuilds the HUD model and the pawns', () => {
     const m = model([[0, 5, BASE, BASE], [12], [BASE, BASE, 3, BASE], [BASE, BASE, BASE, 57]]);
     m.seats[1]!.pawns = [12, BASE, BASE, BASE];

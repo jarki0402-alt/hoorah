@@ -1,9 +1,9 @@
 /**
  * Lari Terus bootstrap. Normal mode connects to the Hoorah shell. `?poster=1` renders the key-art
- * frame; `?demo=N` runs offline with N runners on autopilot (`&mode=sprint|survive`, `&skip=1`
- * to start running at once) for layout and performance checks; `?showroom=<pose>` lines up all
- * eight runners facing the camera in one pose (run, idle, air, slide, stumble, fall, climb,
- * ready, cheer).
+ * frame; `?demo=N` runs offline with N runners on autopilot (`&mode=sprint|survive`,
+ * `&level=santai|seru|gila`, `&skip=1` to start running at once) for layout and performance
+ * checks; `?showroom=<pose>` lines up all eight runners facing the camera in one pose (run, idle,
+ * air, slide, stumble, fall, climb, ready, cheer).
  *
  * Graphics: the device profile (common/gfx.ts, `?gfx=low|medium|high` forces a level) picks the
  * starting settings (bajaj/quality.ts); the quality ladder steps down while running. Debug pins:
@@ -21,6 +21,7 @@ import { render } from 'preact';
 import * as THREE from 'three';
 import { LEVELS, QualityLadder, type Rung, readOverrides, startRatio } from '../bajaj/quality';
 import { ensureGfxProfile, type GfxTier } from '../common/gfx';
+import { isLevel } from '../common/level';
 import { fontsReady, mountStage } from '../common/stage';
 import { type LariAssets, loadLariAssets } from './assets';
 import { type GameLike, LariDriver } from './driver';
@@ -159,12 +160,18 @@ async function boot(): Promise<void> {
   const pins = readOverrides(params);
   const scene = new LariScene(host, assets, level, pins.aa ?? LEVELS[level].msaa);
   const secs = Number(params.get('secs') ?? 0);
+  const demoLevel = params.get('level');
   const driver = new LariDriver(
     game,
     hud,
     scene,
     demo > 0
-      ? { autopilot: true, mode: demoMode, ...(secs > 0 ? { tuning: { sprintSeconds: secs } } : {}) }
+      ? {
+          autopilot: true,
+          mode: demoMode,
+          ...(isLevel(demoLevel) ? { level: demoLevel } : {}),
+          ...(secs > 0 ? { tuning: { sprintSeconds: secs } } : {}),
+        }
       : wantsNetDiag(params)
         ? { netDiag: { directLinks } }
         : {},

@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { rng, v3 } from '../../shared/kotak/math';
 import { ARENAS, buildArena, isArenaId } from './arena';
 import { BomBrain } from './brain';
-import { type BomEvent, BomMatch, RULES, type RunnerInfo } from './logic';
+import { type BomEvent, BomMatch, bomConfig, RULES, type RunnerInfo } from './logic';
+import { buildResult, pickAwards, placeWhy, tieNote } from './results';
 
 const STEP = 1 / 60;
 
@@ -74,16 +75,17 @@ describe('Bom Oper match', () => {
     expect(drop?.k === 'drop' && drop.ids).toHaveLength(1);
     expect(m.bombs).toHaveLength(1);
     const b = m.bombs[0]!;
-    expect(b.fuse).toBeGreaterThanOrEqual(RULES.fuse[0]);
-    expect(b.fuse).toBeLessThanOrEqual(RULES.fuse[1]);
+    const [lo, hi] = m.fuseRange(0);
+    expect(b.fuse).toBeGreaterThanOrEqual(lo);
+    expect(b.fuse).toBeLessThanOrEqual(hi);
     const holder = b.holder;
     let boom: BomEvent | undefined;
-    for (let i = 0; i < (RULES.fuse[1] + 1) * 60 && !boom; i++) {
+    for (let i = 0; i < (hi + 1) * 60 && !boom; i++) {
       m.tick(STEP);
       boom = m.drainEvents().find((e) => e.k === 'boom');
     }
     expect(boom?.k === 'boom' && boom.id).toBe(holder);
-    expect(m.runner(holder)!.lives).toBe(RULES.lives - 1);
+    expect(m.runner(holder)!.lives).toBe(m.cfg.lives - 1);
     expect(m.phase).toBe('boom');
     const after = run(m, RULES.boom + RULES.score + 0.1);
     expect(after.some((e) => e.k === 'score')).toBe(true);
@@ -154,7 +156,7 @@ describe('Bom Oper match', () => {
     expect(m.runner(a)!.stats.nearMisses).toBe(1);
   });
 
-  it('knocks a runner out after three bangs and ends when one is left', () => {
+  it('knocks a runner out after their last life and ends when one is left', () => {
     const m = new BomMatch({ runners: people(2), arena: 'halaman', rounds: 9, seed: 6 });
     const victim = 1;
     let done = false;
@@ -212,7 +214,183 @@ describe('Bom Oper match', () => {
   });
 });
 
+describe('Bom Oper levels', () => {
+  it('maps Santai, Seru and Gila to their numbers (Seru when nothing is picked)', () => {
+    const santai = bomConfig('santai');
+    const seru = bomConfig('seru');
+    const gila = bomConfig('gila');
+    expect(santai).toMatchObject({ lives: 3, dash: null, whiffLock: 0, fuseHint: false });
+    expect(seru.lives).toBe(2);
+    expect(seru.dash).not.toBeNull();
+    expect(seru.fuseHint).toBe(false);
+    expect(gila.fuseHint).toBe(true);
+    expect(gila.fuseLast[1]).toBeLessThan(seru.fuseLast[1]);
+    expect(gila.dash!.cooldown).toBeLessThan(seru.dash!.cooldown);
+    const m = new BomMatch({ runners: people(2), arena: 'halaman', rounds: 5, seed: 1 });
+    expect(m.cfg.level).toBe('seru');
+    expect(m.runner(1)!.lives).toBe(2);
+  });
+
+  it('shortens the secret fuse every round', () => {
+    for (const level of ['santai', 'seru', 'gila'] as const) {
+      const m = new BomMatch({ runners: people(3), arena: 'halaman', rounds: 5, seed: 1, level });
+      for (let no = 1; no < 5; no++) {
+        expect(m.fuseRange(no)[0]).toBeLessThanOrEqual(m.fuseRange(no - 1)[0]);
+        expect(m.fuseRange(no)[1]).toBeLessThan(m.fuseRange(no - 1)[1]);
+      }
+    }
+  });
+
+  it('adds a second bomb from round 4 with four or more in on Seru, and announces it', () => {
+    const m = new BomMatch({ runners: people(5), arena: 'pasar', rounds: 5, seed: 2, level: 'seru' });
+    expect([0, 1, 2, 3, 4].map((no) => m.bombsFor(no))).toEqual([1, 1, 1, 2, 2]);
+    const santai = new BomMatch({ runners: people(5), arena: 'pasar', rounds: 5, seed: 2, level: 'santai' });
+    expect([0, 1, 2, 3, 4].map((no) => santai.bombsFor(no))).toEqual([1, 1, 1, 1, 2]);
+    const gila = new BomMatch({ runners: people(5), arena: 'pasar', rounds: 5, seed: 2, level: 'gila' });
+    expect(gila.bombsFor(2)).toBe(2);
+    const three = new BomMatch({ runners: people(3), arena: 'pasar', rounds: 5, seed: 2, level: 'gila' });
+    expect([2, 3, 4].map((no) => three.bombsFor(no))).toEqual([1, 1, 2]);
+    // The round cards tell what is new: first, shorter fuse, two bombs, the final.
+    const notes: string[] = [m.roundNote];
+    for (let round = 0; round < 5; round++) {
+      toPlay(m);
+      expect(m.bombs).toHaveLength(m.roundBombs);
+      // Nobody loses a life: the bombs go off with their holders far away... then the next round.
+      for (const r of m.runners) r.lives = 9;
+      for (const b of m.bombs) b.litAt = m.sim.t - b.fuse;
+      // Run until the next round card (or the end).
+      for (let i = 0; i < 20 * 60; i++) {
+        m.tick(STEP);
+        const e = m.drainEvents().find((x) => x.k === 'round' || x.k === 'done');
+        if (e?.k === 'round') notes.push(e.note);
+        if (e) break;
+      }
+    }
+    expect(notes).toEqual(['first', 'shorter', 'shorter', 'two', 'final']);
+  });
+
+  it('gives Seru and Gila a NGEBUT burst with a cooldown, and Santai none', () => {
+    const m = new BomMatch({ runners: people(2), arena: 'atap', rounds: 5, seed: 4, level: 'seru' });
+    toPlay(m);
+    const a = m.bombs[0]!.holder;
+    const b = a === 1 ? 2 : 1;
+    m.sim.place(a, v3(-8, 0.02, 0), 0);
+    m.sim.place(b, v3(-8, 0.02, -2.5), 0);
+    run(m, 0.5, () => {
+      m.steer(a, 1, 0);
+      m.steer(b, 1, 0);
+    });
+    expect(m.dash(b)).toBe(true);
+    expect(m.dash(b)).toBe(false);
+    run(m, 0.2, () => {
+      m.steer(a, 1, 0);
+      m.steer(b, 1, 0);
+    });
+    // The dashing runner outruns even the holder for a moment.
+    expect(m.sim.body(b)!.vel.x).toBeGreaterThan(m.sim.body(a)!.vel.x + 1);
+    expect(m.runner(b)!.stats.dashes).toBe(1);
+    expect(m.dashLeft(m.runner(b)!)).toBeGreaterThan(0);
+    run(m, m.cfg.dash!.cooldown);
+    expect(m.dash(b)).toBe(true);
+    const santai = new BomMatch({ runners: people(2), arena: 'atap', rounds: 5, seed: 4, level: 'santai' });
+    toPlay(santai);
+    expect(santai.dash(1)).toBe(false);
+  });
+
+  it('locks OPER after a miss on Seru and Gila while the fuse keeps burning', () => {
+    const m = new BomMatch({ runners: people(2), arena: 'pasar', rounds: 5, seed: 3, level: 'gila' });
+    toPlay(m);
+    const a = m.bombs[0]!.holder;
+    const b = a === 1 ? 2 : 1;
+    together(m, a, b, RULES.passRange + 2);
+    run(m, RULES.holdMin + 0.05);
+    expect(m.pass(a)).toBe(false);
+    const miss = m.drainEvents().find((e) => e.k === 'refused');
+    expect(miss?.k === 'refused' && miss.lock).toBe(m.cfg.whiffLock);
+    together(m, a, b);
+    expect(m.pass(a)).toBe(false);
+    expect(m.passLocked(m.runner(a)!)).toBeGreaterThan(0);
+    run(m, m.cfg.whiffLock + 0.05);
+    together(m, a, b);
+    expect(m.pass(a)).toBe(true);
+
+    const santai = new BomMatch({ runners: people(2), arena: 'pasar', rounds: 5, seed: 3, level: 'santai' });
+    toPlay(santai);
+    const sa = santai.bombs[0]!.holder;
+    const sb = sa === 1 ? 2 : 1;
+    together(santai, sa, sb, RULES.passRange + 2);
+    run(santai, RULES.holdMin + 0.05);
+    expect(santai.pass(sa)).toBe(false);
+    together(santai, sa, sb);
+    expect(santai.pass(sa)).toBe(true);
+  });
+
+  it('hints the fuse left only on Gila, from the real secret fuse', () => {
+    const m = new BomMatch({ runners: people(2), arena: 'halaman', rounds: 5, seed: 5, level: 'gila' });
+    toPlay(m);
+    const bomb = m.bombs[0]!;
+    bomb.litAt = m.sim.t - bomb.fuse + RULES.hintLong + 1;
+    expect(m.fuseBand(bomb)).toBe('long');
+    bomb.litAt = m.sim.t - bomb.fuse + 4;
+    expect(m.fuseBand(bomb)).toBe('mid');
+    bomb.litAt = m.sim.t - bomb.fuse + 1;
+    expect(m.fuseBand(bomb)).toBe('short');
+    const seru = new BomMatch({ runners: people(2), arena: 'halaman', rounds: 5, seed: 5, level: 'seru' });
+    toPlay(seru);
+    expect(seru.fuseBand(seru.bombs[0]!)).toBeNull();
+  });
+
+  it('calls out runners who were in reach at the bang, and counts BUM-free streaks', () => {
+    const m = new BomMatch({ runners: people(3), arena: 'halaman', rounds: 9, seed: 6 });
+    toPlay(m);
+    const bomb = m.bombs[0]!;
+    const others = m.runners.filter((r) => r.id !== bomb.holder);
+    together(m, bomb.holder, others[0]!.id, 1.5);
+    m.sim.place(others[1]!.id, v3(8, 0.02, -4), 0);
+    bomb.litAt = m.sim.t - bomb.fuse;
+    const ev = run(m, RULES.boom + RULES.score - 0.2);
+    const esc = ev.find((e) => e.k === 'escape');
+    expect(esc?.k === 'escape' && esc.ids).toEqual([others[0]!.id]);
+    expect(others[0]!.stats.escapes).toBe(1);
+    expect(others[1]!.stats.streak).toBe(1);
+    expect(m.runner(bomb.holder)!.stats.streak).toBe(0);
+  });
+});
+
+describe('Bom Oper results', () => {
+  it('explains a tie on lives instead of deciding it silently', () => {
+    const m = new BomMatch({ runners: people(3), arena: 'halaman', rounds: 5, seed: 1, level: 'seru' });
+    const [a, b, c] = m.runners;
+    a!.lives = 1;
+    b!.lives = 1;
+    c!.lives = 0;
+    c!.out = true;
+    c!.stats.outRound = 3;
+    a!.stats.holdTime = 9.2;
+    b!.stats.holdTime = 14.6;
+    const order = m.standings();
+    expect(order.map((r) => r.id)).toEqual([a!.id, b!.id, c!.id]);
+    expect(tieNote(order)).toBe('Seri nyawa: P1 lebih sebentar pegang bom dari P2 (9,2 lawan 14,6 detik)');
+    expect(placeWhy(order, 0)).toContain('kamu lebih sebentar pegang bom');
+    expect(placeWhy(order, 1)).toContain('P1 lebih sebentar pegang bom');
+    expect(placeWhy(order, 2)).toBeNull();
+    const result = buildResult(m, pickAwards(m), []);
+    expect(result.subtitle).toContain('Seri nyawa');
+    expect(result.ranking.map((x) => x.rank)).toEqual([1, 2, 3]);
+    expect(result.ranking[0]!.label).toContain('pegang bom 9,2 dtk');
+    expect(result.ranking[2]!.label).toBe('0 nyawa');
+  });
+});
+
 describe('Bom Oper computer runners', () => {
+  it('use NGEBUT where the level has it', () => {
+    const m = new BomMatch({ runners: people(4), arena: 'halaman', rounds: 5, seed: 12, level: 'gila' });
+    for (const r of m.runners) m.setPilot(r.id, new BomBrain(0.9, rng(r.id)));
+    toPlay(m);
+    run(m, 10);
+    expect(m.runners.some((r) => r.stats.dashes > 0)).toBe(true);
+  });
+
   it('chase with the bomb and pass it on', () => {
     const m = new BomMatch({ runners: people(3), arena: 'halaman', rounds: 5, seed: 10 });
     for (const r of m.runners) m.setPilot(r.id, new BomBrain(0.8, rng(r.id)));

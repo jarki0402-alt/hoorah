@@ -14,7 +14,7 @@ import { celebrate } from '../../shared/confetti';
 import { isCpu } from '../common/cpu';
 import { endBoard, fillHud, finalBoard, introCard, setupBoard } from './board';
 import type { HudStore } from './hud';
-import { type LangkahMatch, type Phase, speedLevelOf } from './logic';
+import { type LangkahMatch, type Phase, speedLevelOf, wantedDir } from './logic';
 import { applyMirror, CueBook, FLAG, type LangkahMirror, MirrorClock, poseMatch } from './mirror';
 import type { LangkahScene } from './scene';
 import { STR } from './strings';
@@ -129,7 +129,7 @@ export class LangkahReplica {
       if (!replay || !was) continue;
       if (step > was.step) {
         const cue = this.book.cues[step - 1];
-        if (cue) this.stage.step(id, cue.dir);
+        if (cue) this.stage.step(id, wantedDir(cue) ?? 'up');
         if (pas && few) {
           const at = this.stage.screenOf(id);
           if (at) this.hud.float(STR.pas, at.x, at.y);
@@ -174,7 +174,7 @@ export class LangkahReplica {
         h.intro.value = null;
         this.stage.setTags(true);
         if (joined) return;
-        h.shout(STR.go);
+        h.shout(m.isFinal ? STR.finalGo : STR.go);
         if (m.babak === 0) {
           h.help.value = true;
           window.setTimeout(() => {

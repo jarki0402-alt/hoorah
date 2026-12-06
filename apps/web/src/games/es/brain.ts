@@ -1,12 +1,14 @@
 /**
  * Computer skaters of Seluncur Es (PRD 6.4): pick a shot like a person would. Aim at the opponent
  * that is easiest to knock off the floe (closest to the edge behind them) with just enough power,
- * unless standing on the cracked rim, then glide back towards the middle. Skill sets the aim
- * error, how greedy the power is and how fast the thumb settles. Pure (randomness injected).
+ * unless standing on the cracked rim, then glide back towards the middle (or, with a hole in the
+ * middle, to the safe ring around it). Sharper skaters allow for the wind and the slicker ice of a
+ * windy round. Skill sets the aim error, how greedy the power is, how well the wind is read and how
+ * fast the thumb settles. Pure (randomness injected).
  */
 import type { SlingAim } from '@hoorah/protocol';
 import { SLING_MIN_POWER } from '@hoorah/protocol';
-import { PHYS, TIMING } from './logic';
+import { type Disc, PHYS, type Vec } from './logic';
 
 export interface ShotInput {
   me: { x: number; y: number };
@@ -14,6 +16,13 @@ export interface ShotInput {
   edge: number;
   next: number;
   skill: number;
+  /** Aiming time of the level (s), default 5. */
+  aimTime?: number;
+  /** A hole in the middle to keep out of. */
+  hole?: Disc | null;
+  /** Wind (m/s²) and friction (m/s²) of this floe. */
+  wind?: Vec;
+  decel?: number;
 }
 
 export interface ShotPlan {
@@ -26,7 +35,7 @@ export interface ShotPlan {
 }
 
 /** Launch speed that slides exactly `dist` metres. */
-const speedFor = (dist: number) => Math.sqrt(2 * PHYS.decel * Math.max(0, dist));
+const speedFor = (dist: number, decel: number = PHYS.decel) => Math.sqrt(2 * decel * Math.max(0, dist));
 
 /** Distance from `p` to the edge of a circle of radius `r` going along unit `d`. */
 export function toEdge(p: { x: number; y: number }, d: { x: number; y: number }, r: number): number {
@@ -48,6 +57,8 @@ function knockShot(
   me: { x: number; y: number },
   t: { x: number; y: number },
   r: number,
+  decel: number,
+  hole: Disc | null,
 ): { dir: { x: number; y: number }; power: number; score: number } | null {
   const dx = t.x - me.x;
   const dy = t.y - me.y;
@@ -55,28 +66,33 @@ function knockShot(
   if (dist < 1e-3) return null;
   const dir = { x: dx / dist, y: dy / dist };
   const behind = toEdge(t, dir, r);
-  const vTarget = speedFor(behind + 0.35);
+  const vTarget = speedFor(behind + 0.35, decel);
   const vImpact = vTarget / ((1 + PHYS.restitution) / 2);
   const travel = Math.max(0, dist - PHYS.radius * 2);
-  const v0 = Math.sqrt(vImpact * vImpact + 2 * PHYS.decel * travel);
+  const v0 = Math.sqrt(vImpact * vImpact + 2 * decel * travel);
   const power = v0 / PHYS.vmax;
   if (power > 1.08) return null;
-  // Prefer short, sure shots on skaters near the edge; avoid ending up on the rim ourselves.
+  // Prefer short, sure shots on skaters near the edge; avoid ending up on the rim (or in the hole).
   const myStop = Math.hypot(t.x, t.y);
-  const risk = myStop > r - 0.6 ? 2 : 0;
+  const nearHole = !!hole && Math.hypot(t.x - hole.x, t.y - hole.y) < hole.r + 0.7;
+  const risk = myStop > r - 0.6 || nearHole ? 2 : 0;
   return { dir, power: Math.min(1, power), score: behind + dist * 0.25 + risk };
 }
 
 export function planShot(input: ShotInput, rnd: () => number): ShotPlan {
   const { me, others, next, skill } = input;
   const s = Math.max(0, Math.min(1, skill));
+  const decel = input.decel ?? PHYS.decel;
+  const hole = input.hole ?? null;
   const fromCentre = Math.hypot(me.x, me.y);
+  // Where standing is safest: the middle, or halfway between the hole and the rim.
+  const safeR = hole ? (hole.r + PHYS.radius + next) / 2 : 0;
   let dir = { x: 0, y: 0 };
   let power = 0;
   let target: number | null = null;
 
   const shots = others
-    .map((o) => ({ o, shot: knockShot(me, o, next) }))
+    .map((o) => ({ o, shot: knockShot(me, o, next, decel, hole) }))
     .filter(
       (c): c is { o: (typeof others)[number]; shot: NonNullable<ReturnType<typeof knockShot>> } => !!c.shot,
     )
@@ -90,10 +106,15 @@ export function planShot(input: ShotInput, rnd: () => number): ShotPlan {
     dir = pick.shot.dir;
     power = pick.shot.power * (0.92 + s * 0.12);
     target = pick.o.id;
-  } else if (fromCentre > 0.6) {
-    // Glide back towards the middle and stop near it.
-    dir = { x: -me.x / fromCentre, y: -me.y / fromCentre };
-    power = speedFor(fromCentre * (0.85 + rnd() * 0.2)) / PHYS.vmax;
+  } else if (Math.abs(fromCentre - safeR) > 0.6) {
+    // Glide back towards the safe spot (the middle, or the ring around the hole) and stop there.
+    const ux = fromCentre > 1e-3 ? me.x / fromCentre : 1;
+    const uy = fromCentre > 1e-3 ? me.y / fromCentre : 0;
+    const gx = ux * safeR - me.x;
+    const gy = uy * safeR - me.y;
+    const gd = Math.hypot(gx, gy);
+    dir = { x: gx / gd, y: gy / gd };
+    power = speedFor(gd * (0.85 + rnd() * 0.2), decel) / PHYS.vmax;
   } else if (others.length > 0) {
     // Already central with nobody in reach: nudge towards the nearest opponent.
     const o = others.reduce((a, b) =>
@@ -103,6 +124,22 @@ export function planShot(input: ShotInput, rnd: () => number): ShotPlan {
     dir = { x: (o.x - me.x) / d, y: (o.y - me.y) / d };
     power = 0.55;
     target = o.id;
+  }
+
+  // Allow for the wind: aim upwind by the drift a slide of this length picks up (sharper = better).
+  const wind = input.wind ?? { x: 0, y: 0 };
+  if ((wind.x !== 0 || wind.y !== 0) && power > 0) {
+    const v0 = power * PHYS.vmax;
+    const t = v0 / decel;
+    const k = 0.5 * t * t * 0.6 * s;
+    const dist = (v0 * v0) / (2 * decel);
+    const ex = dir.x * dist - wind.x * k;
+    const ey = dir.y * dist - wind.y * k;
+    const ed = Math.hypot(ex, ey);
+    if (ed > 1e-3) {
+      dir = { x: ex / ed, y: ey / ed };
+      power = Math.min(1, speedFor(ed, decel) / PHYS.vmax);
+    }
   }
 
   // Aim error: about 13° and ±18% power when easy, about 3° and ±4% at the top.
@@ -116,7 +153,10 @@ export function planShot(input: ShotInput, rnd: () => number): ShotPlan {
       ? { x: 0, y: -p }
       : { x: (dir.x * c - dir.y * sn) * p, y: (dir.x * sn + dir.y * c) * p };
 
-  const previewAt = 0.5 + rnd() * (1.6 - s * 0.6);
-  const lockAt = Math.min(TIMING.aim - 0.35, previewAt + 0.7 + rnd() * 1.6);
+  // A shorter aiming time (Seru, Gila) makes the thumb settle sooner, never later than the bell.
+  const aimTime = input.aimTime ?? 5;
+  const f = Math.min(1, aimTime / 5);
+  const previewAt = (0.5 + rnd() * (1.6 - s * 0.6)) * f;
+  const lockAt = Math.min(aimTime - 0.35, previewAt + (0.7 + rnd() * 1.6) * f);
   return { aim, previewAt, lockAt, target };
 }

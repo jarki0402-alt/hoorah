@@ -313,7 +313,7 @@ Menggantikan sebagian 3.4.1. Pembayaran langsung (QRIS/Midtrans), login Google, 
 - **Coba gratis:** 60 menit (bisa diatur), 1x per layar utama, semua fitur Pass, tanpa iklan. Server membatasi per layar dan per alamat (maks 3 layar per jaringan per 30 hari).
 - **Kode Pass:** `bersama` (seperti 3.4.1), `sekali pakai` (berjalan N hari sejak pertama dipakai, menempel ke 1 layar, bisa dipindah ke layar lain maks 1x per 6 jam), `promo` (banyak layar dengan kuota, tiap layar N hari). Dibuat di admin, bisa sekaligus banyak dan diunduh CSV.
 - **Tawaran Pass** tampil di layar utama saat game terkunci, Mode Pesta, pemain ke-3 ditolak, atau Coba gratis habis: Coba gratis / Punya kode Pass? (diketik di HP) / Nanti saja.
-- **Iklan promo** (hanya room gratis): 15 detik, tidak bisa dilewati, sebelum game berikutnya setiap 2 game selesai (Main lagi ikut dihitung), jarak minimal 10 menit, tidak sebelum game pertama dan tidak di Mode Pesta. Isinya cuplikan game Pass dengan tombol Coba gratis dan Punya kode Pass. Game berikutnya dimuat selama iklan. Semua angka diatur di admin.
+- **Iklan promo** (hanya room gratis): 15 detik, tidak bisa dilewati, sebelum game berikutnya setiap 2 game selesai (Main lagi ikut dihitung), jarak minimal 10 menit, tidak sebelum game pertama dan tidak di Mode Pesta. Isinya (keputusan pemilik 2026-11-25): logo Kacawbalaw dengan jingle, lalu 3 cuplikan video game (2 dari favorit Bom Oper, Lantai Runtuh, Bajaj Rush, Ular Arena, Hantu Tak Terlihat, Juragan Nusantara, dan 1 game terbaru berlabel BARU; bergantian tiap iklan) dengan nama dan tagline game, lalu kartu Kacaw Pass (16 pemain, 30 game, tanpa iklan) dengan tombol Coba gratis dan Punya kode Pass. Cuplikan berupa MP4 tanpa suara (±5 detik, 1280×720) yang direkam otomatis dari mode demo game sendiri (`tools/clips/record.ts`), dimuat hanya di layar utama dan disimpan di cache browser. Suaranya disintesis langsung: lagu iklan "Tiket Emas", jingle logo, bunyi "wus" tiap pergantian, "ting" tiap keuntungan Pass. Di layar teman jauh adegan dan suaranya sama (jam server). Game berikutnya dimuat selama iklan. Semua angka diatur di admin.
 - **Pengaduan dan galat:** tombol "Laporkan masalah" di HP (dan petunjuk di layar utama), kontak opsional, data teknis otomatis; galat perangkat tercatat otomatis. Keduanya di admin (tab Pengaduan dan Galat).
 
 ### 3.5 Hoorah Game SDK
@@ -854,6 +854,17 @@ Setiap fase berakhir dengan gate berbasis metrik; fase berikutnya dimulai hanya 
 - Muncul otomatis sebelum ronde pertama, hanya pertama kali game itu dimainkan di perangkat layar tersebut. Sesudahnya lewat tombol "Cara main" di halaman detail game dan menu jeda.
 - HP menampilkan "Paham!"; tutorial selesai saat semua pemain yang tersambung menekannya, saat Host menekan "Lewati cara main" (HP atau OK di remote), atau saat langkah terakhir selesai.
 - Satu mesin bersama (`shared/tutorial`, `screen/tutorial`), isi per game di `games/<id>/tutorial.ts`, animasi SVG/CSS tanpa video. Latihan tombol di HP ditunda.
+
+### 6.6 Tingkat Kesulitan & Tantangan (keputusan pemilik 2026-12-06)
+
+Alasan: hasil audit 30 game, sebagian besar terlalu mudah (aturan tidak berubah sepanjang permainan, kesalahan tanpa harga, sesi selesai sebelum bagian sulit). Target: setiap game terasa layak dicoba dan dibeli.
+
+- **Pilihan tingkat di halaman detail game:** Santai (pemula dan anak, rasa lama), **Seru** (bawaan, jelas lebih menantang), Gila (untuk yang jago). Diingat per game per layar. **Gila terkunci** sampai game itu selesai dimainkan sekali di Seru di layar tersebut; saat terbuka, halaman hasil menampilkan "Tingkat Gila terbuka!" dan tombol "Coba Gila". Dikirim ke game sebagai `settings.level` (`games/common/level.ts`), ikut ke layar teman jauh. Mode Pesta dan Acak memakai tingkat yang diingat. Dapur Heboh dan Hantu tetap memakai pilihan tingkat di dalam game.
+- **Tingkat lawan komputer saat main sendiri** (6.4) tetap menyesuaikan diri diam-diam dan ditambah sesuai tingkat yang dipilih.
+- **Aturan desain untuk semua game:** kurva tiga babak (pemanasan, naik, klimaks), ronde berikutnya lebih berat dari sebelumnya, kenaikan diumumkan di layar utama; kesalahan berharga di Seru dan Gila; umpan balik jujur yang membuat penasaran ("Hampir!", "Nyaris!", beruntun, rekor pribadi, babak penentu), tanpa angka palsu.
+- **HP sebagai layar rahasia** dipakai untuk keunikan: taruhan rahasia (Kuis, Kompak Gak?), kartu rahasia (Ular Tangga), sisa waktu bom hanya di HP pemegang (Bom Oper, Gila), gangguan ke HP lawan (Jago Masak, Makan Kerupuk).
+- **Gelombang 1 (2026-12-06):** Jago Masak, Makan Kerupuk, Kuis Nusantara, Kompak Gak?, Ludo, Ular Tangga, Tarik Tambang, Balap Karung, Obby, Lantai Runtuh, Bom Oper, Seluncur Es, Juara Eja, Sambung Kata, Lari Terus, Langkah Maut, Nyebrang. Rincian aturan per game dicatat di `PROGRESS.md` entri 2026-12-06.
+- **Gelombang berikutnya:** Rusun, Bajaj Rush, Dapur Heboh, Satu Tali, Ular Arena, Rebut Wilayah, Hantu, Petualangan Warna, Catur, Congklak, Juragan, Penyusup; kejutan per ronde (satu mesin bersama), tantangan harian dan gelar pemain. Kampung Siluman tidak diubah (keputusan pemilik). Apakah Gila dikaitkan dengan Kacaw Pass belum diputuskan (menyentuh keputusan terkunci 3.4.1).
 
 ## 7. Risiko, Asumsi & Pertanyaan Terbuka
 

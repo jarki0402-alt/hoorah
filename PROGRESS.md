@@ -68,6 +68,54 @@ Daftar ini hasil diskusi. Tidak ada yang dikerjakan sebelum pemilik memutuskan d
 
 ## Log
 
+### 2026-12-06 · Tingkat Santai/Seru/Gila + kesulitan sungguhan di 17 game (Gelombang 1)
+
+**Apa yang diubah:**
+- **Platform:** pemilih Tingkat (Santai / Seru bawaan / Gila) di halaman detail game, bisa dari HP Host. Diingat per game per layar. Gila terkunci sampai game itu selesai sekali di Seru; halaman hasil menampilkan chip tingkat, "Tingkat Gila terbuka!", dan tombol "Coba Gila" (tanpa tombol di Mode Pesta). Dikirim sebagai `settings.level` (`games/common/level.ts`), ikut ke layar teman jauh lewat `runSettings`/snapshot. Katalog: field `levels` di 17 game. HP: identitas tampilan tombol tidak lagi memakai awal ayunan, supaya GIGIT tidak berkedip saat angin/goyang di Makan Kerupuk.
+- **Aturan bersama di 17 game:** Santai = rasa lama; Seru dan Gila: kurva naik dalam permainan, ronde berikutnya lebih berat, kesalahan berharga, "Hampir!/Nyaris!", beruntun, babak penentu, lawan komputer lebih tajam di Gila.
+- **Jago Masak:** urutan hidangan diacak, makin ketat setelah pemanasan, Hidangan Juri (poin dobel), gagal = minus (Seru −30, Gila −60), gosong tepat setelah jendela tahan, asap ke HP lawan teratas setiap 3 Sempurna beruntun (kunci 1,2/1,5 dtk). Rekor per tingkat.
+- **Makan Kerupuk:** tiap ronde lebih cepat dan gigitannya lebih banyak (Gila 8→10), zona lebih sempit, tersedak lebih lama, angin di Gila, gigitan PAS menggoyang kerupuk lawan teratas. Jendela gigit min 85 ms.
+- **Kuis Nusantara:** waktu menyusut (Seru 15→10, Gila 12→7 dtk), salah = minus (Seru −250, Gila −400), taruhan rahasia di HP di sepertiga akhir (×1/×2/×3, dibuka setelah jawaban), Soal Penentu, bonus beruntun dibatasi (tidak menggandakan lagi), 77 soal sulit (`kuis/bank/hard.ts`). Rekor per tingkat.
+- **Kompak Gak?:** nilai naik (100/150/final 300), ronde Beda Sendiri, taruhan rahasia, minus di Seru/Gila, beruntun dan SEHATI.
+- **Ludo:** Seru dua dadu pilih satu, Gila dua dadu dipakai semua; makan = lempar lagi; kembar = lempar lagi; kotak kekuatan +3 dan perisai.
+- **Ular Tangga:** Seru/Gila dua dadu dengan pratinjau akibat di HP, tangan rahasia maks 2 kartu (Maju 3, Dorong lawan 3, Perisai ular, Lempar lagi, Tukar posisi di Gila), seruan BALIK KEADAAN/NYARIS.
+- **Tarik Tambang:** napas (asal mengetuk = LEMAS, tarikan 40%/25%), LICIN! di ronde akhir, cincin super makin cepat, kombo super, HAMPIR!.
+- **Balap Karung:** tempo naik per balapan dan di dalam balapan (Gila sampai 140 BPM), ketukan TAHAN!, LUBANG! (ketuk + setengah ketukan), jendela ±120/100/85 ms. Balapan di atas 98 BPM memakai bunyi ketukan, bukan lagu.
+- **Obby:** titik simpan tiap 1/2/3 rintangan, diam setelah jatuh 0,45/0,9/1,6 dtk, Gila naik satu tingkat + tingkat baru "Puncak gila", pembuka diacak, tidak pernah dipindah mundur saat tertinggal.
+- **Lantai Runtuh:** Seru/Gila tanpa Kotak acak, aturan baru Campur (warna + angka), hitung mundur lebih singkat, soal makin sulit (jawaban tetap 2–9), jatuh = poin babak hangus.
+- **Bom Oper:** nyawa 3/2/2, sumbu makin pendek tiap ronde (min 5 dtk), bom kedua lebih awal, tombol NGEBUT, oper meleset dikunci, Gila: sisa sumbu hanya di HP pemegang, alasan seri ditulis.
+- **Seluncur Es:** tiap ronde es berbeda (batu pantul, angin, lubang tengah, badai), waktu bidik 6/4,5/3,5 dtk, Gila bidikan rahasia, alasan jatuh di HP.
+- **Juara Eja:** waktu per tingkat, jumlah huruf dirahasiakan (Seru: kata Sulit, Gila: semua), 81 kata jebakan baku Indonesia + 51 Inggris, KATA MAUT ×3, Gila 2 nyawa.
+- **Sambung Kata:** batas waktu terendah 9/6/4 dtk, jebakan suku kata langka di Seru/Gila (+1 nyawa kalau kena), kata minimal 4–5 huruf di putaran akhir.
+- **Lari Terus:** mulai lebih cepat dan padat, Gila main sendiri 3 nyawa, kombo koin ×2/×3, Nyaris!. Jeda relay 250 ms tidak dipotong.
+- **Langkah Maut:** Seru/Gila tekan tepat di ketukan, panah JANGAN!, Gila panah TERBALIK!, naik tingkat tiap babak.
+- **Nyebrang:** kamera dan lalu lintas lebih padat (Gila d sampai 1,2), batang kayu tenggelam, peringatan kereta 1 dtk di Gila, gugur = mundur 4/6 baris, NYARIS beruntun.
+- **Katalog:** teks cara main/tips diperbarui untuk Lantai Runtuh, Obby, Jago Masak, Makan Kerupuk, Kuis, Kompak Gak?, Ular Tangga, Ludo. PRD bab 6.6 baru.
+**Alasan:** permintaan pemilik: game terlalu mudah dan cepat membosankan, harus layak dicoba dan dibeli (hasil audit 30 game di percakapan 2026-12-06).
+**File:** `PRD-Hoorah.md`, `apps/web/src/games/common/level.ts` (+test), `apps/web/src/screen/{levels.ts,levels.test.ts,store.ts,mirror.ts,mirror.test.ts,strings.ts,screen.css,pages/DetailPage.tsx,pages/ResultsPage.tsx}`, `apps/web/src/shared/games.ts`, `apps/web/src/controller/room.tsx`, dan folder game `masak, kerupuk, kuis, kompak, ludo, ular, tarik, karung, obby, runtuh, bom, es, eja, kata, lari, langkah, nyebrang` (logic, brain, driver, views, strings, mirror, tutorial, tes; baru: `kuis/bank/hard.ts`, `tarik/rules.ts`, `karung/rules.ts`, `karung/tempo.ts`).
+**Verifikasi:** `npm run check` → lulus (154 file tes, 2.775 tes, build OK). `npm run e2e` → 30 lulus (10 menit). `npm run docker:up` → OK, `curl http://192.168.0.104:1010/health` → `{"ok":true,...}`; teks baru ditemukan di aset container ("Tingkat Gila terbuka", "Berani taruhan", "KARTU RAHASIA", "LEMAS", "Kata Maut", "Campur"). Halaman detail dan hasil dicek di 16:9, 16:10, 4:3 (dev server, tangkapan layar). **Tidak diverifikasi:** tampilan baru di dalam 17 game (chip, hati, dadu kedua, papan taruhan, panah merah, batu/lubang es, dll.) belum dilihat di rasio 16:9/16:10/4:3 maupun di HP sungguhan; angka kesulitan Seru/Gila hasil simulasi, perlu disetel di perangkat sungguhan.
+**Selanjutnya / catatan:** (1) Rekor main sendiri lama di Kuis, Jago Masak, Juara Eja (Seru/Gila) mulai dari nol karena kunci rekor kini per tingkat. (2) Format kiriman layar teman jauh berubah di beberapa game: kedua layar harus memakai build yang sama. (3) Balap Karung butuh `musicTempo` di SDK agar lagu ikut tempo. (4) Seluncur Es: radar HP belum menggambar batu/lubang/angin (usulan `SlingMap` di protocol). (5) Gila hanya terbuka per layar (hilang kalau data browser dihapus); menyelesaikan Seru, termasuk kalah, sudah membuka Gila. (6) Gelombang 2: Rusun, Bajaj Rush, Dapur Heboh, Satu Tali, Ular Arena, Rebut Wilayah, Hantu, Petualangan Warna, Catur, Congklak, Juragan, Penyusup; kejutan per ronde; tantangan harian. Kampung Siluman tidak diubah. Gila + Kacaw Pass belum diputuskan.
+
+### 2026-11-25 · Iklan promo jadi trailer: logo + 3 cuplikan video game + kartu Kacaw Pass, dengan lagu dan efek suara
+
+**Apa yang diubah** (keputusan pemilik 2026-11-25, "eksekusi"):
+- **Isi iklan 15 dtk:** logo Kacawbalaw (±1,5 dtk) → 3 cuplikan video (2 dari favorit Bom Oper, Lantai Runtuh, Bajaj Rush, Ular Arena, Hantu, Juragan + 1 game BARU: Obby, Langkah Maut, Seluncur Es; bergantian tiap iklan, tidak pernah game yang akan dimulai) dengan nama + tagline game → kartu Kacaw Pass (±3,5 dtk: tiket meluncur, 3 keuntungan muncul satu per satu, tombol besar). Durasi admin 5–30 dtk dibagi otomatis (`adTimeline`). Video dalam bingkai 16:9 di bawah baris atas (cocok 16:9, 16:10, 4:3), gambar sampul jadi cadangan jika video gagal.
+- **Suara (disintesis, tanpa file audio):** lagu baru "Tiket Emas" (`music/songs/iklan.ts`, 126 bpm), efek `ad-jingle` (logo), `ad-whoosh` (tiap pergantian cuplikan), `ad-pass` (swoosh + 3 "ting" seirama keuntungan + akor). Lagu menu tidak menimpa lagu iklan selama jeda.
+- **Layar teman jauh:** adegan mengikuti tenggat iklan di jam server; daftar cuplikan (`reel`) ikut di status shell; suara lewat jalur suara shell yang sudah ada.
+- **Perekam cuplikan** `tools/clips/record.ts`: membuka mode `?demo=N` tiap game, jam halaman dibekukan lalu dimajukan per frame (30 fps, mulus walau komputer lambat), ffmpeg → MP4 H.264 tanpa suara ≤600 KB (720p, turun ke 540p bila perlu). Hasil di `apps/web/src/screen/clips/*.mp4` (9 file, ±4,2 MB total), dibundel Vite dengan hash → cache permanen di browser.
+- **Mode demo baru:** Ular Arena (`?demo=6`: semua ular dikendalikan komputer, arena dipadatkan, langsung 14 dtk ke dalam ronde) dan Hantu Tak Terlihat (`?demo=4`: `ResidentBrain` baru untuk penghuni komputer, pengungkapan dilewati). Permainan normal tidak berubah.
+- Satu Tali tidak dipakai: mode demonya hanya pemanjat diam (untuk cek tata letak).
+
+**File:** `apps/web/src/screen/{ads.ts,ads.test.ts,adStrings.ts,clips.ts,clips/*.mp4,mirror.ts,mirror.test.ts,store.ts,main.tsx,pages/AdBreak.tsx,pages/adbreak.css}`, `apps/web/src/shared/{audio.ts,music/adaptive.ts,music/songs/index.ts,music/songs/iklan.ts}`, `packages/sdk/src/bridge.ts`, `apps/web/src/games/arena/{main.tsx,driver.ts,strings.ts}`, `apps/web/src/games/hantu/{main.tsx,driver.ts,logic.ts,brain.ts,brain.test.ts,strings.ts}`, `tools/clips/{record.ts,tsconfig.json}`, `package.json` (typecheck `tools/clips`), `PRD-Hoorah.md` (3.4.2).
+
+**Verifikasi:**
+- `npm run check`: lulus (11 peringatan lint lama, 152 file / 2514 tes unit, build).
+- `npm run e2e`: 30/30 lulus (termasuk semua game jarak jauh, jalur langsung "1 ms").
+- Cek visual di dev (skrip sementara memaksa jeda iklan): logo, 3 cuplikan, kartu Pass di 1280×720, 1280×800, 1024×768; ketiga video `readyState=4` dan diputar; iklan menutup sendiri; tanpa error konsol. Suara tidak bisa didengar di tes otomatis (lagu lolos tes kompilasi musik).
+- `npm run docker:up`: lulus, `curl http://192.168.0.104:1010/health` → `{"ok":true,...}`; 9 file `.mp4` di `/srv/assets`, `curl -I` → `200`, `video/mp4`, `Cache-Control: public, max-age=31536000, immutable`; "Tiket Emas" ada di bundel audio.
+
+**Berikutnya / catatan:** belum dicoba di Smart TV sungguhan (pemutaran MP4 H.264 seharusnya didukung semua). Data keluar VM ±0,3–0,6 MB per cuplikan, sekali per layar. Rekam ulang setelah tampilan game berubah: `npx tsx tools/clips/record.ts [id...]` (butuh `npm run dev` dan ffmpeg). Satu Tali bisa ditambah setelah mode demonya diberi pendaki komputer.
+
 ### 2026-11-24 · Main bareng teman jauh: Satu Tali, Hantu, Petualangan Warna, Dapur Heboh, Ular Arena, Nyebrang (26 game jarak jauh)
 
 **Apa yang diubah** (permintaan pemilik "game barunya sekalian"; layak setelah jalur langsung A↔B dan playout adaptif):

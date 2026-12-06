@@ -366,10 +366,14 @@ export class NyebrangScene extends Phaser.Scene {
           img.setTexture(key).setVisible(true).setAlpha(1).clearTint();
           const wx = it.left * CELL;
           if (lane.kind === 'river') {
+            // A sinking log shakes while it is about to go under, then shows only as a shadow.
+            const shake = it.sink > 0 && it.sink < 1 ? Math.sin(this.time.now / 28) * (1 + it.sink * 1.5) : 0;
             img
               .setOrigin(0, 0.5)
-              .setPosition(wx, yMid + 1)
+              .setPosition(wx + shake, yMid + 1 + (it.sink >= 1 ? 3 : 0))
               .setFlipX(false);
+            if (it.sink >= 1) img.setAlpha(0.22);
+            else if (it.sink > 0) img.setTint(blink ? 0xffb38a : 0xffffff);
             img.setDepth(yMid - 6);
           } else {
             img

@@ -73,6 +73,8 @@ export interface HudState {
   /** Countdown pill after the first finisher, e.g. "8". */
   grace: string | null;
   prompt: boolean;
+  /** A rest beat is coming: the prompt says TAHAN!. */
+  rest: boolean;
   hint: boolean;
   plates: Plate[];
   overlay: Overlay;
@@ -93,6 +95,7 @@ export const INITIAL_HUD: HudState = {
   timer: '0:00',
   grace: null,
   prompt: false,
+  rest: false,
   hint: false,
   plates: [],
   overlay: { kind: 'none' },
@@ -240,7 +243,9 @@ function Prompt({ hud }: { hud: Hud }) {
         <div class="kr-dot" />
       </div>
       <div class="kr-prompt-col">
-        <div class="display outline-text kr-prompt-label">{STR.promptLabel}</div>
+        <div class={`display outline-text kr-prompt-label${s.rest ? ' kr-rest' : ''}`}>
+          {s.rest ? STR.promptRest : STR.promptLabel}
+        </div>
         <div class="kr-hint" style={{ opacity: s.hint ? 1 : 0 }}>
           {STR.promptHint}
         </div>

@@ -11,7 +11,13 @@
  * replayed from that moment to now against the closed-form traffic. A runner whose phone lags
  * gets a hit by a vehicle held open for about that lag, so a hop swiped just before the hit
  * still saves it. With `far` off nothing of this runs and judging is exactly the local one.
+ *
+ * Match level (`LEVEL_RULES`): Santai is the original game. Seru and Gila move the camera faster,
+ * grow denser traffic sooner (Gila past the original top difficulty), start later rondes harder,
+ * add sinking logs and (Gila) a shorter train warning, and make a Balapan fall cost more: a longer
+ * wait and rows of distance taken back.
  */
+import { LEVEL_DEFAULT, type Level } from '../common/level';
 import {
   COLS,
   gapAt,
@@ -19,20 +25,24 @@ import {
   type ItemPos,
   isLand,
   isOpen,
+  itemsAt,
   type Lane,
   MAPS,
   type MapId,
   platformAt,
   START_ROWS,
+  TRAIN_WARN,
   trainState,
   World,
+  type WorldShape,
 } from './lanes';
 
 export type Mode = 'balapan' | 'bertahan';
 export type Dir = 'up' | 'down' | 'left' | 'right';
 export type Phase = 'setup' | 'intro' | 'count' | 'run' | 'roundEnd' | 'final' | 'ended';
 export type MapPick = MapId | 'acak';
-export type DeathKind = 'hit' | 'train' | 'water' | 'drift' | 'edge';
+/** sink: the log under the runner went under. */
+export type DeathKind = 'hit' | 'train' | 'water' | 'drift' | 'edge' | 'sink';
 export type SetupStep = 'mode' | 'map';
 
 export const TUNING = {
@@ -44,8 +54,6 @@ export const TUNING = {
   countS: 3,
   roundEndS: 8,
   finalS: 4.5,
-  /** Balapan: seconds out before coming back. */
-  respawnS: 3,
   /** Seconds of the run before the camera starts to move. */
   graceS: 2,
   /** Camera speed (rows/s) at the start and per level; a level every `levelS` seconds. */
@@ -62,7 +70,98 @@ export const TUNING = {
   nearGap: 0.42,
   nearCooldown: 1.2,
   nearPoints: 2,
+  /** Near misses in a row (no fall between) per step of the near-miss multiplier, and its top. */
+  nearStep: 3,
+  nearMax: 3,
 } as const;
+
+export interface LevelRules {
+  /** Camera speed multipliers: start speed and the step per camera level. */
+  cam: number;
+  camStep: number;
+  /** Balapan: seconds out after a fall, and rows of distance (best row) taken back. */
+  respawnS: number;
+  pushBack: number;
+  /** World: difficulty at the start, added per ronde, rows until it rose by 1, cap. */
+  d0: number;
+  dRonde: number;
+  rows: number;
+  dMax: number;
+  minOpen: number;
+  trainWarn: number;
+  sink: number;
+  /** Added to the computer runners' adaptive skill. */
+  cpuBoost: number;
+}
+
+export const LEVEL_RULES: Readonly<Record<Level, LevelRules>> = {
+  santai: {
+    cam: 1,
+    camStep: 1,
+    respawnS: 3,
+    pushBack: 0,
+    d0: 0,
+    dRonde: 0,
+    rows: 110,
+    dMax: 1,
+    minOpen: 3,
+    trainWarn: TRAIN_WARN,
+    sink: 0,
+    cpuBoost: 0,
+  },
+  seru: {
+    cam: 1.12,
+    camStep: 1.15,
+    respawnS: 3.5,
+    pushBack: 4,
+    d0: 0.12,
+    dRonde: 0.08,
+    rows: 95,
+    dMax: 1.05,
+    minOpen: 3,
+    trainWarn: TRAIN_WARN,
+    sink: 0.18,
+    cpuBoost: 0.04,
+  },
+  gila: {
+    cam: 1.25,
+    camStep: 1.3,
+    respawnS: 4,
+    pushBack: 6,
+    d0: 0.3,
+    dRonde: 0.1,
+    rows: 80,
+    dMax: 1.2,
+    minOpen: 2,
+    trainWarn: 1,
+    sink: 0.35,
+    cpuBoost: 0.1,
+  },
+};
+
+/** How the world of ronde `ronde` (0-based) grows on `level`. */
+export function worldShape(level: Level, ronde: number): WorldShape {
+  const r = LEVEL_RULES[level];
+  return {
+    d0: Math.min(r.dMax, r.d0 + r.dRonde * Math.max(0, ronde)),
+    rows: r.rows,
+    dMax: r.dMax,
+    minOpen: r.minOpen,
+    trainWarn: r.trainWarn,
+    sink: r.sink,
+  };
+}
+
+/** Camera base speed (rows/s) at camera level `lvl` (1 = start). */
+export function camSpeedFor(mode: Mode, lvl: number, level: Level): number {
+  const r = LEVEL_RULES[level];
+  return TUNING.camBase[mode] * r.cam + TUNING.camStep[mode] * r.camStep * (lvl - 1);
+}
+
+/** Near-miss points multiplier for the `streak`-th near miss in a row (1, 2, 3). */
+export function nearMult(streak: number): number {
+  return Math.min(TUNING.nearMax, 1 + Math.floor((Math.max(1, streak) - 1) / TUNING.nearStep));
+}
 
 /** Long-distance judging bounds (seconds), see the file comment. */
 export const FAR = {
@@ -145,6 +244,9 @@ export interface Runner {
   /** Ronde stats. */
   hops: number;
   near: number;
+  /** Near misses in a row since the last fall, and the near-miss points of this ronde. */
+  nearStreak: number;
+  nearPts: number;
   deaths: number;
   riverHops: number;
   railCrossings: number;
@@ -172,9 +274,12 @@ export type NyebrangEvent =
   | { type: 'bump'; id: number }
   | { type: 'death'; id: number; kind: DeathKind }
   | { type: 'respawn'; id: number }
-  | { type: 'near'; id: number; x: number; row: number }
+  | { type: 'near'; id: number; x: number; row: number; streak: number; points: number }
   | { type: 'finish'; id: number; place: number }
-  | { type: 'train'; row: number }
+  /** `fast`: a shortened warning (Gila). */
+  | { type: 'train'; row: number; fast: boolean }
+  /** The first log of the ronde started to wobble on screen (it will sink). */
+  | { type: 'sinking'; row: number }
   | { type: 'level'; level: number }
   | { type: 'last10' };
 
@@ -182,6 +287,8 @@ export interface MatchOptions {
   rounds: number;
   seed: number;
   runners: readonly RunnerInfo[];
+  /** Match level (default Seru). */
+  level?: Level;
 }
 
 const emptyTotals = (): Totals => ({
@@ -225,6 +332,9 @@ export function poseAt(r: Posed, t: number): { x: number; row: number; lift: num
 
 export class NyebrangMatch {
   readonly rounds: number;
+  /** Match level (Santai, Seru, Gila) and its rules. */
+  readonly difficulty: Level;
+  readonly rules: LevelRules;
   phase: Phase = 'setup';
   setupStep: SetupStep = 'mode';
   mode: Mode = 'balapan';
@@ -252,9 +362,12 @@ export class NyebrangMatch {
   private readonly buf: ItemPos[] = [];
   private warned = new Set<string>();
   private last10 = false;
+  private sinkSeen = false;
 
   constructor(opts: MatchOptions) {
     this.rounds = Math.max(1, Math.min(5, Math.floor(opts.rounds)));
+    this.difficulty = opts.level ?? LEVEL_DEFAULT;
+    this.rules = LEVEL_RULES[this.difficulty];
     this.seed = opts.seed >>> 0;
     this.rnd = (() => {
       let a = this.seed ^ 0x9e3779b9;
@@ -266,7 +379,7 @@ export class NyebrangMatch {
         return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
       };
     })();
-    this.world = new World('kota', this.seed, null);
+    this.world = new World('kota', this.seed, null, worldShape(this.difficulty, 0));
     this.setRunners(opts.runners);
   }
 
@@ -388,6 +501,8 @@ export class NyebrangMatch {
         nearKeys: new Set(),
         hops: 0,
         near: 0,
+        nearStreak: 0,
+        nearPts: 0,
         deaths: 0,
         riverHops: 0,
         railCrossings: 0,
@@ -539,7 +654,12 @@ export class NyebrangMatch {
     this.round++;
     const map = this.maps[this.round] ?? 'kota';
     const finish = this.mode === 'balapan' ? TUNING.raceRows : null;
-    this.world = new World(map, (this.seed + this.round * 7919) >>> 0, finish);
+    this.world = new World(
+      map,
+      (this.seed + this.round * 7919) >>> 0,
+      finish,
+      worldShape(this.difficulty, this.round),
+    );
     this.cam = 0;
     this.camSpeed = 0;
     this.level = 1;
@@ -547,6 +667,7 @@ export class NyebrangMatch {
     this.runT = 0;
     this.warned.clear();
     this.last10 = false;
+    this.sinkSeen = false;
     for (const r of this.runners.values()) {
       r.state = 'run';
       r.hop = null;
@@ -560,6 +681,8 @@ export class NyebrangMatch {
       r.best = 0;
       r.hops = 0;
       r.near = 0;
+      r.nearStreak = 0;
+      r.nearPts = 0;
       r.deaths = 0;
       r.riverHops = 0;
       r.railCrossings = 0;
@@ -603,7 +726,7 @@ export class NyebrangMatch {
       this.level = lvl;
       this.events.push({ type: 'level', level: lvl });
     }
-    const base = TUNING.camBase[this.mode] + TUNING.camStep[this.mode] * (lvl - 1);
+    const base = camSpeedFor(this.mode, lvl, this.difficulty);
     let lead = Number.NEGATIVE_INFINITY;
     for (const r of this.runners.values()) if (r.state === 'run') lead = Math.max(lead, r.row);
     // Catch up with the leader smoothly so nobody runs off the top of the screen.
@@ -620,7 +743,7 @@ export class NyebrangMatch {
    */
   private updateRunner(r: Runner, dt: number, now: number, live: boolean): void {
     if (r.state === 'dead') {
-      if (this.mode === 'balapan' && now - r.deadAt >= TUNING.respawnS) this.respawn(r);
+      if (this.mode === 'balapan' && now - r.deadAt >= this.rules.respawnS) this.respawn(r);
       return;
     }
     if (r.state !== 'run') return;
@@ -635,6 +758,11 @@ export class NyebrangMatch {
       r.x += lane.speed * dt;
       if (r.x < -0.45 || r.x > COLS - 0.55) {
         this.kill(r, 'drift', now);
+        return;
+      }
+      // The log went under (it wobbled for `SINK_WARN` first).
+      if (!platformAt(lane, now, r.x, this.buf)) {
+        this.kill(r, 'sink', now);
         return;
       }
     }
@@ -700,7 +828,10 @@ export class NyebrangMatch {
     r.lastNear = now;
     r.near++;
     r.total.near++;
-    this.events.push({ type: 'near', id: r.id, x, row });
+    r.nearStreak++;
+    const points = TUNING.nearPoints * nearMult(r.nearStreak);
+    r.nearPts += points;
+    this.events.push({ type: 'near', id: r.id, x, row, streak: r.nearStreak, points });
   }
 
   private tryHop(r: Runner, dir: Dir, now: number): void {
@@ -791,8 +922,11 @@ export class NyebrangMatch {
     r.deadAt = now;
     r.deaths++;
     r.total.deaths++;
+    r.nearStreak = 0;
     if (this.mode === 'balapan') {
       r.state = 'dead';
+      // Seru, Gila: the fall takes rows of distance back (the board shows it at once).
+      if (this.rules.pushBack > 0) r.best = Math.max(1, r.best - this.rules.pushBack);
     } else {
       r.state = 'out';
       r.outAt = now;
@@ -833,10 +967,26 @@ export class NyebrangMatch {
       const key = `${row}:${Math.floor((this.t + lane.train.offset) / lane.train.period)}`;
       if (state === 1 && !this.warned.has(key)) {
         this.warned.add(key);
-        this.events.push({ type: 'train', row });
+        this.events.push({ type: 'train', row, fast: lane.train.warn < TRAIN_WARN });
       }
     }
     if (this.warned.size > 64) this.warned.clear();
+    if (!this.sinkSeen && this.world.shape.sink > 0) this.spotSinking(lo);
+  }
+
+  /** Announces the first wobbling log of the ronde inside the playable strip. */
+  private spotSinking(lo: number): void {
+    for (let row = Math.max(0, lo); row < lo + 12; row++) {
+      const lane = this.world.lane(row);
+      if (lane.kind !== 'river') continue;
+      for (const it of itemsAt(lane, this.t, this.buf)) {
+        if (it.sink > 0 && it.sink < 1 && it.left + it.len > 0 && it.left < COLS - 1) {
+          this.sinkSeen = true;
+          this.events.push({ type: 'sinking', row });
+          return;
+        }
+      }
+    }
   }
 
   private roundOver(): boolean {
@@ -857,7 +1007,7 @@ export class NyebrangMatch {
       const distance = Math.max(0, r.best - 1);
       const placed = this.mode === 'balapan' ? r.place > 0 : true;
       const bonus = placed ? (PLACE_BONUS[i] ?? 0) : 0;
-      r.gained = (distance + r.near * TUNING.nearPoints + bonus) * mult;
+      r.gained = (distance + r.nearPts + bonus) * mult;
       r.score += r.gained;
       r.total.distance += distance;
       r.total.bestRow = Math.max(r.total.bestRow, distance);

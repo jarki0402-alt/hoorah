@@ -17,8 +17,9 @@ import {
   players,
   restartGame,
   sfx,
+  tryGila,
 } from '../store';
-import { PARTY } from '../strings';
+import { LEVEL, PARTY } from '../strings';
 import { OfferLayer } from './OfferOverlay';
 
 const AWARD_ICON: Record<GameIcon, { icon: IconName; tint: string }> = {
@@ -47,6 +48,8 @@ export function ResultsPage() {
   // The Hoorah Pass offer (the trial ended during the game, or "Main lagi" on a locked game) owns
   // the remote while open and stops the countdown.
   const offerOpen = offer.value !== null;
+  // This game just opened Tingkat Gila on this main screen: "Coba Gila" next to "Main lagi".
+  const unlocked = res?.unlocked === true;
 
   useEffect(() => {
     if (offerOpen) {
@@ -56,9 +59,16 @@ export function ResultsPage() {
     const cur = party.peek();
     return setFocusMap(
       {
-        rows: [cur ? ['next', 'done'] : ['again', 'change', 'done']],
+        rows: [
+          cur
+            ? ['next', 'done']
+            : unlocked
+              ? ['again', 'gila', 'change', 'done']
+              : ['again', 'change', 'done'],
+        ],
         onOk: (id) => {
           if (id === 'again') restartGame();
+          else if (id === 'gila') tryGila();
           else if (id === 'next') nextPartyGame();
           else goHome();
         },
@@ -73,7 +83,7 @@ export function ResultsPage() {
       },
       cur ? 'next' : 'again',
     );
-  }, [offerOpen]);
+  }, [offerOpen, unlocked]);
 
   // Seconds left, or null without a countdown (a far-away screen shows the Host's exactly).
   const timeLeft = useShellCountdown('results', AUTOPLAY_S, auto, () => {
@@ -149,10 +159,13 @@ export function ResultsPage() {
           gap: 6,
         }}
       >
-        <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.12em', color: 'var(--text-3)' }}>
-          {p
-            ? PARTY.eyebrow(p.index + 1, p.lineup.length, GAMES[gameId].title.toUpperCase())
-            : `${GAMES[gameId].title.toUpperCase()} · SELESAI`}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.12em', color: 'var(--text-3)' }}>
+            {p
+              ? PARTY.eyebrow(p.index + 1, p.lineup.length, GAMES[gameId].title.toUpperCase())
+              : `${GAMES[gameId].title.toUpperCase()} · SELESAI`}
+          </div>
+          {res.level && <span class="chip level-played">{LEVEL.chip(LEVEL.name[res.level])}</span>}
         </div>
         <h1 class="display outline-text results-title">{result.title}</h1>
         {result.subtitle && <div style={{ fontSize: 17, color: 'var(--text-2)' }}>{result.subtitle}</div>}
@@ -264,6 +277,13 @@ export function ResultsPage() {
           gap: 12,
         }}
       >
+        {unlocked && (
+          <div class="level-unlocked">
+            <Icon name="star" size={18} color="#111214" />
+            <b class="level-unlocked-title">{LEVEL.unlocked}</b>
+            <span>{LEVEL.unlockedSub}</span>
+          </div>
+        )}
         <div style={{ display: 'flex', gap: 12 }}>
           {p ? (
             <>
@@ -289,6 +309,12 @@ export function ResultsPage() {
                 {countdown}
                 Main lagi
               </FocusButton>
+              {unlocked && (
+                <FocusButton id="gila" class="btn light">
+                  <Icon name="fire" size={16} color="#111214" />
+                  {LEVEL.tryGila}
+                </FocusButton>
+              )}
               <FocusButton id="change" class="btn">
                 Ganti game
               </FocusButton>

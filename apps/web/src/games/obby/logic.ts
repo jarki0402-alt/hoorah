@@ -7,7 +7,12 @@
  * four people each get their own part of the main screen (1 full, 2 side by side, 3-4 in a 2x2
  * grid; with three the fourth part shows the whole pack). Five or more share one camera on the
  * pack, and whoever stays off that screen for more than 2 seconds is brought to the save pad
- * nearest the pack and held still for 1 second (owner's decision 2026-11-22).
+ * nearest the pack and held still (owner's decision 2026-11-22; longer on Seru and Gila).
+ *
+ * Difficulty (PRD 6.6): the level spaces the save pads out (Santai every segment, Seru every
+ * second, Gila every third), lengthens the freeze after a fall or a pull, and raises the obstacle
+ * tier per track (see `trackTier`). A fall is a real cost: back to your own save pad, possibly
+ * several segments behind.
  */
 
 import type { Fruit, Look } from '@hoorah/protocol';
@@ -15,8 +20,9 @@ import { type CameraRig, DEFAULT_RIG, GroupCamera } from '../../shared/kotak/cam
 import { SaveTrail, spawnSpot } from '../../shared/kotak/checkpoints';
 import type { V3 } from '../../shared/kotak/math';
 import { KotakSim } from '../../shared/kotak/sim';
+import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import type { PilotInput } from './brain';
-import { buildCourse, type Course } from './course';
+import { buildCourse, type Course, SAVE_EVERY, trackTier } from './course';
 
 export interface RacerInfo {
   id: number;
@@ -107,15 +113,33 @@ export const TIMING = {
   podium: 7.5,
   /** Off screen this long: brought to the pack (s). */
   offscreen: 2,
-  /** Held still after being brought to the pack (s). */
-  pullFreeze: 1,
   /** After a pull, not judged off screen again for this long (s). */
   grace: 2.5,
-  /** Held still after a fall respawn (s). */
-  fallFreeze: 0.45,
+  /** Held still after joining mid-race (s). */
+  joinFreeze: 1,
   /** Racers further than this behind the leader stop counting for the camera (m). */
   pack: 15,
+  /** A fall this close before the next save pad or the finish counts as a near miss (m). */
+  nearMiss: 4.5,
 } as const;
+
+/** The numbers a difficulty level changes. */
+export interface ObbyRules {
+  /** A save pad after every Nth segment. */
+  saveEvery: number;
+  /** Held still after a fall respawn (s). */
+  fallFreeze: number;
+  /** Held still after being brought to the pack (s). */
+  pullFreeze: number;
+}
+
+export function rulesFor(level: Level): ObbyRules {
+  return {
+    saveEvery: SAVE_EVERY[level],
+    fallFreeze: byLevel(level, { santai: 0.45, seru: 0.9, gila: 1.6 }),
+    pullFreeze: byLevel(level, { santai: 1, seru: 1.8, gila: 2.6 }),
+  };
+}
 
 /** Points per place in a track; runners who did not finish get half. */
 export const PLACE_POINTS = [10, 8, 6, 5, 4, 3, 2, 1] as const;
@@ -135,6 +159,14 @@ export interface RacerStats {
   firstSaves: number;
 }
 
+/** The last fall of a runner: how far it set them back and whether it was a near miss. */
+export interface FallInfo {
+  /** Metres lost along the course (fall point back to the save pad). */
+  back: number;
+  /** Fell just before the next save pad or the finish. */
+  close: boolean;
+}
+
 export interface Racer extends RacerInfo {
   save: number;
   finishedAt: number | null;
@@ -146,6 +178,11 @@ export interface Racer extends RacerInfo {
   stats: RacerStats;
   points: number[];
   total: number;
+  /** Tracks won in a row (0 after a track not won). */
+  streak: number;
+  /** Falls in the current track (podium feedback). */
+  trackFalls: number;
+  lastFall: FallInfo | null;
 }
 
 export interface TrackResult {
@@ -153,6 +190,10 @@ export interface TrackResult {
   place: number;
   time: number | null;
   points: number;
+  /** Falls in this track. */
+  falls: number;
+  /** Tracks won in a row, counting this one (0 when not the winner). */
+  streak: number;
 }
 
 export type ObbyEvent =
@@ -167,7 +208,7 @@ export type ObbyEvent =
   | { k: 'crack'; solid: number }
   | { k: 'vanish'; solid: number }
   | { k: 'save'; id: number; index: number }
-  | { k: 'fall'; id: number; at: V3 }
+  | { k: 'fall'; id: number; at: V3; back: number; close: boolean }
   | { k: 'pulled'; id: number }
   | { k: 'finish'; id: number; place: number; time: number }
   | { k: 'hurry' }
@@ -185,6 +226,8 @@ export interface MatchOptions {
   tracks: number;
   seed: number;
   aspect?: number;
+  /** Difficulty picked on the main screen (default Seru). */
+  level?: Level;
 }
 
 const newStats = (): RacerStats => ({
@@ -203,6 +246,8 @@ export class ObbyMatch {
   readonly racers: Racer[];
   readonly tracks: number;
   readonly seed: number;
+  readonly level: Level;
+  readonly rules: ObbyRules;
   trackNo = 0;
   phase: Phase = 'intro';
   /** Time in the current phase (s). */
@@ -231,6 +276,8 @@ export class ObbyMatch {
     this.racers = opts.racers.map((r) => this.makeRacer(r));
     this.tracks = Math.max(1, Math.min(5, Math.floor(opts.tracks)));
     this.seed = opts.seed;
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    this.rules = rulesFor(this.level);
     this.aspect = opts.aspect ?? 16 / 9;
     this.layoutViews();
     this.loadTrack(0);
@@ -248,7 +295,15 @@ export class ObbyMatch {
       stats: newStats(),
       points: [],
       total: 0,
+      streak: 0,
+      trackFalls: 0,
+      lastFall: null,
     };
+  }
+
+  /** True on the final track of a session of two or more. */
+  get lastTrack(): boolean {
+    return this.tracks > 1 && this.trackNo === this.tracks - 1;
   }
 
   racer(id: number): Racer | undefined {
@@ -340,7 +395,7 @@ export class ObbyMatch {
       this.trail.reach(r.id, sp.index);
       r.save = sp.index;
       this.sim.addBody({ id: r.id, pos: spawnSpot(sp, slot % 8), yaw: Math.PI / 2 });
-      this.sim.place(r.id, spawnSpot(sp, slot % 8), Math.PI / 2, TIMING.pullFreeze);
+      this.sim.place(r.id, spawnSpot(sp, slot % 8), Math.PI / 2, TIMING.joinFreeze);
       r.graceLeft = TIMING.grace;
     } else {
       const sp = this.trail.point(0);
@@ -387,7 +442,11 @@ export class ObbyMatch {
 
   private loadTrack(no: number): void {
     this.trackNo = no;
-    this.course = buildCourse(no, this.seed);
+    this.course = buildCourse(no, this.seed, {
+      tier: trackTier(no, this.tracks, this.level),
+      saveEvery: this.rules.saveEvery,
+      gentleOpener: no === 0 && this.level !== 'gila',
+    });
     this.sim = new KotakSim({ killY: this.course.killY });
     for (const def of this.course.solids) this.sim.addSolid(def);
     this.trail = new SaveTrail(
@@ -409,6 +468,8 @@ export class ObbyMatch {
       r.offFor = 0;
       r.graceLeft = 0;
       r.sincePull = Infinity;
+      r.trackFalls = 0;
+      r.lastFall = null;
       const pos = spawnSpot(start, i % 8);
       this.sim.addBody({ id: r.id, pos, yaw: Math.PI / 2 });
       this.sim.place(r.id, pos, Math.PI / 2, 999);
@@ -573,7 +634,8 @@ export class ObbyMatch {
       const points = r.finishedAt !== null ? base : Math.floor(base / 2);
       r.points.push(points);
       r.total += points;
-      return { id: r.id, place: i + 1, time: r.finishedAt, points };
+      r.streak = i === 0 && r.finishedAt !== null ? r.streak + 1 : 0;
+      return { id: r.id, place: i + 1, time: r.finishedAt, points, falls: r.trackFalls, streak: r.streak };
     });
     this.lastResults = results;
     const [a, b] = results;
@@ -641,13 +703,30 @@ export class ObbyMatch {
     const b = this.sim.body(id);
     if (!r || !b) return;
     const at = { ...b.pos };
-    if (this.phase === 'race' && r.finishedAt === null) r.stats.falls++;
-    const sp = this.trail.point(this.trail.of(id));
+    const racing = this.phase === 'race' && r.finishedAt === null;
+    if (racing) {
+      r.stats.falls++;
+      r.trackFalls++;
+    }
+    const own = this.trail.of(id);
+    const sp = this.trail.point(own);
     const slot = this.racers.indexOf(r);
-    this.sim.place(id, spawnSpot(sp, slot % 8), Math.PI / 2, TIMING.fallFreeze);
+    const spot = spawnSpot(sp, slot % 8);
+    this.sim.place(id, spot, Math.PI / 2, racing ? this.rules.fallFreeze : 0.45);
     r.offFor = 0;
+    const back = Math.max(0, at.x - spot.x);
+    const close = racing && this.nearMiss(own, at.x);
+    if (racing) r.lastFall = { back, close };
     this.pilots.get(id)?.resync(this, id);
-    this.events.push({ k: 'fall', id, at });
+    this.events.push({ k: 'fall', id, at, back, close });
+  }
+
+  /** Did a fall at `x` happen just before the next save pad (after pad `own`) or the finish? */
+  nearMiss(own: number, x: number): boolean {
+    const next = this.course.saves[own + 1];
+    const edge = next ? next.pos.x - next.hx : this.course.finishX;
+    const short = edge - x;
+    return short > -0.5 && short <= TIMING.nearMiss;
   }
 
   /* ------------------------------------------------------------------ camera and stragglers */
@@ -699,15 +778,23 @@ export class ObbyMatch {
     }
   }
 
-  /** Bring a straggler to the save pad nearest the pack, held still for a second. */
+  /** Bring a straggler to the save pad nearest the pack, held still (longer on Seru and Gila). */
   private pull(r: Racer): void {
     const sp = this.trail.nearestBehind(this.packRearX(r.id), this.trail.of(r.id));
+    const b = this.sim.body(r.id);
+    if (b && sp.pos.x + sp.hx < b.pos.x) {
+      // With save pads spaced out the nearest one can lie behind the straggler: never send them
+      // backwards. Keep them in the pack camera's picture for a while instead.
+      r.offFor = 0;
+      r.graceLeft = TIMING.grace;
+      return;
+    }
     this.trail.reach(r.id, sp.index);
     r.save = Math.max(r.save, sp.index);
     const slot = this.racers.indexOf(r);
-    this.sim.place(r.id, spawnSpot(sp, slot % 8), Math.PI / 2, TIMING.pullFreeze);
+    this.sim.place(r.id, spawnSpot(sp, slot % 8), Math.PI / 2, this.rules.pullFreeze);
     r.offFor = 0;
-    r.graceLeft = TIMING.grace + TIMING.pullFreeze;
+    r.graceLeft = TIMING.grace + this.rules.pullFreeze;
     r.sincePull = 0;
     r.stats.pulls++;
     this.pilots.get(r.id)?.resync(this, r.id);

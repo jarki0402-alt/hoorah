@@ -1,7 +1,33 @@
 import { describe, expect, it } from 'vitest';
+import { LEVELS, type Level } from '../common/level';
 import { HopBrain } from './brain';
-import { COLS, hitAt, isLand, isOpen, itemsAt, type Lane, platformAt, trainState, World } from './lanes';
-import { mapsFor, NyebrangMatch, type Runner, TUNING } from './logic';
+import {
+  COLS,
+  hitAt,
+  isLand,
+  isOpen,
+  itemsAt,
+  type Lane,
+  platformAt,
+  SHAPE_DEFAULT,
+  SINK_DOWN,
+  SINK_WARN,
+  sinkAt,
+  TRAIN_WARN,
+  trainState,
+  World,
+} from './lanes';
+import {
+  camSpeedFor,
+  LEVEL_RULES,
+  mapsFor,
+  type NyebrangEvent,
+  NyebrangMatch,
+  nearMult,
+  type Runner,
+  TUNING,
+  worldShape,
+} from './logic';
 
 const runners = (n: number, cpu = false) =>
   Array.from({ length: n }, (_, i) => ({ id: cpu ? -(i + 1) : i + 1, name: `P${i + 1}`, cpu }));
@@ -10,8 +36,9 @@ function running(
   n = 1,
   mode: 'balapan' | 'bertahan' = 'balapan',
   map: 'kota' | 'sungai' | 'rel' | 'malam' = 'kota',
+  level: Level = 'santai',
 ) {
-  const m = new NyebrangMatch({ rounds: 3, seed: 42, runners: runners(n) });
+  const m = new NyebrangMatch({ rounds: 3, seed: 42, runners: runners(n), level });
   m.pick(mode);
   m.next();
   m.pick(map);
@@ -134,7 +161,7 @@ describe('Nyebrang hops', () => {
       expect(r.state).toBe(mode === 'balapan' ? 'dead' : 'out');
       expect(r.death).toBe('hit');
       if (mode === 'balapan') {
-        run(TUNING.respawnS + 0.1);
+        run(m.rules.respawnS + 0.1);
         expect(r.state).toBe('run');
         expect(isLand(m.world.lane(r.row).kind)).toBe(true);
       }
@@ -201,7 +228,7 @@ describe('Nyebrang hops', () => {
     expect(m.phase).toBe('roundEnd');
     const order = m.ranking();
     const first = order[0] as Runner;
-    expect(first.gained).toBe((Math.max(0, first.best - 1) + first.near * TUNING.nearPoints + 25) * 2);
+    expect(first.gained).toBe((Math.max(0, first.best - 1) + first.nearPts + 25) * 2);
   });
 
   it('crosses the finish line in Balapan', () => {
@@ -230,23 +257,169 @@ describe('Nyebrang hops', () => {
 });
 
 describe('Nyebrang computer runners', () => {
-  it('make real progress on every map without the match breaking', () => {
-    for (const map of ['kota', 'sungai', 'rel', 'malam'] as const) {
-      const m = new NyebrangMatch({ rounds: 1, seed: 11, runners: runners(3, true) });
-      m.pick('balapan');
-      m.next();
-      m.pick(map);
-      m.next();
-      const brains = new Map(m.roster.map((r) => [r.id, new HopBrain(0.85, () => 0.5)]));
-      for (let t = 0; t < 70 && m.phase !== 'roundEnd'; t += 1 / 30) {
-        for (const r of m.roster) {
-          const d = brains.get(r.id)!.decide(m, r);
-          if (d) m.input(r.id, d);
+  it('make real progress on every map and level without the match breaking', () => {
+    for (const level of ['seru', 'gila'] as const)
+      for (const map of ['kota', 'sungai', 'rel', 'malam'] as const) {
+        const m = new NyebrangMatch({ rounds: 1, seed: 11, runners: runners(3, true), level });
+        m.pick('balapan');
+        m.next();
+        m.pick(map);
+        m.next();
+        const brains = new Map(m.roster.map((r) => [r.id, new HopBrain(0.85, () => 0.5)]));
+        for (let t = 0; t < 70 && m.phase !== 'roundEnd'; t += 1 / 30) {
+          for (const r of m.roster) {
+            const d = brains.get(r.id)!.decide(m, r);
+            if (d) m.input(r.id, d);
+          }
+          m.step(1 / 30);
         }
-        m.step(1 / 30);
+        const best = Math.max(...m.roster.map((r) => r.best));
+        expect(best, `${level} ${map}`).toBeGreaterThan(25);
       }
-      const best = Math.max(...m.roster.map((r) => r.best));
-      expect(best, map).toBeGreaterThan(25);
+  });
+});
+
+describe('Nyebrang match levels', () => {
+  it('keeps Santai worlds exactly the original ones', () => {
+    expect(worldShape('santai', 0)).toEqual(SHAPE_DEFAULT);
+    expect(worldShape('santai', 3)).toEqual(SHAPE_DEFAULT);
+    for (const map of ['kota', 'sungai', 'rel', 'malam'] as const) {
+      const a = new World(map, 9, 100);
+      const b = new World(map, 9, 100, worldShape('santai', 2));
+      for (let row = 0; row < 110; row++) expect(b.lane(row)).toEqual(a.lane(row));
     }
+  });
+
+  it('grows harder by level and by ronde, Gila past the original top', () => {
+    const d = (level: Level, ronde: number, row: number) =>
+      new World('kota', 1, 100, worldShape(level, ronde)).difficulty(row);
+    expect(d('seru', 0, 3)).toBeGreaterThan(d('santai', 0, 3));
+    expect(d('gila', 0, 3)).toBeGreaterThan(d('seru', 0, 3));
+    expect(d('seru', 2, 3)).toBeGreaterThan(d('seru', 0, 3));
+    expect(d('santai', 0, 99)).toBeLessThan(0.9);
+    expect(d('gila', 0, 99)).toBeGreaterThanOrEqual(1.1);
+  });
+
+  it('moves the camera faster on harder levels', () => {
+    for (const mode of ['balapan', 'bertahan'] as const)
+      for (const lvl of [1, 3]) {
+        expect(camSpeedFor(mode, lvl, 'santai')).toBeCloseTo(
+          TUNING.camBase[mode] + TUNING.camStep[mode] * (lvl - 1),
+          9,
+        );
+        expect(camSpeedFor(mode, lvl, 'seru')).toBeGreaterThan(camSpeedFor(mode, lvl, 'santai'));
+        expect(camSpeedFor(mode, lvl, 'gila')).toBeGreaterThan(camSpeedFor(mode, lvl, 'seru'));
+      }
+  });
+
+  it('always leaves a way through on Gila', () => {
+    for (const map of ['kota', 'sungai', 'rel', 'malam'] as const)
+      for (const seed of [1, 2, 3]) {
+        const w = new World(map, seed, 100, worldShape('gila', 4));
+        for (let row = 1; row < 100; row++) {
+          const lane = w.lane(row);
+          const below = w.lane(row - 1);
+          if (lane.kind === 'grass' && isLand(below.kind)) {
+            const open = Array.from({ length: COLS }, (_, c) => c).filter(
+              (c) => isOpen(lane, c) && isOpen(below, c),
+            );
+            expect(open.length).toBeGreaterThanOrEqual(LEVEL_RULES.gila.minOpen);
+          }
+          if (lane.kind === 'grass') expect(lane.props.filter((p) => !p).length).toBeGreaterThanOrEqual(2);
+          if (lane.kind === 'rail') expect(lane.train!.warn).toBeGreaterThanOrEqual(1);
+        }
+      }
+  });
+
+  it('shortens the train warning only on Gila', () => {
+    const warn = (level: Level) => {
+      const w = new World('rel', 4, null, worldShape(level, 0));
+      for (let row = 3; row < 80; row++) {
+        const lane = w.lane(row);
+        if (lane.train) return { lane, warn: lane.train.warn };
+      }
+      throw new Error('no rail');
+    };
+    expect(warn('santai').warn).toBe(TRAIN_WARN);
+    expect(warn('seru').warn).toBe(TRAIN_WARN);
+    const g = warn('gila');
+    expect(g.warn).toBe(LEVEL_RULES.gila.trainWarn);
+    const off = g.lane.train!.offset;
+    const period = g.lane.train!.period;
+    // Right after a new cycle starts: warning for `warn` seconds, then the train.
+    const t0 = period - off;
+    expect(trainState(g.lane, t0 + 0.01)).toBe(1);
+    expect(trainState(g.lane, t0 + g.warn + 0.01)).toBe(2);
+  });
+
+  it('sinks logs only on Seru and Gila, with a wobble first', () => {
+    const sinking = (level: Level) => {
+      const w = new World('sungai', 6, null, worldShape(level, 1));
+      let n = 0;
+      for (let row = 3; row < 90; row++) for (const it of w.lane(row).items) if (it.sink) n++;
+      return n;
+    };
+    expect(sinking('santai')).toBe(0);
+    expect(sinking('seru')).toBeGreaterThan(0);
+    expect(sinking('gila')).toBeGreaterThan(sinking('seru'));
+    const log = { sink: { period: 6, offset: 0 } };
+    const under = 6 - SINK_DOWN;
+    expect(sinkAt(log, under - SINK_WARN - 0.05)).toBe(0);
+    expect(sinkAt(log, under - SINK_WARN / 2)).toBeGreaterThan(0);
+    expect(sinkAt(log, under - SINK_WARN / 2)).toBeLessThan(1);
+    expect(sinkAt(log, under + 0.1)).toBe(1);
+    expect(sinkAt(log, 6.05)).toBe(0);
+  });
+
+  it('drops a runner riding a log when it goes under', () => {
+    const { m, run } = running(1, 'balapan', 'sungai', 'gila');
+    const r = m.runner(1)!;
+    let row = 4;
+    while (m.world.lane(row).kind !== 'river') row++;
+    const lane = m.world.lane(row);
+    lane.speed = 0;
+    lane.items = [{ start: 3 - 0.5 - -13, len: 3, kind: 'log', tint: 0, sink: { period: 6, offset: -m.t } }];
+    r.row = row;
+    r.x = 4;
+    r.riding = true;
+    m.cam = row - 3;
+    expect(platformAt(lane, m.t, r.x)).not.toBeNull();
+    run(6 - SINK_DOWN - 0.2);
+    expect(r.state).toBe('run');
+    run(0.4);
+    expect(r.state).toBe('dead');
+    expect(r.death).toBe('sink');
+  });
+
+  it('takes rows back and waits longer after a fall in a Gila Balapan', () => {
+    for (const level of LEVELS) {
+      const { m, run } = running(1, 'balapan', 'kota', level);
+      const r = m.runner(1)!;
+      r.best = 20;
+      r.row = Math.floor(m.cam) + 1;
+      m.cam = r.row + 1;
+      run(0.05);
+      expect(r.state).toBe('dead');
+      expect(r.death).toBe('edge');
+      expect(r.best).toBe(Math.max(1, 20 - LEVEL_RULES[level].pushBack));
+      run(LEVEL_RULES[level].respawnS - 0.2);
+      expect(r.state).toBe('dead');
+      run(0.4);
+      expect(r.state).toBe('run');
+    }
+    expect(LEVEL_RULES.santai.pushBack).toBe(0);
+    expect(LEVEL_RULES.gila.pushBack).toBeGreaterThan(LEVEL_RULES.seru.pushBack);
+  });
+
+  it('grows the near-miss bonus with a streak and resets it on a fall', () => {
+    expect([1, 2, 3, 4, 6, 7, 20].map(nearMult)).toEqual([1, 1, 1, 2, 2, 3, 3]);
+    const { m } = running(1, 'balapan', 'kota', 'seru');
+    const r = m.runner(1)!;
+    r.nearStreak = 5;
+    m.cam = r.row + 1;
+    const ev: NyebrangEvent[] = [];
+    for (let i = 0; i < 3; i++) ev.push(...m.step(1 / 60));
+    expect(ev.some((e) => e.type === 'death')).toBe(true);
+    expect(r.nearStreak).toBe(0);
   });
 });

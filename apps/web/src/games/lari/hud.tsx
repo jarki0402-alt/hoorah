@@ -7,6 +7,7 @@
 import type { Fruit, Look } from '@hoorah/protocol';
 import { signal } from '@preact/signals';
 import { Avatar, Icon, type IconName } from '../../shared/ui';
+import type { Level } from '../common/level';
 import type { Mode } from './logic';
 import { STR } from './strings';
 
@@ -25,6 +26,8 @@ export interface BoardRow {
   rank: number;
   value: string;
   coins: number;
+  /** Coin multiplier of the current streak (1 = none). */
+  mult: number;
   out: boolean;
   offline: boolean;
   hurt: boolean;
@@ -43,6 +46,8 @@ export interface Toast {
 
 export interface FinishInfo {
   title: string;
+  /** Solo only: personal best or why the run ended early. */
+  note: string | null;
   rows: { id: number; rank: number; value: string }[];
 }
 
@@ -63,6 +68,9 @@ export interface NetDiag {
 export class HudStore {
   readonly phase = signal<HudPhase>('intro');
   readonly mode = signal<Mode>('survive');
+  readonly level = signal<Level>('seru');
+  /** Lives left of the lone person (solo Sprint on Gila), null without lives. */
+  readonly lives = signal<number | null>(null);
   readonly cards = signal<RunnerCard[]>([]);
   readonly count = signal(-1);
   readonly clockLabel = signal('');
@@ -92,7 +100,7 @@ export class HudStore {
     else this.tags.delete(id);
   }
 
-  /** Move a name tag (stage px). `state`: '' | 'hurt' | 'out'. */
+  /** Move a name tag (stage px). `state`: '' | 'hurt' | 'out' | 'close' ("Nyaris!"). */
   placeTag(id: number, x: number, y: number, on: boolean, state: string): void {
     const el = this.tags.get(id);
     if (!el) return;
@@ -123,13 +131,15 @@ const HOW: { icons: IconName[]; title: string; sub: string }[] = [
   { icons: ['down'], title: STR.howSlide, sub: STR.howSlideSub },
 ];
 
-function Intro({ mode }: { mode: Mode }) {
+function Intro({ mode, lives }: { mode: Mode; lives: number | null }) {
   return (
     <div class="lr-intro">
       <div class="lr-intro-head">
         <div class="lr-intro-eyebrow">{STR.introEyebrow(mode)}</div>
         <div class="lr-intro-title display outline-text">{STR.gameTitle}</div>
         <div class="lr-intro-goal">{STR.introGoal(mode)}</div>
+        {mode === 'sprint' && <div class="lr-intro-goal">{STR.introCombo}</div>}
+        {lives !== null && <div class="lr-intro-goal">{STR.introLives(lives)}</div>}
       </div>
       <div class="lr-how">
         {HOW.map((h) => (
@@ -181,6 +191,7 @@ function Board({ store }: { store: HudStore }) {
             </span>
             <span class="lr-row-value">{r.out ? STR.outTag : r.value}</span>
             <span class="lr-row-coins">
+              {r.mult > 1 && !r.out && <b class="lr-row-mult">{STR.multTag(r.mult)}</b>}
               <i class="lr-coin" />
               {r.coins}
             </span>
@@ -235,6 +246,7 @@ export function Hud({ store }: { store: HudStore }) {
             ref={(el) => store.registerTag(c.id, el)}
             style={{ '--c': c.color, opacity: 0 }}
           >
+            <div class="lr-tag-note display">{STR.nearMiss}</div>
             <div class="lr-tag-pill">{c.name}</div>
             <div class="lr-tag-tip" />
           </div>
@@ -246,6 +258,7 @@ export function Hud({ store }: { store: HudStore }) {
           <div class="lr-brand">
             <span class="lr-brand-name display">{STR.gameTitle}</span>
             <span class="lr-brand-mode">{STR.modes[mode].name}</span>
+            <span class={`lr-brand-level is-${store.level.value}`}>{STR.levels[store.level.value]}</span>
           </div>
           <div class={`lr-clock ${store.urgent.value ? 'is-urgent' : ''}`}>
             <span class="lr-clock-label">{store.clockLabel.value}</span>
@@ -253,6 +266,11 @@ export function Hud({ store }: { store: HudStore }) {
             {store.alive.value && (
               <span class="lr-clock-alive">
                 {STR.aliveLabel} <b>{store.alive.value}</b>
+              </span>
+            )}
+            {store.lives.value !== null && (
+              <span class="lr-clock-alive">
+                {STR.livesLabel} <b>{STR.livesOf(store.lives.value)}</b>
               </span>
             )}
           </div>
@@ -270,7 +288,7 @@ export function Hud({ store }: { store: HudStore }) {
         </>
       )}
 
-      {phase === 'intro' && <Intro mode={mode} />}
+      {phase === 'intro' && <Intro mode={mode} lives={store.lives.value} />}
 
       {count >= 0 && (
         <div class="lr-count display outline-text" key={count}>
@@ -300,6 +318,7 @@ export function Hud({ store }: { store: HudStore }) {
         <div class="lr-finish">
           <div class="lr-finish-eyebrow display outline-text">{STR.finishTitle}</div>
           <div class="lr-finish-title display">{finish.title}</div>
+          {finish.note && <div class="lr-finish-note">{finish.note}</div>}
           <div class="lr-finish-rows">
             {finish.rows.slice(0, 3).map((r) => {
               const c = store.card(r.id);

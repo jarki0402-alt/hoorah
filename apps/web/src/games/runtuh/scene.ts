@@ -23,11 +23,12 @@ const LOOK: StageLook = {
   hemi: { sky: '#C9D8FF', ground: '#2A2D36', intensity: 1.05 },
 };
 
-type Mode = 'color' | 'number' | 'symbol';
+type Mode = 'color' | 'number' | 'symbol' | 'mix';
 
 function modeOf(rule: Rule): Mode {
   if (rule === 'angka') return 'number';
   if (rule === 'simbol') return 'symbol';
+  if (rule === 'campur') return 'mix';
   return 'color';
 }
 
@@ -97,7 +98,13 @@ const faceCache = new Map<string, THREE.CanvasTexture>();
 
 function faceTexture(mode: Mode, f: TileFace): THREE.CanvasTexture {
   const key =
-    mode === 'color' ? `c|${f.color}` : mode === 'number' ? `n|${f.number}` : `s|${f.color}|${f.symbol}`;
+    mode === 'color'
+      ? `c|${f.color}`
+      : mode === 'number'
+        ? `n|${f.number}`
+        : mode === 'mix'
+          ? `m|${f.color}|${f.number}`
+          : `s|${f.color}|${f.symbol}`;
   let t = faceCache.get(key);
   if (t) return t;
   const s = 128;
@@ -117,6 +124,15 @@ function faceTexture(mode: Mode, f: TileFace): THREE.CanvasTexture {
       g.font = '800 92px "Baloo 2", system-ui, sans-serif';
       g.textAlign = 'center';
       g.textBaseline = 'middle';
+      g.fillText(String(f.number), s / 2, s / 2 + 6);
+    } else if (mode === 'mix') {
+      // Campur: the number on the tile's colour, with a shadow so it reads on yellow too.
+      g.font = '800 92px "Baloo 2", system-ui, sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillStyle = 'rgba(17,18,20,0.55)';
+      g.fillText(String(f.number), s / 2 + 3, s / 2 + 10);
+      g.fillStyle = '#FFFFFF';
       g.fillText(String(f.number), s / 2, s / 2 + 6);
     } else if (mode === 'symbol') {
       g.fillStyle = 'rgba(17,18,20,0.35)';

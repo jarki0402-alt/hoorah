@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import { choosePawn } from './brain';
 import { geometryFor, layoutPawns, pawnPoint, polyFrame, TRACK } from './geometry';
 import {
@@ -12,12 +13,32 @@ import {
   INTRO_MS,
   type LudoEvent,
   LudoLogic,
+  type MoveOption,
   PASS_MS,
+  PICK_MAX,
+  parsePickId,
+  pickId,
+  powerSquares,
   ROLL_MS,
+  rulesFor,
   standings,
 } from './logic';
 
 const CLASSIC = boardFor(4);
+/** A move with nothing special, to spread into test options. */
+const PLAIN: MoveOption = {
+  pawn: 0,
+  die: 3,
+  from: 0,
+  to: 3,
+  captures: [],
+  blocked: [],
+  exit: false,
+  home: false,
+  safe: false,
+  jump: false,
+  shield: false,
+};
 const HOME = CLASSIC.home;
 const classic = geometryFor(CLASSIC);
 
@@ -27,9 +48,9 @@ function scripted(values: number[]): () => number {
   return () => values[i++] ?? 1;
 }
 
-function make(players: number, dice: number[], pawns = 2, connected = true) {
+function make(players: number, dice: number[], pawns = 2, connected = true, level?: Level) {
   const roster = Array.from({ length: players }, (_, i) => ({ id: i + 1, connected }));
-  const L = new LudoLogic({ pawns, roster, now: 0, dice: scripted(dice) });
+  const L = new LudoLogic({ pawns, roster, now: 0, dice: scripted(dice), level });
   let t = 0;
   const all: LudoEvent[] = [...L.drain()];
   const advance = (ms: number) => {
@@ -50,8 +71,8 @@ function make(players: number, dice: number[], pawns = 2, connected = true) {
     all.push(...L.drain());
     settle();
   };
-  const pick = (pawn: number) => {
-    expect(L.pick(L.roller, pawn, t)).toBe(true);
+  const pick = (pawn: number, die?: number) => {
+    expect(L.pick(L.roller, pawn, t, die)).toBe(true);
     all.push(...L.drain());
     settle();
   };
@@ -398,16 +419,8 @@ describe('timeouts', () => {
     // Only one legal move (base needs a 6), so it moved by itself.
     expect(g.L.seats[1]!.pawns[0]).toBe(BASE);
     const opts = [
-      { pawn: 0, from: 10, to: 13, captures: [], exit: false, home: false, safe: false },
-      {
-        pawn: 1,
-        from: 2,
-        to: 5,
-        captures: [{ seat: 1, pawn: 0, from: 1 }],
-        exit: false,
-        home: false,
-        safe: false,
-      },
+      { ...PLAIN, pawn: 0, from: 10, to: 13 },
+      { ...PLAIN, pawn: 1, from: 2, to: 5, captures: [{ seat: 1, pawn: 0, from: 1 }] },
     ];
     expect(bestOption(opts).pawn).toBe(1);
   });
@@ -494,5 +507,179 @@ describe('winning', () => {
     expect(g.L.roll(2, g.now())).toBe(false);
     expect(g.L.pick(1, 1, g.now())).toBe(false);
     expect(g.L.roll(99, g.now())).toBe(false);
+  });
+});
+
+describe('levels', () => {
+  const seru = (dice: number[], pawns = 2) => make(2, dice, pawns, true, 'seru');
+  const gila = (dice: number[], pawns = 2) => make(2, dice, pawns, true, 'gila');
+  const turns = (all: LudoEvent[]) => all.filter((e) => e.type === 'turn');
+
+  it('maps levels to rules: Santai classic, Seru one of two dice, Gila both', () => {
+    expect(rulesFor('santai')).toEqual({ dice: 1, both: false, captureBonus: false, powers: false });
+    expect(rulesFor('seru')).toEqual({ dice: 2, both: false, captureBonus: true, powers: true });
+    expect(rulesFor('gila')).toEqual({ dice: 2, both: true, captureBonus: true, powers: true });
+    expect(new LudoLogic({ pawns: 2, roster: [{ id: 1, connected: true }], now: 0 }).level).toBe('santai');
+  });
+
+  it('puts one lompat and one perisai per side, never on a start or star square', () => {
+    for (const n of [2, 5, 6, 7, 8]) {
+      const b = boardFor(n);
+      const p = powerSquares(b);
+      expect(p.size).toBe(b.sides * 2);
+      expect([...p.values()].filter((k) => k === 'jump')).toHaveLength(b.sides);
+      for (const abs of p.keys()) expect(b.safe.has(abs)).toBe(false);
+    }
+    expect(powerSquares(CLASSIC).get(4)).toBe('jump');
+    expect(powerSquares(CLASSIC).get(11)).toBe('shield');
+  });
+
+  it('Santai has no kotak kekuatan', () => {
+    const g = make(2, [6, 4]);
+    expect(g.L.powers.size).toBe(0);
+    g.roll(); // 6: out
+    g.roll(); // 4: square 4, no jump on Santai
+    expect(g.L.seats[0]!.pawns).toContain(4);
+  });
+
+  it('Seru throws two dice and the roller picks which die moves which pawn', () => {
+    const g = seru([5, 2]);
+    g.L.seats[0]!.pawns = [10, 20];
+    g.L.seats[1]!.pawns = [BASE, BASE];
+    g.roll();
+    expect(g.L.phase).toBe('pick');
+    expect(g.L.rolled).toEqual([5, 2]);
+    expect(g.L.options.map((o) => `${o.pawn}:${o.die}`).sort()).toEqual(['0:2', '0:5', '1:2', '1:5']);
+    g.pick(2, 2);
+    // One die only: the 5 is dropped and the turn passes.
+    expect(g.L.seats[0]!.pawns).toEqual([10, 22]);
+    expect(g.L.current).toBe(1);
+  });
+
+  it('Seru exits with a 6 on either die', () => {
+    const g = seru([3, 6]);
+    g.roll(); // both pawns in base: only the 6 moves, so it plays itself
+    expect(g.L.seats[0]!.pawns).toContain(0);
+  });
+
+  it('Seru gives another roll for doubles, not for a single 6', () => {
+    const g = seru([6, 2, 1, 1, 4, 3]);
+    g.roll(); // 6+2: exits, no bonus
+    expect(g.L.current).toBe(1);
+    g.roll(); // 1+1 doubles for seat 1, nothing to move: passes, but rolls again
+    g.advance(PASS_MS);
+    const last = turns(g.all).at(-1)!;
+    expect(last).toMatchObject({ seat: 1, bonus: true, why: 'double' });
+  });
+
+  it('a capture earns another roll on Seru but not on Santai', () => {
+    // Kuning's pawn on loop square 14, Merah's one 3 squares behind it.
+    const s = make(2, [3]);
+    s.L.seats[0]!.pawns = [11, BASE];
+    s.L.seats[1]!.pawns = [(14 - 26 + 52) % 52, BASE];
+    s.roll();
+    expect(s.L.seats[1]!.pawns[0]).toBe(BASE);
+    expect(s.L.current).toBe(1);
+
+    const g = seru([3, 1]);
+    g.L.seats[0]!.pawns = [11, BASE];
+    g.L.seats[1]!.pawns = [(14 - 26 + 52) % 52, BASE];
+    g.roll();
+    g.pick(1, 3);
+    expect(g.L.seats[1]!.pawns[0]).toBe(BASE);
+    expect(g.L.current).toBe(0);
+    expect(turns(g.all).at(-1)).toMatchObject({ seat: 0, bonus: true, why: 'capture' });
+  });
+
+  it('a lompat square hops 3 further and captures where it ends', () => {
+    const g = seru([4, 4]);
+    g.L.seats[0]!.pawns = [0, BASE];
+    g.L.seats[1]!.pawns = [(7 - 26 + 52) % 52, BASE];
+    g.roll(); // 4: lands on the lompat at 4, ends on 7 and captures
+    expect(g.L.seats[0]!.pawns[0]).toBe(7);
+    expect(g.L.seats[1]!.pawns[0]).toBe(BASE);
+    const mv = g.all.find((e) => e.type === 'move');
+    expect(mv?.type === 'move' && mv.move.jump && mv.move.path).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('a perisai keeps a pawn from capture until its next turn', () => {
+    const g = seru([5, 5, 1, 2, 1, 3]);
+    g.L.seats[0]!.pawns = [6, 30];
+    // Kuning sits one square behind the perisai at 11.
+    g.L.seats[1]!.pawns = [(10 - 26 + 52) % 52, BASE];
+    g.roll(); // 5+5
+    g.pick(1, 5); // 6 to the perisai at 11
+    expect(g.L.seats[0]!.shields[0]).toBe(true);
+    g.roll(); // doubles: rolls again, 1+2
+    g.pick(2, 2); // the other pawn
+    expect(g.L.current).toBe(1);
+    g.roll(); // Kuning 1+3
+    g.pick(1, 1); // onto square 11: the perisai holds
+    expect(g.L.seats[0]!.pawns[0]).toBe(11);
+    expect(g.all.some((e) => e.type === 'move' && e.move.blocked.length === 1)).toBe(true);
+    // Merah's next turn: the perisai is used up.
+    expect(g.L.current).toBe(0);
+    expect(g.L.seats[0]!.shields[0]).toBe(false);
+  });
+
+  it('an opponent landing on a shielded pawn leaves it standing', () => {
+    const g = seru([1, 1]);
+    const L = g.L;
+    L.seats[1]!.pawns = [(11 - 26 + 52) % 52, BASE];
+    L.seats[1]!.shields = [true, false];
+    L.seats[0]!.pawns = [10, BASE];
+    const opt = L.optionFor(L.seats[0]!, 0, 1)!;
+    expect(opt.captures).toEqual([]);
+    expect(opt.blocked).toHaveLength(1);
+  });
+
+  it('Gila uses both dice, one after the other', () => {
+    const g = gila([6, 4]);
+    g.roll(); // 6 exits (the only move), then the 4 moves that pawn: with two base pawns, still one choice
+    expect(g.L.seats[0]!.pawns.filter((p) => p !== BASE)).toEqual([7]); // 0 + 4 lands on the lompat: 7
+    expect(g.L.current).toBe(1);
+  });
+
+  it('Gila asks for a second pick when both dice leave choices', () => {
+    const g = gila([5, 2]);
+    g.L.seats[0]!.pawns = [20, 30];
+    g.roll();
+    expect(g.L.phase).toBe('pick');
+    g.pick(1, 5);
+    expect(g.L.phase).toBe('pick');
+    expect(g.L.left).toEqual([2]);
+    expect(g.L.options.every((o) => o.die === 2)).toBe(true);
+    g.pick(2);
+    expect(g.L.seats[0]!.pawns).toEqual([25, 32]);
+    expect(g.L.current).toBe(1);
+  });
+
+  it('a pick deadline on Seru still moves automatically', () => {
+    const g = seru([5, 2]);
+    g.L.seats[0]!.pawns = [20, 30];
+    g.roll();
+    expect(g.L.phase).toBe('pick');
+    g.advance(g.L.deadline - g.now());
+    expect(g.all.some((e) => e.type === 'move' && e.move.auto)).toBe(true);
+    g.settle();
+    expect(g.L.current).toBe(1);
+  });
+
+  it('caps the options a phone has to show', () => {
+    const g = seru([1, 2], 4);
+    g.L.seats[0]!.pawns = [15, 20, 30, 40];
+    g.roll();
+    expect(g.L.options.length).toBeLessThanOrEqual(PICK_MAX);
+  });
+
+  it('encodes and parses pick ids', () => {
+    const o: MoveOption = { ...PLAIN, pawn: 1, die: 5 };
+    expect(pickId(o, false)).toBe('2');
+    expect(pickId(o, true)).toBe('2·5');
+    expect(parsePickId('2·5')).toEqual({ pawn: 2, die: 5 });
+    expect(parsePickId('2')).toEqual({ pawn: 2, die: undefined });
+    expect(parsePickId(3)).toEqual({ pawn: 3, die: undefined });
+    expect(parsePickId('2·9')).toBeNull();
+    expect(parsePickId({})).toBeNull();
   });
 });

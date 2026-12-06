@@ -12,7 +12,15 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import type { Face } from '../../shared/art/fruits';
 import { Avatar } from '../../shared/ui';
 import { backdropUrl } from './backdrop';
-import { coopTitle, type KompakScene, type SceneOutcome, type SceneRecord, TIMING } from './logic';
+import {
+  BETS,
+  coopTitle,
+  type KompakScene,
+  RULES,
+  type SceneOutcome,
+  type SceneRecord,
+  TIMING,
+} from './logic';
 import { formatNumber, LETTERS, STR } from './strings';
 import { OPTION_COLORS } from './views';
 
@@ -108,16 +116,21 @@ export function KompakTv({ model, size }: { model: TvModel; size: ReadonlySignal
 function Header({ match }: { match: KompakScene }) {
   const total = match.total;
   const doneUpTo = match.phase === 'reveal' ? match.round + 1 : match.round;
-  const current = match.phase === 'intro' || match.phase === 'question' ? match.round : -1;
+  const current =
+    match.phase === 'intro' || match.phase === 'bet' || match.phase === 'question' ? match.round : -1;
   const pipWidth = total > 12 ? Math.max(5, Math.floor((12 * 12) / total)) : 12;
   return (
     <div class="kp-head">
       <div class="display outline-text kp-logo">{STR.logo}</div>
       <div class="kp-chip">{STR.questionChip(Math.min(match.round + 1, total), total)}</div>
+      <div class="kp-chip is-value">{STR.valueChip(match.value, match.level)}</div>
       <div class="kp-pips" role="img" aria-label={STR.progressLabel} style={vars({ '--pw': px(pipWidth) })}>
-        {match.prompts.map((q, i) => (
-          <div key={q.id} class={`kp-pip${i < doneUpTo ? ' is-done' : i === current ? ' is-now' : ''}`} />
-        ))}
+        {match.prompts.map((q, i) => {
+          const state = i < doneUpTo ? ' is-done' : i === current ? ' is-now' : '';
+          // Bet rounds are marked from the start, so everyone sees the climax coming.
+          const act = i === total - 1 && total > 1 ? ' is-final' : i >= match.betFrom ? ' is-bet' : '';
+          return <div key={q.id} class={`kp-pip${state}${act}`} />;
+        })}
       </div>
     </div>
   );
@@ -156,13 +169,22 @@ function TimerRing({ match, frame }: { match: KompakScene; frame: FrameBus }) {
         const left = match.timeLeft(now);
         const done = match.allAnsweredAt !== null;
         const secs = Math.ceil(left / 1000);
-        frac = left / TIMING.questionMs;
+        frac = left / match.limit;
         text = String(secs);
         aria = STR.timerLabel(secs);
         const urgent = left <= TIMING.cueFromSec * 1000 && left > 0 && !done;
         color = done ? '#3FC489' : urgent ? '#FF5A1F' : '#FFC928';
         cls = `kp-timer${urgent ? ' is-urgent' : ''}`;
         if (left <= 0 && !done) captionText = STR.timeUp;
+      } else if (match.phase === 'bet') {
+        const left = match.timeLeft(now);
+        const secs = Math.ceil(left / 1000);
+        frac = left / TIMING.betMs;
+        text = String(secs);
+        aria = STR.timerLabel(secs);
+        color = '#FF8A3D';
+        cls = 'kp-timer';
+        captionText = STR.betCaption;
       } else if (match.phase === 'reveal') {
         const left = match.timeLeft(now);
         const secs = Math.ceil(left / 1000);
@@ -244,8 +266,24 @@ function Board({ match }: { match: KompakScene }) {
         </div>
       );
       break;
-    case 'intro':
-      content = (
+    case 'intro': {
+      const banner = match.banner;
+      const eyebrow = banner
+        ? `${STR.introEyebrow(match.round + 1, match.total)} · ${STR.bannerTitle[banner]}`
+        : STR.introEyebrow(match.round + 1, match.total);
+      content = match.beda ? (
+        <div key={`beda-${match.round}`} class="kp-board-in">
+          <div class="kp-cat">{eyebrow}</div>
+          <div class="display kp-big is-banner">{STR.bedaTitle}</div>
+          <div class="kp-sub">{match.coop ? STR.bedaTextCoop : STR.bedaTextGroup}</div>
+        </div>
+      ) : banner ? (
+        <div key={`banner-${match.round}`} class="kp-board-in">
+          <div class="kp-cat">{STR.introEyebrow(match.round + 1, match.total)}</div>
+          <div class={`display kp-big is-banner is-${banner}`}>{STR.bannerTitle[banner]}</div>
+          <div class="kp-sub">{STR.bannerText[banner]}</div>
+        </div>
+      ) : (
         <div key={`intro-${match.round}`} class="kp-board-in">
           <div class="kp-cat">{STR.introEyebrow(match.round + 1, match.total)}</div>
           <div class="display kp-big is-cat">{q.category}</div>
@@ -253,10 +291,31 @@ function Board({ match }: { match: KompakScene }) {
         </div>
       );
       break;
+    }
+    case 'bet': {
+      const loss = RULES[match.level].loss;
+      content = (
+        <div key={`bet-${match.round}`} class="kp-board-in">
+          <div class="kp-cat">{STR.betEyebrow(match.round + 1, match.total)}</div>
+          <div class="display kp-big is-cat">{STR.betTitle}</div>
+          <div class="kp-sub">{STR.betText(q.category)}</div>
+          <div class="kp-bets">
+            {BETS.map((bet) => (
+              <span key={bet} class={`kp-bet is-b${bet}`}>
+                {STR.betRule(bet, Math.round(match.value * (loss[bet - 1] ?? 0)))}
+              </span>
+            ))}
+          </div>
+        </div>
+      );
+      break;
+    }
     default:
       content = (
         <div key={`q-${match.round}`} class="kp-board-in">
-          <div class="kp-cat">{q.category.toUpperCase()}</div>
+          <div class="kp-cat">
+            {match.beda ? `${STR.bedaTitle} · ${q.category.toUpperCase()}` : q.category.toUpperCase()}
+          </div>
           <h1 class={`display kp-q${q.q.length > 60 ? ' is-long' : ''}`}>{q.q}</h1>
         </div>
       );
@@ -277,7 +336,20 @@ function Verdict({ match }: { match: KompakScene }) {
   let text: string;
   let good = r.winners.length > 0;
   const answered = r.outcomes.filter((o) => o.option !== null).length;
-  if (r.mode === 'sehati') {
+  if (r.beda && answered > 0) {
+    const coop = r.mode === 'sehati';
+    const paid = r.outcomes.filter((o) => o.kind === 'beda').length;
+    title = good ? STR.stampBeda : coop ? STR.verdictKembar : STR.verdictBedaNone;
+    text = good
+      ? coop
+        ? STR.verdictBedaCoopText
+        : STR.verdictBedaText(paid)
+      : coop
+        ? answered === 1
+          ? STR.verdictLateText
+          : STR.verdictKembarText
+        : STR.verdictBedaNoneText;
+  } else if (r.mode === 'sehati') {
     title = good ? STR.stampSehati : answered === 0 ? STR.verdictMissed : STR.verdictApart;
     text = good
       ? STR.verdictSehatiText
@@ -348,8 +420,13 @@ function Columns({
       if (p) pickers[o.option]?.push(p);
     }
   }
-  const stamp =
-    result?.mode === 'sehati' ? STR.stampSehati : result?.unanimous ? STR.stampAll : STR.stampKompak;
+  const stamp = result?.beda
+    ? STR.stampBeda
+    : result?.mode === 'sehati'
+      ? STR.stampSehati
+      : result?.unanimous
+        ? STR.stampAll
+        : STR.stampKompak;
   return (
     <div class="kp-cols">
       {!revealed && <Answered match={match} info={info} />}
@@ -459,30 +536,48 @@ interface Status {
   outcome: SceneOutcome | null;
 }
 
+const KIND_LABELS: Record<SceneOutcome['kind'], string> = {
+  kompak: STR.statusKompak,
+  sehati: STR.statusSehati,
+  alone: STR.statusAlone,
+  minority: STR.statusMinority,
+  apart: STR.statusApart,
+  beda: STR.statusBeda,
+  ikut: STR.statusIkut,
+  missed: STR.statusMissed,
+  solo: STR.statusReady,
+};
+
+/** Points over a seat after the reveal: gains, losses, and each secret bet uncovered. */
+function Burst({ outcome }: { outcome: SceneOutcome }) {
+  const { points, bet } = outcome;
+  const loss = points < 0;
+  return (
+    <div class={`kp-burst-wrap${loss ? ' is-loss' : ''}`}>
+      <div class="display outline-text kp-burst">
+        {loss ? formatNumber(points) : `+${formatNumber(points)}`}
+      </div>
+      {bet > 1 && <div class="kp-burst-tag">{loss ? STR.betLostTag(bet) : STR.betTag(bet)}</div>}
+    </div>
+  );
+}
+
 function statusOf(match: KompakScene, rec: SceneRecord): Status {
   if (match.phase === 'reveal') {
     const o = match.outcomeOf(rec.id) ?? null;
     if (o) {
-      const label =
-        o.kind === 'kompak'
-          ? STR.statusKompak
-          : o.kind === 'sehati'
-            ? STR.statusSehati
-            : o.kind === 'alone'
-              ? STR.statusAlone
-              : o.kind === 'minority'
-                ? STR.statusMinority
-                : o.kind === 'apart'
-                  ? STR.statusApart
-                  : o.kind === 'missed'
-                    ? STR.statusMissed
-                    : STR.statusReady;
+      const kindLabel = KIND_LABELS[o.kind];
+      const label = o.points < 0 ? STR.statusLoss(kindLabel, -o.points) : kindLabel;
       const good = o.points > 0;
       return { label, tone: good ? 'good' : 'bad', face: good ? 'wow' : 'sad', outcome: o };
     }
   }
   const base = { outcome: null, face: 'happy' as Face };
   if (!rec.connected) return { ...base, label: STR.statusOffline, tone: 'off' };
+  if (match.phase === 'bet' && match.isParticipant(rec.id)) {
+    if (match.betLocked.has(rec.id)) return { ...base, label: STR.statusBet, tone: 'done' };
+    return { ...base, label: STR.statusBetting, tone: 'wait', face: 'effort' };
+  }
   if (rec.joinedRound > match.round || (match.phase === 'question' && !match.isParticipant(rec.id))) {
     return { ...base, label: STR.statusNext, tone: 'off' };
   }
@@ -543,10 +638,10 @@ function Seats({ match, seats }: { match: KompakScene; seats: Seat[] }) {
           <div
             key={rec.id}
             data-pid={rec.id}
-            class={`kp-seat is-${st.tone}${revealing && pts > 0 ? ' has-burst' : ''}`}
+            class={`kp-seat is-${st.tone}${revealing && pts !== 0 ? ' has-burst' : ''}`}
             style={vars({ '--i': String(i), '--ring': info.color })}
           >
-            {revealing && pts > 0 && <div class="display outline-text kp-burst">+{formatNumber(pts)}</div>}
+            {revealing && st.outcome && pts !== 0 && <Burst outcome={st.outcome} />}
             <span
               key={st.tone === 'done' ? 'in' : 'wait'}
               class={`kp-seat-av${st.tone === 'done' ? ' kp-hop' : ''}`}
@@ -586,7 +681,7 @@ function CoopSeats({ match, seats }: { match: KompakScene; seats: Seat[] }) {
         class={`kp-seat kp-coop-seat is-${side} is-${st.tone}`}
         style={vars({ '--ring': s.info.color })}
       >
-        {revealing && pts > 0 && <div class="display outline-text kp-burst">+{formatNumber(pts)}</div>}
+        {revealing && st.outcome && pts !== 0 && <Burst outcome={st.outcome} />}
         <span
           key={st.tone === 'done' ? 'in' : 'wait'}
           class={`kp-seat-av${st.tone === 'done' ? ' kp-hop' : ''}`}
@@ -612,8 +707,12 @@ function CoopSeats({ match, seats }: { match: KompakScene; seats: Seat[] }) {
         <div class="kp-meter-track">
           <div class="kp-meter-fill" style={{ transform: `scaleX(${pct / 100})` }} />
         </div>
-        <div class="kp-meter-sub">
-          {match.coopRounds > 0 ? STR.meterSub(match.coopHits, match.coopRounds) : STR.hintCoop}
+        <div class={`kp-meter-sub${revealing && match.coopStreak >= 2 ? ' is-streak' : ''}`}>
+          {revealing && match.coopStreak >= 2
+            ? STR.coopStreak(match.coopStreak)
+            : match.coopRounds > 0
+              ? STR.meterSub(match.coopHits, match.coopRounds)
+              : STR.hintCoop}
         </div>
       </div>
       {seat(b, 'r')}

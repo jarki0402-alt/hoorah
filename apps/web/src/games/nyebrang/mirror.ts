@@ -15,10 +15,11 @@
  * `restPose` replays the deterministic part of a runner (landing on a log, drifting with it).
  */
 import { type Look, parseLook } from '@hoorah/protocol';
+import { LEVELS, type Level } from '../common/level';
 import type { BoardRow, HudState, Overlay, ScoreRow } from './hud';
 import { COLS, type Lane, MAPS, type MapId, platformAt, World } from './lanes';
 import type { DeathKind, Dir, MapPick, Mode, NyebrangMatch, Phase, Runner, SetupStep } from './logic';
-import { TUNING } from './logic';
+import { camSpeedFor, LEVEL_RULES, nearMult, TUNING, worldShape } from './logic';
 import { CLOCK_AHEAD_MAX_MS, sinceStamp } from './playout';
 import { formatClock } from './strings';
 
@@ -34,7 +35,7 @@ const PICKS: readonly MapPick[] = [...MAPS, 'acak'];
 /** Codes on the wire: index = code. */
 export const DIRS: readonly Dir[] = ['up', 'down', 'left', 'right'];
 export const STATES: readonly Runner['state'][] = ['run', 'dead', 'out', 'done'];
-export const DEATHS: readonly DeathKind[] = ['hit', 'train', 'water', 'drift', 'edge'];
+export const DEATHS: readonly DeathKind[] = ['hit', 'train', 'water', 'drift', 'edge', 'sink'];
 
 const MAX_RUNNERS = 24;
 const MAX_ROUNDS = 5;
@@ -55,7 +56,7 @@ export type HopWire = [number, number, number, number, number, number];
 /**
  * Runner, in board order: id, name, look, color, dim (phone dropped, 0/1), state code, x, row,
  * hop, riding (0/1), death code (-1 none), dead at (match s), death x, death row, best row, place,
- * deaths this ronde, then match counters: hops, deaths, near misses.
+ * deaths this ronde, then match counters: hops, deaths, near misses; last, near misses in a row.
  */
 export type RunnerWire = [
   number,
@@ -67,6 +68,7 @@ export type RunnerWire = [
   number,
   number,
   HopWire | null,
+  number,
   number,
   number,
   number,
@@ -107,8 +109,11 @@ export interface NyebrangMirror {
   /** Ronde index (-1 during setup) and rondes in the match. */
   r: number;
   n: number;
-  /** World of the ronde: map, seed, Balapan finish row (null: endless). */
-  w: [MapId, number, number | null];
+  /**
+   * World of the ronde: map, seed, Balapan finish row (null: endless), match level (index in
+   * LEVELS) and ronde (0 during setup); the level and ronde shape how the lanes grow.
+   */
+  w: [MapId, number, number | null, number, number];
   /** Camera bottom row, level, seconds of the run, seconds left of the current non-run phase. */
   cam: number;
   lv: number;
@@ -186,6 +191,7 @@ function runnerWire(r: Runner, src: MirrorSource): RunnerWire {
     r.total.hops,
     r.total.deaths,
     r.total.near,
+    r.nearStreak,
   ];
 }
 
@@ -200,7 +206,7 @@ export function toMirror(src: MirrorSource): NyebrangMirror {
     mo: m.mode,
     r: m.round,
     n: m.rounds,
-    w: [m.map, m.worldSeed, m.world.finish],
+    w: [m.map, m.worldSeed, m.world.finish, LEVELS.indexOf(m.difficulty), Math.max(0, m.round)],
     cam: r3(m.cam),
     lv: m.level,
     rt: r3(m.runT),
@@ -250,7 +256,7 @@ function parseHop(v: unknown): HopWire | null {
 }
 
 function parseRunner(v: unknown): RunnerWire | null {
-  const a = tuple(v, 20);
+  const a = tuple(v, 21);
   if (!a) return null;
   const [id, name, rawLook, color, dim, st, x, row, rawHop, riding, death, deadAt, dx, dr, ...rest] = a;
   if (!isInt(id) || !isText(name, NAME_MAX) || !isColor(color) || !isBit(dim) || !isCode(st, STATES.length))
@@ -258,9 +264,9 @@ function parseRunner(v: unknown): RunnerWire | null {
   if (!isNum(x, -MAX_X, MAX_X) || !isNat(row, MAX_ROW) || !isBit(riding)) return null;
   if (!isInt(death) || death < -1 || death >= DEATHS.length || !isNum(deadAt, 0, MAX_T)) return null;
   if (!isNum(dx, -MAX_X, MAX_X) || !isNum(dr, -1, MAX_ROW)) return null;
-  const [best, place, deaths, hops, total, near] = rest;
+  const [best, place, deaths, hops, total, near, streak] = rest;
   if (!isNat(best, MAX_ROW) || !isNat(place, MAX_RUNNERS) || !isNat(deaths) || !isNat(hops)) return null;
-  if (!isNat(total) || !isNat(near)) return null;
+  if (!isNat(total) || !isNat(near) || !isNat(streak, 10_000)) return null;
   const hop = rawHop === null ? null : parseHop(rawHop);
   if (rawHop !== null && !hop) return null;
   const look = parseLook(rawLook);
@@ -286,6 +292,7 @@ function parseRunner(v: unknown): RunnerWire | null {
     hops,
     total,
     near,
+    streak,
   ];
 }
 
@@ -339,12 +346,18 @@ function parseOverlay(v: unknown): OverlayWire | null {
 }
 
 function parseWorld(v: unknown): NyebrangMirror['w'] | null {
-  const a = tuple(v, 3);
+  const a = tuple(v, 5);
   if (!a) return null;
-  const [map, seed, finish] = a;
+  const [map, seed, finish, level, ronde] = a;
   if (!oneOf(map, MAPS) || !isNat(seed, 0xffffffff)) return null;
   if (finish !== null && (!isNat(finish, MAX_ROW) || finish < 1)) return null;
-  return [map, seed, finish];
+  if (!isCode(level, LEVELS.length) || !isNat(ronde, MAX_ROUNDS)) return null;
+  return [map, seed, finish, level, ronde];
+}
+
+/** The match level of a packet. */
+export function levelOf(s: Pick<NyebrangMirror, 'w'>): Level {
+  return LEVELS[s.w[3]] ?? 'seru';
 }
 
 /** Validates a published state from the network; null if anything is off. */
@@ -425,10 +438,11 @@ export class MatchClock {
 }
 
 /** Identity of the packet's world: a new one means a new ronde (or the setup world). */
-export const worldKey = (s: NyebrangMirror): string => `${s.w[0]}|${s.w[1]}|${s.w[2] ?? '-'}`;
+export const worldKey = (s: NyebrangMirror): string =>
+  `${s.w[0]}|${s.w[1]}|${s.w[2] ?? '-'}|${s.w[3]}|${s.w[4]}`;
 
 export function worldOf(s: NyebrangMirror): World {
-  return new World(s.w[0], s.w[1], s.w[2]);
+  return new World(s.w[0], s.w[1], s.w[2], worldShape(levelOf(s), s.w[4]));
 }
 
 /**
@@ -445,7 +459,7 @@ export function camAt(s: NyebrangMirror, mt: number): number {
     if (dt <= wait) return s.cam;
     dt -= wait;
   }
-  const speed = TUNING.camBase[s.mo] + TUNING.camStep[s.mo] * (s.lv - 1);
+  const speed = camSpeedFor(s.mo, s.lv, levelOf(s));
   const stop = s.w[2] !== null ? s.w[2] - TUNING.lead - 1 : Number.POSITIVE_INFINITY;
   return Math.max(s.cam, Math.min(stop, s.cam + speed * dt));
 }
@@ -539,13 +553,14 @@ export function mirrorHud(s: NyebrangMirror, now: number, mt: number, danger: bo
     color: w[3],
     dist: Math.max(0, w[14] - 1),
     state: STATES[w[5]] ?? 'run',
-    back: Math.max(1, Math.ceil(TUNING.respawnS - (mt - w[11]))),
+    back: Math.max(1, Math.ceil(LEVEL_RULES[levelOf(s)].respawnS - (mt - w[11]))),
     place: w[15],
   }));
   return {
     show: s.ph === 'run' || s.ph === 'count' || s.ph === 'intro',
     mode: s.mo,
     map: s.w[0],
+    difficulty: levelOf(s),
     round: s.r + 1,
     rounds: s.n,
     final: s.r === s.n - 1,
@@ -565,7 +580,7 @@ export type MirrorAction =
   | { type: 'hop'; id: number; dir: Dir | null }
   | { type: 'death'; id: number; kind: DeathKind; x: number; row: number }
   | { type: 'respawn'; id: number }
-  | { type: 'near'; id: number }
+  | { type: 'near'; id: number; streak: number; points: number }
   | { type: 'finish'; id: number; place: number }
   | { type: 'horn'; row: number };
 
@@ -606,7 +621,10 @@ export class MarkReader {
       if (now.deaths > was.deaths)
         out.push({ type: 'death', id, kind: DEATHS[w[10]] ?? 'hit', x: w[12], row: w[13] });
       else if (was.state === 1 && now.state === 0) out.push({ type: 'respawn', id });
-      if (now.near > was.near) out.push({ type: 'near', id });
+      if (now.near > was.near) {
+        const streak = Math.max(1, w[20]);
+        out.push({ type: 'near', id, streak, points: TUNING.nearPoints * nearMult(streak) });
+      }
       if (now.place > 0 && was.place === 0) out.push({ type: 'finish', id, place: now.place });
     }
     const horns = this.horns;

@@ -19,10 +19,11 @@ import {
 import type { GameAward, GameResult, HoorahGame, MusicIntensity } from '@hoorah/sdk';
 import { celebrate } from '../../shared/confetti';
 import { cpuSkill, isCpu, reportSoloResult, soloOpponents } from '../common/cpu';
+import { type Level, levelFrom } from '../common/level';
 import { GameClock } from '../dapur/clock';
-import { RunnerBrain, TAKEOVER_SKILL } from './brain';
+import { levelSkill, RunnerBrain, TAKEOVER_SKILL } from './brain';
 import type { HudStore, RunnerChip, StandRow } from './hud';
-import { type ObbyEvent, ObbyMatch, type RacerInfo, TIMING } from './logic';
+import { type ObbyEvent, ObbyMatch, type RacerInfo, TIMING, type TrackResult } from './logic';
 import { buildResult, pickAwards } from './results';
 import type { ObbyScene } from './scene';
 import { formatClock, formatGap, formatTime, STR } from './strings';
@@ -61,6 +62,9 @@ export class Director {
   private readonly takeover = new Set<number>();
   private readonly fellAt = new Map<number, number>();
   private readonly skill: number;
+  private readonly level: Level;
+  /** Obstacle tier of the previous track (escalation call-out). */
+  private prevTier = 0;
   private awards: GameAward[] = [];
   private titles = new Map<number, string>();
   private result: GameResult | null = null;
@@ -85,7 +89,8 @@ export class Director {
     /** Frame pacing (skips frames when capped at 30 fps). */
     private readonly due: (now: number) => boolean = () => true,
   ) {
-    this.skill = cpuSkill(game.gameId);
+    this.level = levelFrom(game.settings);
+    this.skill = levelSkill(cpuSkill(game.gameId), this.level);
   }
 
   start(): void {
@@ -99,6 +104,7 @@ export class Director {
       tracks: Number.isFinite(tracks) && tracks > 0 ? tracks : 3,
       seed: Math.floor(Math.random() * 0x7fffffff),
       aspect: this.scene.stage.aspect,
+      level: this.level,
     });
     for (const r of racers) if (r.cpu) this.match.setPilot(r.id, new RunnerBrain(this.skill));
     this.game.on('players', () => this.onPlayers());
@@ -264,10 +270,14 @@ export class Director {
         this.hud.podium.value = null;
         this.hud.intro.value = {
           name: STR.trackName(e.no),
-          of: STR.trackOf(e.no, m.tracks),
+          of: STR.trackLabel(e.no, m.tracks),
           level: STR.levelName[m.course.level],
           segments: m.course.segments.map((s) => STR.segments[s.kind]),
+          saveSub: STR.saveRule[m.level],
         };
+        if (m.lastTrack) this.hud.toast(STR.lastTrackToast);
+        else if (e.no > 0 && m.course.level > this.prevTier) this.hud.toast(STR.harderToast);
+        this.prevTier = m.course.level;
         this.hud.brand.value = STR.trackBrand(e.no, m.tracks);
         const span = Math.max(1, m.course.finishX - m.course.startX);
         this.hud.saves.value = m.course.saves.slice(1).map((s) => (s.pos.x - m.course.startX) / span);
@@ -355,6 +365,7 @@ export class Director {
         const r = m.racer(e.id);
         if (r) fx.fall(e.at.x, Math.max(e.at.y, m.course.killY + 3), e.at.z, r.color);
         this.fellAt.set(e.id, this.clock.now());
+        if (e.close) this.floatAbove(e.id, STR.nearMiss, 'bad');
         if (m.phase === 'race') {
           this.game.sfx('splash');
           this.buzz(e.id, [120, 40, 60]);
@@ -404,10 +415,13 @@ export class Director {
     }
   }
 
-  private onTrackEnd(results: { id: number; place: number; time: number | null; points: number }[]): void {
+  private onTrackEnd(results: TrackResult[]): void {
     const m = this.match;
     const allIn = results.every((r) => r.time !== null);
     this.hud.shout(allIn ? STR.allIn : STR.timeUp, 'end');
+    const top = results[0];
+    const champ = top && top.streak >= 2 ? m.racer(top.id) : undefined;
+    if (top && champ) this.hud.toast(STR.streakToast(champ.name, top.streak), this.chip(top.id) ?? undefined);
     this.game.sfx(allIn ? 'gong' : 'weker');
     this.setHurry(false);
     this.setIntensity(0);
@@ -428,7 +442,14 @@ export class Director {
           const c = this.chip(t.id)!;
           const r = m.racer(t.id);
           const gap = t.time !== null && first?.time != null && t.place > 1 ? t.time - first.time : null;
-          const note = gap !== null && gap < 0.6 ? STR.closeCall(formatGap(gap)) : undefined;
+          const note =
+            gap !== null && gap < 0.6
+              ? STR.closeCall(formatGap(gap))
+              : t.streak >= 2
+                ? STR.streakNote(t.streak)
+                : t.falls > 0
+                  ? STR.fallsNote(t.falls)
+                  : undefined;
           return {
             ...c,
             place: t.place,

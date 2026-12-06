@@ -55,6 +55,18 @@ describe('Juara Eja word bank', () => {
     });
   }
 
+  it('stocks the trap lists (Sulit spellings grown-ups get wrong)', () => {
+    const traps = (lang: Lang) => WORDS[lang].filter((w) => w.trap);
+    expect(traps('id').length).toBeGreaterThanOrEqual(60);
+    expect(traps('en').length).toBeGreaterThanOrEqual(40);
+    for (const lang of LANGS) for (const w of traps(lang)) expect(w.tier, w.word).toBe(3);
+    // A few baku forms that are the whole point of the list.
+    const id = new Set(traps('id').map((w) => w.word));
+    for (const w of ['hakikat', 'frekuensi', 'teoretis', 'kedaluwarsa', 'standardisasi']) {
+      expect(id.has(w), w).toBe(true);
+    }
+  });
+
   it('normalizes typed input to lowercase letters', () => {
     expect(normalizeWord(' Ang-klung! ')).toBe('angklung');
     expect(normalizeWord('Café')).toBe('cafe');

@@ -15,6 +15,7 @@ import { connect, type GameResult, type HoorahGame } from '@hoorah/sdk';
 import { render } from 'preact';
 import { LEVELS, QualityLadder, readOverrides, startRatio } from '../bajaj/quality';
 import { ensureGfxProfile } from '../common/gfx';
+import { levelFrom } from '../common/level';
 import { fontsReady, mountStage } from '../common/stage';
 import '../../shared/kotak/render/kotak.css';
 import { Director, type GameLike, lineup } from './director';
@@ -122,6 +123,8 @@ async function boot(): Promise<void> {
   const match = new LangkahMatch({
     players: seats,
     rounds: Number.isFinite(rounds) && rounds > 0 ? rounds : 4,
+    // Both screens read the level from the settings, so a far-away screen paces cues the same.
+    level: levelFrom(game.settings),
     seed: Math.floor(Math.random() * 0x7fffffff),
     skill: Director.skill(game),
   });

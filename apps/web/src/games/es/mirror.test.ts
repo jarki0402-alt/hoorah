@@ -76,6 +76,7 @@ function busy(m: EsMatch): EsMirror {
         id: ids[i % ids.length]!,
         by: ids[(i + 1) % ids.length]!,
         crack: i % 2 === 0,
+        hole: i % 3 === 0,
         at: { x: -7.12345, y: 6.98765 },
       },
       10,
@@ -144,6 +145,38 @@ describe('toMirror / applyMirror', () => {
     expect(s.en?.r[0]).toEqual([1, 20, 1]);
     expect(s.fi?.r[7]).toEqual([-8, [10, 20, 9, 8, 7, 6, 5, 4, 20], 99, 8]);
     expect(roundTrip(s)).toEqual(s);
+  });
+
+  it('carries the floe layout (rocks, hole, wind) and rejects a broken one', () => {
+    const m = aiming(3);
+    m.layout = {
+      kind: 'storm',
+      rocks: [{ x: 1.234, y: -2.345, r: 0.62 }],
+      hole: { x: 0, y: 0, r: 1.2 },
+      wind: { x: 1.5, y: 0 },
+      slick: 0.8,
+    };
+    const s = toMirror(source(m));
+    expect(s.lo).toEqual({ k: 'storm', r: [[1.23, -2.35, 0.62]], h: [0, 0, 1.2], w: [1.5, 0], s: 0.8 });
+    expect(roundTrip(s)).toEqual(s);
+    const j = JSON.parse(JSON.stringify(s)) as Record<string, unknown>;
+    j.lo = { ...(j.lo as object), w: [40, 0] };
+    expect(applyMirror(j)).toBeNull();
+  });
+
+  it('on Gila sends no aim before the launch, only who locked', () => {
+    const m = new EsMatch({ players: seats(3), rounds: 5, seed: 7, level: 'gila' });
+    run(m, TIMING.intro + 0.2);
+    m.lock(1, { x: 0.6, y: -0.3 });
+    m.stream(2, { x: -0.4, y: 0.5 });
+    const s = toMirror(source(m));
+    const one = s.sk.find((r) => r[0] === 1)!;
+    const two = s.sk.find((r) => r[0] === 2)!;
+    expect(one[9] & FLAG.locked).toBe(FLAG.locked);
+    expect([one[5], one[6], two[5], two[6]]).toEqual([0, 0, 0, 0]);
+    expect(two[9] & FLAG.live).toBe(0);
+    const seru = toMirror(source(aiming(3)));
+    expect(seru.sk.find((r) => r[0] === 1)![5]).toBeCloseTo(0.6, 3);
   });
 
   it('rejects malformed states', () => {
@@ -236,6 +269,7 @@ function state(at: number, st: number, sk: SkaterRow[], over: Partial<EsMirror> 
     fi: null,
     hp: false,
     ev: [],
+    lo: { k: 'open', r: [], h: null, w: [0, 0], s: 1 },
     ...over,
   };
 }
@@ -334,13 +368,13 @@ describe('aim countdown at server time', () => {
   it('counts the aim down on server time from the newest state, never below 1', () => {
     const s = state(10_000, 20, [], { ph: 'aim', pt: 1.2 });
     // 3.8 s left when the state was made.
-    expect(aimSecondsNow(s, 10_000)).toBe(4);
-    expect(aimSecondsNow(s, 10_900)).toBe(3);
-    expect(aimSecondsNow(s, 11_900)).toBe(2);
-    const late = state(10_000, 20, [], { ph: 'aim', pt: TIMING.aim - 0.5 });
-    expect(aimSecondsNow(late, 10_000 + CLOCK_AHEAD_MAX_MS * 5)).toBe(1);
+    expect(aimSecondsNow(s, 10_000, 5)).toBe(4);
+    expect(aimSecondsNow(s, 10_900, 5)).toBe(3);
+    expect(aimSecondsNow(s, 11_900, 5)).toBe(2);
+    const late = state(10_000, 20, [], { ph: 'aim', pt: 5 - 0.5 });
+    expect(aimSecondsNow(late, 10_000 + CLOCK_AHEAD_MAX_MS * 5, 5)).toBe(1);
     // A paused Host holds the count; a Host already sliding shows 1 until the floe catches up.
-    expect(aimSecondsNow({ ...s, pz: true }, 11_900)).toBe(4);
-    expect(aimSecondsNow(state(10_000, 20, [], { ph: 'slide', pt: 0.1 }), 10_100)).toBe(1);
+    expect(aimSecondsNow({ ...s, pz: true }, 11_900, 5)).toBe(4);
+    expect(aimSecondsNow(state(10_000, 20, [], { ph: 'slide', pt: 0.1 }), 10_100, 5)).toBe(1);
   });
 });

@@ -9,14 +9,17 @@ import { type Fruit, isFruit, type Look, parseLook } from '@hoorah/protocol';
 import { FRAME } from './art';
 import { type Board, type BoardSize, makeBoard } from './board';
 import type { Banner, Bubble, CardModel, DuelModel, HudModel, HudPlayer, PlayerCard, Shout } from './hud';
-import { type CardId, DECK } from './logic';
-import type { DuelStage, MotionPlan } from './motion';
+import { ALL_CARDS, type CardId } from './logic';
+import type { DiceShow, DuelStage, MotionPlan } from './motion';
 
 export const MIRROR_VERSION = 1;
 
 type Person = [id: number, name: string, fruit: Fruit, look: Look, color: string];
-/** id, square shown in the list, rank, flags (active 1, offline 2, shield 4, skip 8), square it rests on. */
-type Row = [id: number, pos: number, rank: number, flags: number, rest: number];
+/**
+ * id, square shown in the list, rank, flags (active 1, offline 2, shield 4, skip 8), square it rests
+ * on, kartu rahasia held (the count only).
+ */
+type Row = [id: number, pos: number, rank: number, flags: number, rest: number, cards: number];
 /** player, from, path, landed, ladder/snake taken (1) or not (0), hopStart, jumpStart, end. */
 type Plan = [
   player: number,
@@ -62,15 +65,21 @@ export interface UlarMirror {
   m: [number, number, 0 | 1, number | null, 0 | 1, string, string, string, 0 | 1];
   rows: Row[];
   banner: MirrorBanner | null;
-  card: [key: number, who: number, card: CardId] | null;
+  /** played: 1 for a kartu rahasia from the hand; target: who it hits. */
+  card: [key: number, who: number, card: CardId, played: 0 | 1, target: number | null] | null;
   duel: MirrorDuel | null;
   shouts: MirrorShout[];
   bubbles: MirrorBubble[];
   plans: Plan[];
-  /** Last dice throw: hops start (server ms) and face. */
-  dice: [hopStart: number, face: number] | null;
-  /** Someone may roll now: blank die, glowing token, auto-roll ring until `deadline`. */
-  roll: [active: number | null, deadline: number] | null;
+  /**
+   * Last dice throw: when it settles (server ms), faces (0 = no second die), die walked with (-1
+   * none). Null while the dice are blank (someone may roll or plays a card first).
+   */
+  dice: [settle: number, face: number, face2: number, pick: number] | null;
+  /** Dice per roll. */
+  nd: 1 | 2;
+  /** Someone has to act (roll, pick a die or a target): glowing token, timer ring until `deadline`. */
+  roll: [active: number | null, deadline: number, total: number] | null;
   frozen: number | null;
 }
 
@@ -93,8 +102,8 @@ export interface MirrorSource {
   /** Square each token rests on, in turn order. */
   rest: ReadonlyMap<number, number>;
   plans: readonly SourcePlan[];
-  dice: { hopStart: number; face: number | null } | null;
-  roll: { active: number | null; deadline: number } | null;
+  dice: DiceShow | null;
+  roll: { active: number | null; deadline: number; total: number } | null;
   frozenAt: number | null;
   toServer(t: number): number;
 }
@@ -122,6 +131,7 @@ export function toMirror(src: MirrorSource): UlarMirror {
       (p.shield ? ROW_SHIELD : 0) |
       (p.skip ? ROW_SKIP : 0),
     src.rest.get(p.id) ?? p.pos,
+    p.cards,
   ]);
   const b = src.banner;
   const banner: MirrorBanner | null = !b
@@ -149,7 +159,15 @@ export function toMirror(src: MirrorSource): UlarMirror {
     ],
     rows,
     banner,
-    card: src.card ? [src.card.key, add(src.card.who), src.card.id] : null,
+    card: src.card
+      ? [
+          src.card.key,
+          add(src.card.who),
+          src.card.id,
+          src.card.played ? 1 : 0,
+          src.card.target ? add(src.card.target) : null,
+        ]
+      : null,
     duel:
       d && dt
         ? [d.key, add(d.a), add(d.b), d.tapsA, d.tapsB, d.stage, d.winner, t(dt.start), t(dt.end)]
@@ -174,8 +192,11 @@ export function toMirror(src: MirrorSource): UlarMirror {
       t(p.jumpStart),
       t(p.end),
     ]),
-    dice: src.dice ? [t(src.dice.hopStart), src.dice.face ?? 0] : null,
-    roll: src.roll ? [src.roll.active, t(src.roll.deadline)] : null,
+    dice: src.dice
+      ? [t(src.dice.settle), src.dice.faces[0] ?? 0, src.dice.faces[1] ?? 0, src.dice.pick ?? -1]
+      : null,
+    nd: m.twoDice ? 2 : 1,
+    roll: src.roll ? [src.roll.active, t(src.roll.deadline), src.roll.total] : null,
     frozen: src.frozenAt === null ? null : t(src.frozenAt),
   };
   // The roster goes last: every id referenced above has been added by now.
@@ -240,8 +261,8 @@ export interface UlarShown {
   shouts: Shout[];
   bubbles: Bubble[];
   plans: ShownPlan[];
-  dice: { hopStart: number; face: number } | null;
-  roll: { active: number | null; deadline: number } | null;
+  dice: DiceShow | null;
+  roll: { active: number | null; deadline: number; total: number } | null;
   frozen: number | null;
 }
 
@@ -267,8 +288,8 @@ function parse(raw: unknown): UlarShown {
   if (!isText(eyebrow) || !isText(empty) || !isText(hint)) fail();
   const rest: UlarShown['rest'] = [];
   const players: HudPlayer[] = list(r.rows, MAX_PLAYERS, (v) => {
-    const [id, pos, rank, flags, at] = tuple(v, 5);
-    if (!isInt(rank) || !isInt(flags)) fail();
+    const [id, pos, rank, flags, at, cards] = tuple(v, 6);
+    if (!isInt(rank) || !isInt(flags) || !isInt(cards) || cards < 0 || cards > 9) fail();
     const card = who(id);
     rest.push({ id: card.id, sq: square(at) });
     return {
@@ -279,8 +300,10 @@ function parse(raw: unknown): UlarShown {
       offline: (flags & ROW_OFFLINE) !== 0,
       shield: (flags & ROW_SHIELD) !== 0,
       skip: (flags & ROW_SKIP) !== 0,
+      cards,
     };
   });
+  if (r.nd !== 1 && r.nd !== 2) fail();
   const model: HudModel = {
     size: board.size,
     round,
@@ -293,6 +316,7 @@ function parse(raw: unknown): UlarShown {
     empty,
     hint,
     timer: timer === 1,
+    twoDice: r.nd === 2,
   };
   let banner: Banner | null = null;
   const b = r.banner;
@@ -315,9 +339,13 @@ function parse(raw: unknown): UlarShown {
   }
   let card: CardModel | null = null;
   if (r.card !== null) {
-    const [key, id, cardId] = tuple(r.card, 3);
-    if (!isInt(key) || !oneOf(DECK, cardId)) fail();
+    const [key, id, cardId, played, target] = tuple(r.card, 5);
+    if (!isInt(key) || !oneOf(ALL_CARDS, cardId) || !isFlag(played)) fail();
     card = { key, who: who(id), id: cardId };
+    if (played === 1) {
+      card.played = true;
+      card.target = target === null ? null : who(target);
+    }
   }
   let duel: DuelModel | null = null;
   let duelTimes: UlarShown['duelTimes'] = null;
@@ -357,15 +385,17 @@ function parse(raw: unknown): UlarShown {
   });
   let dice: UlarShown['dice'] = null;
   if (r.dice !== null) {
-    const [hopStart, face] = tuple(r.dice, 2);
-    if (!isNum(hopStart) || !isInt(face) || face < 0 || face > 6) fail();
-    dice = { hopStart, face };
+    const [settle, face, face2, pick] = tuple(r.dice, 4);
+    const isFace = (f: unknown): f is number => isInt(f) && f >= 0 && f <= 6;
+    if (!isNum(settle) || !isFace(face) || !isFace(face2) || (pick !== -1 && pick !== 0 && pick !== 1))
+      fail();
+    dice = { settle, faces: face2 > 0 ? [face, face2] : [face], pick: pick === -1 ? null : pick };
   }
   let roll: UlarShown['roll'] = null;
   if (r.roll !== null) {
-    const [active, deadline] = tuple(r.roll, 2);
-    if ((active !== null && !isInt(active)) || !isNum(deadline)) fail();
-    roll = { active, deadline };
+    const [active, deadline, total] = tuple(r.roll, 3);
+    if ((active !== null && !isInt(active)) || !isNum(deadline) || !isNum(total) || total <= 0) fail();
+    roll = { active, deadline, total };
   }
   const frozen = r.frozen;
   if (frozen !== null && !isNum(frozen)) fail();

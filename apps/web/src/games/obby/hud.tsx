@@ -63,6 +63,8 @@ export interface IntroCard {
   of: string;
   level: string;
   segments: string[];
+  /** How far apart the save pads are on this level. */
+  saveSub: string;
 }
 
 export interface PodiumRow extends RunnerChip {
@@ -274,7 +276,7 @@ export function Hud({ store }: { store: HudStore }) {
             </div>
             <div>
               <b>{STR.howSave}</b>
-              <span>{STR.howSaveSub}</span>
+              <span>{intro.saveSub}</span>
             </div>
           </div>
         </div>

@@ -12,6 +12,7 @@ import { BUDAYA } from './bank/budaya';
 import type { Category, Question } from './bank/define';
 import { mk } from './bank/define';
 import { GEOGRAFI } from './bank/geografi';
+import { HARD_IDS } from './bank/hard';
 import { KULINER } from './bank/kuliner';
 import { SEJARAH } from './bank/sejarah';
 
@@ -884,6 +885,17 @@ export const QUESTIONS: readonly Question[] = [
 
 /* ------------------------------------------------------------------ Session preparation */
 
+/**
+ * What a question slot of a match draws: `easy` skips the hard pool (bank/hard.ts), `hard` draws
+ * only from it, `any` draws from everything. Falls back to any question when a pool runs dry.
+ */
+export type Slot = 'easy' | 'any' | 'hard';
+
+function fitsSlot(q: Question, slot: Slot, hard: ReadonlySet<string>): boolean {
+  if (slot === 'any') return true;
+  return hard.has(q.id) === (slot === 'hard');
+}
+
 /** A question as played in one session: options already shuffled, `answer` re-pointed. */
 export interface PreparedQuestion {
   id: string;
@@ -934,14 +946,17 @@ export function shuffleQuestion(question: Question, rnd: () => number): Prepared
 /**
  * Pick `count` distinct questions and shuffle their options, deterministically from `seed`.
  * Questions listed in `recent` (asked in earlier sessions on this screen) are only used once the
- * fresh ones run out. Light polish on top of pure randomness: avoids the same category twice in a
- * row and the same answer letter three times in a row whenever the pool allows it.
+ * fresh ones run out. `slots[i]` says whether pick i avoids, prefers or ignores the hard pool
+ * (freshness wins over the slot). Light polish on top of pure randomness: avoids the same
+ * category twice in a row and the same answer letter three times in a row whenever possible.
  */
 export function prepareQuestions(
   seed: number,
   count: number,
   bank: readonly Question[] = QUESTIONS,
   recent: ReadonlySet<string> = new Set(),
+  slots: readonly Slot[] = [],
+  hard: ReadonlySet<string> = HARD_IDS,
 ): PreparedQuestion[] {
   const rnd = seededRng(seed);
   const n = Math.max(0, Math.min(Math.floor(count), bank.length));
@@ -950,11 +965,14 @@ export function prepareQuestions(
   const picked: Question[] = [];
   while (picked.length < n) {
     const pool = fresh.length ? fresh : stale;
+    const slot = slots[picked.length] ?? 'any';
+    const bySlot = pool.filter((q) => fitsSlot(q, slot, hard));
+    const base = bySlot.length ? bySlot : pool;
     // Uniform over the remaining questions, minus the previous category when possible, so big
     // categories still show up more often but never twice in a row.
     const prev = picked[picked.length - 1]?.category;
-    const eligible = pool.filter((q) => q.category !== prev);
-    const from = eligible.length ? eligible : pool;
+    const eligible = base.filter((q) => q.category !== prev);
+    const from = eligible.length ? eligible : base;
     const choice = from[Math.floor(rnd() * from.length)]!;
     pool.splice(pool.indexOf(choice), 1);
     picked.push(choice);

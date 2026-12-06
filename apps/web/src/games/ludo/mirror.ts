@@ -21,7 +21,7 @@ type Person = [id: number, name: string, fruit: Fruit, look: Look, color: string
 type Seat = [index: number, color: ColorId, player: number, pawns: number[], home: number, flags: number];
 type Turn = [seat: number, color: ColorId, player: number, bonus: 0 | 1, auto: 0 | 1];
 type MirrorBanner =
-  | { k: 'intro'; key: number; first: string | null; note: string | null }
+  | { k: 'intro'; key: number; first: string | null; note: string | null; rules?: string[] }
   | { k: 'finale'; key: number; title: string; sub: string; winners: number[]; color: ColorId };
 
 export interface LudoMirror {
@@ -33,6 +33,16 @@ export interface LudoMirror {
   seats: Seat[];
   turn: Turn | null;
   dice: number | null;
+  /** Two dice per roll (1). */
+  pr?: 0 | 1;
+  /** Second die (Seru, Gila); left out by a Host with one die. */
+  d2?: number | null;
+  /** Dice already used this roll. */
+  spent?: number[];
+  /** Kotak kekuatan on the board (1). */
+  pw?: 0 | 1;
+  /** Pawns on a perisai (`seat-pawn`). */
+  sh?: string[];
   rolling: boolean;
   rollId: number;
   hint: string;
@@ -87,7 +97,7 @@ export function toMirror(src: MirrorSource): LudoMirror {
   const banner: MirrorBanner | null = !b
     ? null
     : b.kind === 'intro'
-      ? { k: 'intro', key: b.key, first: b.first, note: b.note }
+      ? { k: 'intro', key: b.key, first: b.first, note: b.note, ...(b.rules ? { rules: [...b.rules] } : {}) }
       : { k: 'finale', key: b.key, title: b.title, sub: b.sub, winners: b.winners.map(add), color: b.color };
   return {
     v: MIRROR_VERSION,
@@ -98,6 +108,11 @@ export function toMirror(src: MirrorSource): LudoMirror {
     seats,
     turn,
     dice: m.dice,
+    pr: m.pair ? 1 : 0,
+    d2: m.dice2,
+    spent: [...m.spent],
+    pw: m.powers ? 1 : 0,
+    sh: [...m.shielded],
     rolling: m.rolling,
     rollId: m.rollId,
     hint: m.hint,
@@ -242,7 +257,8 @@ function parse(raw: unknown): LudoShown {
     if (!isRec(b) || !isInt(b.key)) fail();
     if (b.k === 'intro') {
       if (!textOrNull(b.first) || !textOrNull(b.note)) fail();
-      banner = { kind: 'intro', key: b.key, first: b.first, note: b.note };
+      const rules = b.rules === undefined ? undefined : list(b.rules, 4, (l) => (isText(l) ? l : fail()));
+      banner = { kind: 'intro', key: b.key, first: b.first, note: b.note, ...(rules ? { rules } : {}) };
     } else if (b.k === 'finale') {
       if (!isText(b.title) || !isText(b.sub) || !isColorId(b.color)) fail();
       banner = {
@@ -257,6 +273,14 @@ function parse(raw: unknown): LudoShown {
   }
   const dice = r.dice;
   if (dice !== null && (!isInt(dice) || dice < 1 || dice > 6)) fail();
+  const dice2 = r.d2 ?? null;
+  if (dice2 !== null && (!isInt(dice2) || dice2 < 1 || dice2 > 6)) fail();
+  const spent = r.spent === undefined ? [] : list(r.spent, 2, (i) => (i === 0 || i === 1 ? i : fail()));
+  if ((r.pw !== undefined && !isFlag(r.pw)) || (r.pr !== undefined && !isFlag(r.pr))) fail();
+  const shielded =
+    r.sh === undefined
+      ? []
+      : list(r.sh, MAX_SEATS * 4, (k) => (typeof k === 'string' && KEY_RE.test(k) ? k : fail()));
   if (typeof r.rolling !== 'boolean' || typeof r.six !== 'boolean' || typeof r.over !== 'boolean') fail();
   if (!isInt(r.rollId) || !isText(r.hint)) fail();
   const legal = list(r.legal, MAX_SEATS * 4, (k) => (typeof k === 'string' && KEY_RE.test(k) ? k : fail()));
@@ -276,6 +300,11 @@ function parse(raw: unknown): LudoShown {
     seats,
     turn,
     dice,
+    pair: r.pr === 1,
+    dice2,
+    spent,
+    powers: r.pw === 1,
+    shielded,
     rolling: r.rolling,
     rollId: r.rollId,
     hint: r.hint,

@@ -232,8 +232,10 @@ export function viewKey(v: ControllerView): string {
       // new rounds arrive after a between-rounds message view anyway.
       return `tap|${v.teamName}|${v.teamColor}`;
     case 'button':
-      // A new turn always has a new deadline/swing, so a used button never carries over.
-      return `button|${v.eyebrow}|${v.title}|${v.deadline ?? v.swing?.start ?? ''}`;
+      // A new turn always has a new deadline or title (Makan Kerupuk counts bites in its title), so
+      // a used button never carries over. The swing is not part of the identity: Makan Kerupuk
+      // restarts it on every wind or wobble change, and SwingTrack follows it without a remount.
+      return `button|${v.eyebrow}|${v.title}|${v.deadline ?? ''}`;
     case 'choice':
       return `choice|${v.title}|${v.prompt ?? ''}|${v.deadline ?? ''}|${v.options.map((o) => o.id).join(',')}`;
     case 'locked':

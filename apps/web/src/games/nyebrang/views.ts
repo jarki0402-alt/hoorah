@@ -153,7 +153,7 @@ export function viewFor(m: NyebrangMatch, me: number, ctx: ViewContext): Control
         ...(dead
           ? {
               locked: true,
-              banner: STR.banner(Math.max(1, Math.ceil(3 - (m.t - r.deadAt)))),
+              banner: STR.banner(Math.max(1, Math.ceil(m.rules.respawnS - (m.t - r.deadAt)))),
             }
           : {}),
       });

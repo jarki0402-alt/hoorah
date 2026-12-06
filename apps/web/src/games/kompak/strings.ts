@@ -9,6 +9,11 @@ export function formatNumber(n: number): string {
 
 export const LETTERS = ['A', 'B', 'C', 'D'] as const;
 
+/** Names of the levels and of the three secret bets (×1, ×2, ×3). */
+const LEVEL_NAMES = { santai: 'Santai', seru: 'Seru', gila: 'Gila' } as const;
+export const BET_NAMES = ['Aman', 'Yakin', 'Nekat'] as const;
+const betName = (bet: number) => BET_NAMES[bet - 1] ?? BET_NAMES[0];
+
 export const STR = {
   logo: 'KOMPAK GAK?',
   questionChip: (n: number, total: number) => `SOAL ${n} / ${total}`,
@@ -39,6 +44,39 @@ export const STR = {
           { t: 'Kompak = poin', d: 'Sendirian beda jawaban? Nol poin. Semua sama? Bonus!' },
         ],
   introEyebrow: (n: number, total: number) => `SOAL ${n} DARI ${total}`,
+  valueChip: (value: number, level: keyof typeof LEVEL_NAMES) =>
+    `${formatNumber(value)} POIN · ${LEVEL_NAMES[level].toUpperCase()}`,
+  bannerTitle: {
+    faster: 'WAKTU MAKIN SINGKAT',
+    value: 'POIN NAIK',
+    bets: 'BABAK TARUHAN',
+    final: 'SOAL PENENTU',
+  },
+  bannerText: {
+    faster: 'Mulai sekarang waktu menjawab terus berkurang.',
+    value: 'Separuh akhir: tiap soal bernilai 150 poin.',
+    bets: 'Sebelum soal, pasang taruhan rahasia di HP. Gagal, poin taruhan hilang!',
+    final: 'Soal terakhir, poin dobel. Semua masih bisa berbalik!',
+  },
+  bedaTitle: 'BEDA SENDIRI!',
+  bedaTextGroup: 'Jangan ikut arus: jawaban yang paling sedikit dipilih yang dapat poin.',
+  bedaTextCoop: 'Kali ini kalian harus memilih jawaban yang BEDA. Sama berarti gagal!',
+  bedaHintGroup: 'Pilih jawaban yang jarang dipilih!',
+  bedaHintCoop: 'Pilih yang beda dari pasanganmu!',
+  betEyebrow: (n: number, total: number) => `TARUHAN · SOAL ${n} DARI ${total}`,
+  betTitle: 'Pasang taruhan di HP!',
+  betText: (category: string) => `Soal berikutnya: ${category}. Seberapa yakin kalian kompak?`,
+  betRule: (bet: number, loss: number) =>
+    loss > 0
+      ? `${betName(bet)} ×${bet} · gagal −${formatNumber(loss)}`
+      : `${betName(bet)} ×${bet} · tanpa risiko`,
+  betCaption: 'TARUHAN',
+  betTag: (bet: number) => `${betName(bet).toUpperCase()} ×${bet}`,
+  betLostTag: (bet: number) => `×${bet} HANGUS`,
+  statusBetting: 'MENIMBANG…',
+  statusBet: 'SUDAH PASANG',
+  missTip: (loss: number) => `Gagal kompak atau telat menjawab: minus ${formatNumber(loss)} poin.`,
+  coopStreak: (n: number) => `SEHATI ${n}× BERUNTUN!`,
   answeredTitle: 'SUDAH MENJAWAB',
   answeredCount: (done: number, of: number) => `${done} dari ${of}`,
   answeredNone: 'Belum ada yang menjawab…',
@@ -47,6 +85,14 @@ export const STR = {
   stampKompak: 'KOMPAK!',
   stampAll: 'SEMUA KOMPAK!',
   stampSehati: 'SEHATI!',
+  stampBeda: 'BEDA SENDIRI!',
+  verdictBedaText: (n: number) =>
+    n === 1 ? 'Satu orang berani beda dan dapat poin!' : `${n} orang berani beda dan dapat poin!`,
+  verdictBedaNone: 'Semua ikut arus!',
+  verdictBedaNoneText: 'Tidak ada yang beda sendiri. Ronde ini tanpa poin.',
+  verdictBedaCoopText: 'Pilihan kalian beda. Berhasil!',
+  verdictKembar: 'Malah sama!',
+  verdictKembarText: 'Kalian memilih jawaban yang sama. Ronde ini gagal.',
   verdictNone: 'Gak ada yang kompak!',
   verdictNoneText: 'Semua beda pilihan. Ronde ini tanpa poin.',
   verdictApart: 'Belum sehati…',
@@ -70,6 +116,9 @@ export const STR = {
   statusMissed: 'TELAT',
   statusSehati: 'SEHATI',
   statusApart: 'BEDA',
+  statusBeda: 'BERANI BEDA',
+  statusIkut: 'IKUT ARUS',
+  statusLoss: (label: string, n: number) => `${label} · −${formatNumber(n)}`,
   meterLabel: 'PERSEN KOMPAK',
   meterValue: (pct: number) => `${pct}%`,
   meterSub: (hits: number, rounds: number) => `${hits} dari ${rounds} soal sama`,
@@ -98,6 +147,16 @@ export const STR = {
   phoneStartGroup: (total: number) => `${total} soal. Pilih jawaban yang paling banyak dipilih teman.`,
   phoneStartCoop: (total: number) => `${total} soal. Pilih jawaban yang sama dengan pasanganmu.`,
   phoneIntroText: 'Lihat pertanyaannya di layar!',
+  finalQuestion: 'Soal Penentu',
+  questionWithBet: (title: string, bet: number) => `${title} · ×${bet}`,
+  questionBeda: (title: string) => `${title} · Beda Sendiri`,
+  betChoiceTitle: (title: string) => `Taruhan · ${title}`,
+  betPrompt: (category: string) => `Soal berikutnya: ${category}. Seberapa yakin kamu kompak?`,
+  betOption: (bet: number, loss: number) =>
+    loss > 0 ? `${betName(bet)}: gagal −${formatNumber(loss)}` : `${betName(bet)}: tanpa risiko`,
+  betLockedTitle: 'Taruhan terkunci!',
+  betLockedChip: 'Rahasia sampai jawaban dibuka',
+  lockedChipBeda: 'Semoga beda sendiri!',
   lockedTitle: 'Terkunci!',
   lockedChipGroup: 'Semoga kompak!',
   lockedChipCoop: 'Semoga sehati!',
@@ -112,6 +171,10 @@ export const STR = {
   resultMinority: 'Kalah suara',
   resultApart: 'Belum sehati',
   resultMissed: 'Waktu habis!',
+  resultBeda: 'Berani beda!',
+  resultBedaCoop: 'Kompak beda!',
+  resultIkut: 'Ikut arus',
+  resultKembar: 'Malah sama!',
   resultSolo: 'Belum ada lawan',
   resultSoloText: 'Butuh minimal 2 pemain untuk adu kompak.',
   resultYourPick: (label: string, n: number) =>
@@ -123,6 +186,11 @@ export const STR = {
   chipKompak: (n: number) => `Kompak +${formatNumber(n)}`,
   chipAll: (n: number) => `Bonus semua +${formatNumber(n)}`,
   chipSehati: (n: number) => `Sehati +${formatNumber(n)}`,
+  chipBeda: (n: number) => `Beda +${formatNumber(n)}`,
+  chipLone: (n: number) => `Sendirian +${formatNumber(n)}`,
+  chipBet: (bet: number) => `Taruhan ×${bet}`,
+  chipLoss: (n: number) => `Gagal −${formatNumber(n)}`,
+  chipBetLost: (bet: number, n: number) => `Taruhan ×${bet} hangus −${formatNumber(n)}`,
   statRank: 'Peringkat',
   statRankValue: (rank: number, of: number) => `${rank} dari ${of}`,
   statKompak: 'Kompak',
@@ -131,6 +199,11 @@ export const STR = {
   finalWin: 'Paling kompak!',
   finalRank: (rank: number) => `Peringkat ${rank}`,
   finalTotal: 'Total skor',
+  finalGap: (gap: number) => `Kurang ${formatNumber(gap)} poin dari juara`,
+  statBestStreak: 'Kompak beruntun terbaik',
+  statCoopStreak: 'Sehati beruntun terbaik',
+  statBets: 'Taruhan',
+  statBetsValue: (won: number, lost: number) => `${won} menang, ${lost} hangus`,
 
   /* Game result */
   resultTitleOne: (name: string) => `${name} paling kompak!`,

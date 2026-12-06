@@ -3,7 +3,7 @@ import type { GameAward, GameResult } from '@hoorah/sdk';
 import { type KataMatch, standings } from './logic';
 import { STR } from './strings';
 
-/** Awards: longest word, fastest answer, most words. Ties go to whoever did it first. */
+/** Awards: longest word, fastest answer, most words, traps, streak. Ties go to whoever did it first. */
 export function pickAwards(m: KataMatch): GameAward[] {
   const out: GameAward[] = [];
   let longest: { by: number; word: string } | null = null;
@@ -34,6 +34,28 @@ export function pickAwards(m: KataMatch): GameAward[] {
     .sort((a, b) => b.words - a.words || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))[0];
   if (most) {
     out.push({ playerId: most.id, title: STR.awardMost, desc: STR.awardMostDesc(most.words), icon: 'fire' });
+  }
+  const trapper = [...m.seats]
+    .filter((s) => s.traps >= 1)
+    .sort((a, b) => b.traps - a.traps || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))[0];
+  if (trapper) {
+    out.push({
+      playerId: trapper.id,
+      title: STR.awardTrap,
+      desc: STR.awardTrapDesc(trapper.traps),
+      icon: 'target',
+    });
+  }
+  const streaker = [...m.seats]
+    .filter((s) => s.bestStreak >= 4)
+    .sort((a, b) => b.bestStreak - a.bestStreak || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))[0];
+  if (streaker && streaker.id !== most?.id) {
+    out.push({
+      playerId: streaker.id,
+      title: STR.awardStreak,
+      desc: STR.awardStreakDesc(streaker.bestStreak),
+      icon: 'star',
+    });
   }
   return out;
 }

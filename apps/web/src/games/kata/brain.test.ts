@@ -116,8 +116,36 @@ describe('helpers', () => {
     expect(free(ranked[ranked.length - 1]!)).toBeGreaterThanOrEqual(0);
   });
 
+  it('sets real traps under the Seru and Gila rules (one answer left still counts)', () => {
+    const ranked = rankWords(LEX.withPrefix('ta'), LEX, new Set(), 1);
+    const first = LEX.countFree(lastSyllable(ranked[0]!), new Set([ranked[0]!]));
+    expect(first).toBeGreaterThanOrEqual(1);
+    expect(first).toBeLessThan(MIN_CHAIN_OPTIONS);
+  });
+
+  it('only types words long enough for the round', () => {
+    const rnd = makeRng(9);
+    for (let i = 0; i < 200; i++) {
+      const move = decide({
+        prefix: 'ma',
+        lexicon: LEX,
+        used: new Set(),
+        skill: 0.5,
+        turnMs: 4000,
+        minLetters: 5,
+        minOptions: 1,
+        rnd,
+      });
+      if (move.kind === 'word') {
+        expect(move.word.length).toBeGreaterThanOrEqual(5);
+        expect(move.delayMs).toBeLessThan(4000);
+      }
+    }
+  });
+
   it('keeps the slip chance in a sane range and rising under pressure', () => {
     expect(slipChance(0.5, 15_000, 50)).toBeLessThan(slipChance(0.5, 7000, 50));
+    expect(slipChance(0.5, 7000, 50)).toBeLessThan(slipChance(0.5, 4000, 50));
     expect(slipChance(0.5, 15_000, 50)).toBeLessThan(slipChance(0.5, 15_000, 3));
     for (const s of [0, 0.5, 1]) {
       for (const t of [7000, 15_000]) {

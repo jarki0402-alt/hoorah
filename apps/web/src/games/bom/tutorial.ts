@@ -45,7 +45,7 @@ function heart(x: number, y: number, color: string): string {
 
 export const TUTORIAL: Tutorial = {
   origin:
-    'Terinspirasi dari permainan oper bom panas. Bedanya: kejar-kejaran di arena, waktu ledak rahasia, dan tiap pemain punya 3 nyawa.',
+    'Terinspirasi dari permainan oper bom panas. Bedanya: kejar-kejaran di arena, waktu ledak rahasia, dan nyawa terbatas.',
   steps: [
     {
       text: 'Pegang bom? Kejar teman terdekat dengan joystick.',
@@ -66,7 +66,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'tap', label: 'OPER' },
     },
     {
-      text: 'Waktu ledaknya rahasia. Sumbu makin cepat menyala, cepat oper atau kabur!',
+      text: 'Sumbu rahasia makin pendek tiap ronde. Kabur, atau NGEBUT di Seru dan Gila!',
       scene: () =>
         scene(
           BG,
@@ -81,7 +81,7 @@ export const TUTORIAL: Tutorial = {
           BG,
           `${yard()}${pulse(`${circle(200, 220, 70, ORANGE)}${circle(200, 220, 44, YELLOW)}${label('BUM!', 200, 232, { size: 34, color: INK })}`, 200, 220, 0.8)}${fruit('jeruk', 200, 310, 56, 'sad')}${heart(420, 90, RED)}${heart(470, 90, RED)}${heart(520, 90, '#E9D2A6')}${appear(label('-1', 560, 100, { size: 30, color: RED }), 0.3, 2.4)}${hop(fruit('semangka', 480, 250, 72), 30, 1)}`,
         ),
-      phone: { kind: 'look', text: 'Jaga 3 nyawamu' },
+      phone: { kind: 'look', text: 'Jaga nyawamu' },
     },
   ],
 };

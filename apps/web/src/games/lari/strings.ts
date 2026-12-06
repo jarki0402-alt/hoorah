@@ -1,6 +1,7 @@
 /**
  * Every player-facing text of Lari Terus (Indonesian). Code and identifiers stay English.
  */
+import type { Level } from '../common/level';
 import type { Mode } from './logic';
 
 /** Indonesian thousands separator: 1240 -> "1.240". */
@@ -41,6 +42,8 @@ export const STR = {
     mode === 'sprint'
       ? 'Lari 90 detik. Jarak plus koin jadi skormu. Tersandung memotong jarak.'
       : 'Lari terus tanpa tertinggal. Yang keluar dari bawah layar gugur.',
+  introLives: (n: number) => `Kamu punya ${n} nyawa. Tiap tersandung, satu nyawa hilang.`,
+  introCombo: 'Ambil koin beruntun tanpa tersandung: nilainya jadi x2, lalu x3.',
   howLane: 'Usap kiri atau kanan',
   howLaneSub: 'pindah jalur',
   howJump: 'Usap ke atas',
@@ -52,6 +55,21 @@ export const STR = {
   ready: 'Siap-siap!',
   go: 'LARI!',
   faster: 'Makin cepat!',
+  fasterLevel: (level: number) => (level >= 2 ? 'Makin cepat! Rintangan makin rapat!' : 'Makin cepat!'),
+  finalStretch: '30 detik terakhir! Makin rapat!',
+  nearMiss: 'Nyaris!',
+  multTag: (mult: number) => `x${mult}`,
+  comboUp: (name: string, mult: number) => `${name}: kombo koin x${mult}!`,
+  comboLost: (name: string, mult: number) => `${name} tersandung, kombo x${mult} putus`,
+  livesLabel: 'NYAWA',
+  livesOf: (n: number) => '♥'.repeat(Math.max(0, n)) || '0',
+  livesLeft: (n: number) => `Nyawa tinggal ${n}!`,
+  livesSpent: 'Nyawa habis',
+  newRecord: (mode: Mode, value: number) =>
+    `Rekor baru! ${mode === 'sprint' ? `${formatInt(value)} poin` : `${formatInt(value)} m`}`,
+  bestSoFar: (mode: Mode, value: number) =>
+    `Rekormu ${mode === 'sprint' ? `${formatInt(value)} poin` : `${formatInt(value)} m`}`,
+  levels: { santai: 'Santai', seru: 'Seru', gila: 'Gila' } satisfies Record<Level, string>,
   lastSeconds: '10 detik lagi!',
   outToast: (name: string) => `${name} tertinggal`,
   stumbleFloat: 'Gubrak!',
@@ -96,6 +114,8 @@ export const STR = {
   phoneHint: '↑ lompat · ↓ merunduk · ← → pindah jalur',
   phoneIntro: 'Lihat layar utama, sebentar lagi mulai',
   phoneOut: 'Kamu tertinggal! Tonton sampai selesai',
+  phoneLivesOut: 'Nyawa habis! Coba lagi, kejar rekormu',
+  statLives: 'Nyawa',
   phoneCountTitle: 'Siap-siap lari!',
   phoneCountSub: 'Usap untuk menghindar',
   phoneDoneTitle: 'Selesai!',

@@ -2,6 +2,7 @@ import { lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import { THUMBS } from '../../controller/thumbs/bom';
 import { v3 } from '../../shared/kotak/math';
+import type { Level } from '../common/level';
 import { ARENAS } from './arena';
 import { BomMatch, RULES } from './logic';
 import { pickView, viewFor } from './views';
@@ -11,8 +12,8 @@ const runners = (n: number) =>
     .slice(0, n)
     .map((fruit, i) => ({ id: i + 1, name: `P${i + 1}`, fruit, look: lookOfFruit(fruit), color: '#2F8CFF' }));
 
-function playing(n: number): BomMatch {
-  const m = new BomMatch({ runners: runners(n), arena: 'halaman', rounds: 5, seed: 3 });
+function playing(n: number, level: Level = 'seru'): BomMatch {
+  const m = new BomMatch({ runners: runners(n), arena: 'halaman', rounds: 5, seed: 3, level });
   for (let i = 0; i < (RULES.intro + RULES.drop + 0.4) * 60; i++) m.tick(1 / 60);
   m.drainEvents();
   return m;
@@ -52,5 +53,38 @@ describe('Bom Oper phone views', () => {
     r.out = true;
     const out = viewFor({ match: m, id: 2, guests: [], titles: new Map() });
     expect(out.kind === 'message' && out.reactions).toBe(true);
+  });
+
+  it('adds NGEBUT with its cooldown on Seru and Gila, not on Santai', () => {
+    const seru = viewFor({ match: playing(2), id: 1, guests: [], titles: new Map() });
+    expect(seru.kind === 'pad' && seru.buttons?.[1]).toMatchObject({ id: 'dash', cooldownMs: 4000 });
+    const santai = viewFor({ match: playing(2, 'santai'), id: 1, guests: [], titles: new Map() });
+    expect(santai.kind === 'pad' && santai.buttons).toHaveLength(1);
+    expect(santai.kind === 'pad' && santai.stats?.[0]?.value).toBe('♥♥♥');
+    expect(seru.kind === 'pad' && seru.stats?.[0]?.value).toBe('♥♥');
+  });
+
+  it('rests OPER after a miss', () => {
+    const m = playing(2);
+    const holder = m.bombs[0]!.holder;
+    const other = holder === 1 ? 2 : 1;
+    m.sim.place(holder, v3(-3, 0.02, 1.5), 0);
+    m.sim.place(other, v3(-8, 0.02, 1.5), 0);
+    expect(m.pass(holder)).toBe(false);
+    const v = viewFor({ match: m, id: holder, guests: [], titles: new Map() });
+    expect(v.kind === 'pad' && v.buttons?.[0]).toMatchObject({ sub: 'tunggu...', tone: 'cream' });
+    expect(v.kind === 'pad' && v.hint).toContain('meleset');
+  });
+
+  it('on Gila shows the fuse hint to the holder only, never a number', () => {
+    const m = playing(3, 'gila');
+    const bomb = m.bombs[0]!;
+    bomb.litAt = m.sim.t - bomb.fuse + 1.5;
+    const mine = viewFor({ match: m, id: bomb.holder, guests: [], titles: new Map() });
+    expect(mine.kind === 'pad' && mine.stats?.find((x) => x.label === 'Sumbu')?.value).toBe('Habis!');
+    expect(JSON.stringify(mine)).not.toMatch(/\d+(,\d)? ?(dtk|detik)/);
+    const other = m.runners.find((r) => r.id !== bomb.holder)!;
+    const theirs = viewFor({ match: m, id: other.id, guests: [], titles: new Map() });
+    expect(JSON.stringify(theirs)).not.toContain('Sumbu');
   });
 });

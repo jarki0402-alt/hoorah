@@ -7,12 +7,12 @@ import { type ControllerToGame, type ControllerView, lookOfFruit, type PlayerInf
 import type { GameResult, HoorahGame } from '@hoorah/sdk';
 import type { Sfx } from '../../shared/audio';
 import { celebrate } from '../../shared/confetti';
+import { levelFrom } from '../common/level';
 import { type RecordResult, readRecord, submitRecord } from '../common/records';
 import { Commentator, type CommentEvent } from './commentary';
 import { GO_SHOW_MS, type Hud, type Overlay, type PlateModel, type PopKind, type ResultRow } from './hud';
 import { FEET_Y, laneLayout, PLATE_MAX_W, PopStack } from './layout';
 import {
-  BITES,
   COUNT_MS,
   GameClock,
   type KerupukEvent,
@@ -20,7 +20,6 @@ import {
   type PlayerStats,
   type RoundEndInfo,
   soloScore,
-  swingZone,
 } from './logic';
 import { type MirrorLaneSource, toMirror } from './mirror';
 import { buildResult, buildSoloResult, rankStandings, recordKind, recordLine } from './results';
@@ -32,8 +31,18 @@ const TICK_MS = 100;
 /** The round-end card waits a moment so everyone sees the last bite. */
 const CARD_DELAY_MS = 1300;
 const REACTION_GAP_MS = 1500;
-/** Key for the solo records (PRD 6.4); the variant is the number of rounds. */
+/** Key for the solo records (PRD 6.4); the variant is the number of rounds and the level. */
 const GAME_ID = 'kerupuk';
+
+function randomSeed(): number {
+  try {
+    const b = new Uint32Array(1);
+    crypto.getRandomValues(b);
+    return b[0] ?? 1;
+  } catch {
+    return Date.now();
+  }
+}
 
 export function parseRounds(v: unknown): number {
   const n = Number(v);
@@ -76,6 +85,8 @@ export class KerupukDriver implements SceneDriver {
   /** Solo: score and PAS count at the start of the current round, for the round card. */
   private roundBase = 0;
   private perfectBase = 0;
+  /** Record variant: "<rounds>.<level>". */
+  private variant = '';
 
   constructor(
     private readonly game: HoorahGame,
@@ -103,9 +114,17 @@ export class KerupukDriver implements SceneDriver {
 
   start(): void {
     const rounds = parseRounds(this.game.settings.rounds);
-    this.recordBefore = readRecord(GAME_ID, String(rounds));
+    const level = levelFrom(this.game.settings);
+    this.variant = `${rounds}.${level}`;
+    this.recordBefore = readRecord(GAME_ID, this.variant);
     this.connected = new Set(this.game.allPlayers.filter((p) => p.connected).map((p) => p.id));
-    this.logicRef = new KerupukLogic({ rounds, roster: this.roster(), now: this.clock.now() });
+    this.logicRef = new KerupukLogic({
+      rounds,
+      roster: this.roster(),
+      now: this.clock.now(),
+      level,
+      seed: randomSeed(),
+    });
     this.logicRef.setFarPlay(this.game.mirrored);
     this.game.on('players', () => this.onPlayers());
     // Long-distance play: phones at a far-away screen press late, so judging waits for them.
@@ -238,7 +257,7 @@ export class KerupukDriver implements SceneDriver {
         this.pendingOverlay = null;
         this.roundBase = this.soloTotal();
         this.perfectBase = L.solo ? (L.stats.get(L.order[0]!)?.perfect ?? 0) : 0;
-        this.sfx('whistle');
+        this.sfx(L.rounds > 1 && e.round === L.rounds ? 'gong' : 'whistle');
         return;
       }
       case 'go':
@@ -249,21 +268,30 @@ export class KerupukDriver implements SceneDriver {
         return;
       case 'bite': {
         this.lastBite.set(e.id, e.perfect ? 'perfect' : 'bite');
-        const finished = e.bites >= BITES;
+        const finished = e.bites >= L.need;
+        const combo = L.lane(e.id)?.combo ?? 0;
         this.sfx('chop');
         if (e.perfect) this.sfx('perfect');
         this.game.vibrate(e.id, e.perfect ? [30, 30, 50] : 35);
         this.effects.bite(e.id, e.perfect, finished);
         this.pop(
           e.id,
-          finished ? STR.popFinish : e.perfect ? STR.popPerfect : STR.popBite,
+          finished
+            ? STR.popFinish
+            : e.perfect
+              ? combo >= 2
+                ? STR.popCombo(combo)
+                : STR.popPerfect
+              : STR.popBite,
           finished ? 'finish' : e.perfect ? 'perfect' : 'bite',
         );
         this.say({
           type: 'bite',
           name: this.name(e.id),
           bites: e.bites,
+          need: L.need,
           perfect: e.perfect,
+          combo,
           firstOfRound: this.firstBite,
         });
         this.firstBite = false;
@@ -273,9 +301,17 @@ export class KerupukDriver implements SceneDriver {
         this.sfx('wrong');
         this.game.vibrate(e.id, [120, 60, 120]);
         this.effects.choke(e.id);
-        this.pop(e.id, STR.popChoke, 'choke');
-        this.transient.set(e.id, V.chokeView(L.lane(e.id)?.bites ?? 0));
-        this.say({ type: 'choke', name: this.name(e.id) });
+        this.pop(e.id, e.near ? STR.popNear : STR.popChoke, 'choke');
+        this.transient.set(e.id, V.chokeView(L.lane(e.id)?.bites ?? 0, L.need, e.near ?? null));
+        this.say(e.near ? { type: 'near', name: this.name(e.id) } : { type: 'choke', name: this.name(e.id) });
+        return;
+      case 'wobble':
+        this.sfx('boo');
+        this.game.vibrate(e.id, [40, 30, 40, 30, 40]);
+        this.pop(e.id, STR.popWobble, 'choke');
+        this.say({ type: 'wobble', name: this.name(e.id), by: this.name(e.by) });
+        return;
+      case 'swing':
         return;
       case 'recover':
         this.transient.delete(e.id);
@@ -324,7 +360,7 @@ export class KerupukDriver implements SceneDriver {
     const rows: ResultRow[] = info.placements.slice(0, 4).map((p) => ({
       ...this.card(p.id),
       rank: p.rank,
-      detail: STR.placeBites(p.bites, BITES),
+      detail: STR.placeBites(p.bites, info.need),
       points: STR.placePoints(p.points),
     }));
     const title =
@@ -372,7 +408,7 @@ export class KerupukDriver implements SceneDriver {
           {
             ...this.card(p.id),
             rank: 0,
-            detail: STR.soloRoundDetail(p.bites, BITES, s.perfect - this.perfectBase),
+            detail: STR.soloRoundDetail(p.bites, info.need, s.perfect - this.perfectBase),
             points: STR.soloGain(gain),
           },
         ],
@@ -397,7 +433,7 @@ export class KerupukDriver implements SceneDriver {
 
   /** Stores the lone player's score once (PRD 6.4) and returns how it compares. */
   private soloRecord(me: PlayerStats): RecordResult {
-    if (!this.record) this.record = submitRecord(GAME_ID, String(this.logic.rounds), soloScore(me));
+    if (!this.record) this.record = submitRecord(GAME_ID, this.variant, soloScore(me));
     return this.record;
   }
 
@@ -521,6 +557,7 @@ export class KerupukDriver implements SceneDriver {
         color: c.color,
         connected: this.player(l.id)?.connected ?? false,
         bites: l.bites,
+        need: L.need,
         swing: l.swing,
         finished: l.finishedAt !== null,
         chokeUntil: l.choking ? l.chokeUntil : 0,
@@ -544,6 +581,7 @@ export class KerupukDriver implements SceneDriver {
       return {
         ...this.card(l.id),
         bites: l.bites,
+        need: L.need,
         score,
         connected: this.player(l.id)?.connected ?? false,
         choking: l.choking && now < l.chokeUntil,
@@ -559,8 +597,12 @@ export class KerupukDriver implements SceneDriver {
         kind: 'intro',
         key: L.round,
         title: STR.introTitle(L.round, L.rounds),
-        sub: STR.introSub(L.round, L.rounds, solo),
-        hint: STR.introHint,
+        sub: STR.introSub(L.round, L.rounds, solo, L.need),
+        hint: L.tuning.gusts
+          ? STR.introHintWind
+          : L.tuning.wobble && !solo
+            ? STR.introHintWobble
+            : STR.introHint,
         count: left <= COUNT_MS ? String(Math.max(1, Math.ceil(left / 1000))) : null,
         record: solo && this.recordBefore !== null ? STR.recordBefore(this.recordBefore) : null,
       };
@@ -621,6 +663,7 @@ export class KerupukDriver implements SceneDriver {
         phase: L.phase,
         round: L.round,
         rounds: L.rounds,
+        need: L.need,
         now: this.clock.now(),
         goAt: L.goAt,
         endsAt: L.roundEndsAt,
@@ -651,10 +694,13 @@ export class KerupukDriver implements SceneDriver {
           round: L.round,
           rounds: L.rounds,
           bites: lane.bites,
+          need: L.need,
           last: this.lastBite.get(id) ?? null,
+          combo: lane.combo,
+          wobbly: lane.wobbly,
           start,
           period: lane.swing.period,
-          zone: swingZone(lane.bites),
+          zone: L.zoneOf(id),
         });
       }
       default:

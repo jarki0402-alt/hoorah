@@ -72,7 +72,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'tap', label: 'TAHAN', hold: true },
     },
     {
-      text: 'Usap sesuai arah panah. Cepat dan tepat dapat bintang tiga!',
+      text: 'Usap sesuai arah panah. Hidangan terakhir dinilai juri: poinnya dobel!',
       scene: () =>
         scene(
           BG,

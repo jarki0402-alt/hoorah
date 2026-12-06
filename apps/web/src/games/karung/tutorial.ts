@@ -65,7 +65,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'tap', label: 'LOMPAT!' },
     },
     {
-      text: 'Ketuk asal cepat malah bikin karungmu tersandung.',
+      text: 'Ketuk asal cepat atau saat TAHAN! bikin karungmu tersandung.',
       scene: () =>
         scene(
           KARUNG.sky,
@@ -74,7 +74,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'tap', label: 'LOMPAT!' },
     },
     {
-      text: 'Tiga ketukan pas berturut-turut memberi lompatan super!',
+      text: '3 ketukan pas = lompatan super. LUBANG? Ketuk pas, lalu lagi di tengah ketukan!',
       scene: () =>
         scene(
           KARUNG.sky,

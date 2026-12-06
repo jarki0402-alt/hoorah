@@ -54,26 +54,26 @@ export class Lexicon {
     return this.words.slice(from, to);
   }
 
-  /** Words starting with `prefix` that are not in `used`. */
-  freeWithPrefix(prefix: string, used: ReadonlySet<string>): string[] {
-    return this.withPrefix(prefix).filter((w) => !used.has(w));
+  /** Words starting with `prefix` that are not in `used` and have at least `minLen` letters. */
+  freeWithPrefix(prefix: string, used: ReadonlySet<string>, minLen = 0): string[] {
+    return this.withPrefix(prefix).filter((w) => !used.has(w) && w.length >= minLen);
   }
 
-  /** How many words starting with `prefix` are still free. */
-  countFree(prefix: string, used: ReadonlySet<string>): number {
+  /** How many words starting with `prefix` (at least `minLen` letters) are still free. */
+  countFree(prefix: string, used: ReadonlySet<string>, minLen = 0): number {
     let n = 0;
-    for (const w of this.withPrefix(prefix)) if (!used.has(w)) n++;
+    for (const w of this.withPrefix(prefix)) if (!used.has(w) && w.length >= minLen) n++;
     return n;
   }
 
   /**
-   * Start syllables with at least `min` free words (by letter prefix), most common first. These are
-   * the fresh starts dealt after a mistake or a dead end.
+   * Start syllables with at least `min` free words (by letter prefix, at least `minLen` letters),
+   * most common first. These are the fresh starts dealt after a mistake or a dead end.
    */
-  starters(min: number, used: ReadonlySet<string>): string[] {
+  starters(min: number, used: ReadonlySet<string>, minLen = 0): string[] {
     const out: { s: string; n: number }[] = [];
     for (const s of this.byStart.keys()) {
-      const n = this.countFree(s, used);
+      const n = this.countFree(s, used, minLen);
       if (n >= min) out.push({ s, n });
     }
     out.sort((a, b) => b.n - a.n || (a.s < b.s ? -1 : 1));

@@ -11,7 +11,14 @@
  *
  * Every player gets their own colour. 2 to 4 players use the classic cross board; 5 to 8 players
  * a regular polygon with one side per colour (owner 2026-11-22: no teams).
+ *
+ * Levels (PRD 6.6): Santai plays the house rules above. Seru throws two dice and the roller picks
+ * which one to use (and which pawn), doubles ("kembar") replace the 6 as the extra roll, a capture
+ * earns another roll and kotak kekuatan sit on the loop (lompat: 3 squares further; perisai: the
+ * pawn can't be captured until its owner's next turn). Gila is Seru with both dice used, one after
+ * the other, on the same pawn or split between pawns.
  */
+import type { Level } from '../common/level';
 
 /** Squares in each colour's home column. */
 export const HOME_COL = 5;
@@ -97,6 +104,51 @@ export const CAPTURE_MS = 750;
 export const SETTLE_MS = 350;
 export const PASS_MS = 1300;
 export const FINALE_MS = 4200;
+/** Extra squares a pawn hops after landing on a lompat square. */
+export const JUMP_STEPS = 3;
+/** Most moves one pick offers (the phone shows one button each). */
+export const PICK_MAX = 6;
+
+export type PowerKind = 'jump' | 'shield';
+
+/** What a level changes in the rules. */
+export interface LudoRules {
+  /** Dice per roll: 1 (classic) or 2 (the roller picks which to use). */
+  dice: 1 | 2;
+  /** Two dice: use both, one after the other (Gila), instead of one of them (Seru). */
+  both: boolean;
+  /** Capturing an opponent earns another roll. */
+  captureBonus: boolean;
+  /** Kotak kekuatan (lompat, perisai) on the loop. */
+  powers: boolean;
+}
+
+export function rulesFor(level: Level): LudoRules {
+  if (level === 'santai') return { dice: 1, both: false, captureBonus: false, powers: false };
+  return { dice: 2, both: level === 'gila', captureBonus: true, powers: true };
+}
+
+const NO_POWERS: ReadonlyMap<number, PowerKind> = new Map();
+const powerCache = new Map<number, ReadonlyMap<number, PowerKind>>();
+
+/**
+ * Kotak kekuatan by loop index: on every side one lompat square a third of the way in and one
+ * perisai square near the end, never on a start or star square.
+ */
+export function powerSquares(board: BoardSpec): ReadonlyMap<number, PowerKind> {
+  let map = powerCache.get(board.sides);
+  if (!map) {
+    const m = new Map<number, PowerKind>();
+    const L = board.perSide;
+    for (const s of board.start) {
+      m.set((s + Math.round((4 * L) / 13)) % board.trackLen, 'jump');
+      m.set((s + Math.round((11 * L) / 13)) % board.trackLen, 'shield');
+    }
+    map = m;
+    powerCache.set(board.sides, map);
+  }
+  return map;
+}
 
 export type ColorId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
@@ -116,6 +168,8 @@ export interface Seat {
   pawns: number[];
   /** Pawns of this colour sent home by opponents. */
   lost: number;
+  /** Per pawn: standing on a perisai until this colour's next turn (can't be captured). */
+  shields: boolean[];
 }
 
 export interface PlayerStats {
@@ -139,13 +193,22 @@ export interface Capture {
 
 export interface MoveOption {
   pawn: number;
+  /** The die value this move uses. */
+  die: number;
   from: number;
+  /** Where the pawn ends, after a lompat square's extra hops. */
   to: number;
   captures: Capture[];
+  /** Opponent pawns on the landing square saved by their perisai. */
+  blocked: Capture[];
   exit: boolean;
   home: boolean;
   /** Lands on a safe square. */
   safe: boolean;
+  /** Took a lompat square on the way (JUMP_STEPS extra squares). */
+  jump: boolean;
+  /** Ends on a perisai square. */
+  shield: boolean;
 }
 
 export interface MoveInfo extends MoveOption {
@@ -157,11 +220,13 @@ export interface MoveInfo extends MoveOption {
 }
 
 export type PassReason = 'none' | 'triple';
+/** Why the same colour rolls again. */
+export type BonusWhy = 'six' | 'double' | 'capture';
 
 export type LudoEvent =
   | { type: 'intro' }
-  | { type: 'turn'; seat: number; player: number; bonus: boolean }
-  | { type: 'roll'; seat: number; player: number; value: number; auto: boolean }
+  | { type: 'turn'; seat: number; player: number; bonus: boolean; why: BonusWhy | null }
+  | { type: 'roll'; seat: number; player: number; value: number; values: number[]; auto: boolean }
   | { type: 'pick'; seat: number; player: number; options: MoveOption[] }
   | { type: 'move'; move: MoveInfo }
   | { type: 'pass'; seat: number; player: number; reason: PassReason }
@@ -176,6 +241,8 @@ export interface LudoOptions {
   seed?: number;
   /** Override the dice (tests). Must return 1..6. */
   dice?: () => number;
+  /** Difficulty level; Santai (the classic rules) when left out. */
+  level?: Level;
 }
 
 /** Small deterministic PRNG (mulberry32). */
@@ -196,6 +263,98 @@ export function absOf(board: BoardSpec, color: ColorId, progress: number): numbe
   return (board.start[color]! + progress) % board.trackLen;
 }
 
+/** Everything a move depends on besides the mover: the board, its kotak kekuatan, every seat. */
+export interface BoardCtx {
+  board: BoardSpec;
+  powers: ReadonlyMap<number, PowerKind>;
+  seats: readonly Seat[];
+}
+
+/** One legal move for a pawn with a die value, or null. Pure (the computer looks ahead with it). */
+export function moveOption(ctx: BoardCtx, t: Seat, pawn: number, value: number): MoveOption | null {
+  const B = ctx.board;
+  const from = t.pawns[pawn];
+  if (from === undefined || from === B.home) return null;
+  let to: number;
+  if (from === BASE) {
+    if (value !== 6) return null;
+    to = 0;
+  } else {
+    to = from + value;
+    if (to > B.home) return null;
+  }
+  let abs = absOf(B, t.color, to);
+  let jump = false;
+  if (abs !== null && ctx.powers.get(abs) === 'jump' && to + JUMP_STEPS <= B.home) {
+    to += JUMP_STEPS;
+    jump = true;
+    abs = absOf(B, t.color, to);
+  }
+  const safe = abs !== null && B.safe.has(abs);
+  const captures: Capture[] = [];
+  const blocked: Capture[] = [];
+  if (abs !== null && !safe) {
+    for (const o of ctx.seats) {
+      if (o === t) continue;
+      o.pawns.forEach((p, i) => {
+        if (absOf(B, o.color, p) !== abs) return;
+        (o.shields[i] ? blocked : captures).push({ seat: o.index, pawn: i, from: p });
+      });
+    }
+  }
+  return {
+    pawn,
+    die: value,
+    from,
+    to,
+    captures,
+    blocked,
+    exit: from === BASE,
+    home: to === B.home,
+    safe,
+    jump,
+    shield: abs !== null && ctx.powers.get(abs) === 'shield',
+  };
+}
+
+/** Legal moves with one die value, one per distinct starting square (pawns sharing a square move alike). */
+export function movesFor(ctx: BoardCtx, t: Seat, value: number): MoveOption[] {
+  const seen = new Set<number>();
+  const out: MoveOption[] = [];
+  t.pawns.forEach((from, i) => {
+    if (seen.has(from)) return;
+    const opt = moveOption(ctx, t, i, value);
+    if (!opt) return;
+    seen.add(from);
+    out.push(opt);
+  });
+  return out;
+}
+
+/** Legal moves with any of the dice left (each distinct value once), at most PICK_MAX of them. */
+export function movesForDice(ctx: BoardCtx, t: Seat, dice: readonly number[]): MoveOption[] {
+  const out: MoveOption[] = [];
+  for (const d of new Set(dice)) out.push(...movesFor(ctx, t, d));
+  if (out.length <= PICK_MAX) return out;
+  // Too many buttons for a phone: drop the weakest, keep the rest in their board order.
+  const keep = new Set([...out].sort((a, b) => optionScore(b) - optionScore(a)).slice(0, PICK_MAX));
+  return out.filter((o) => keep.has(o));
+}
+
+/** Pick-option id on the phone: the pawn number, plus the die when two dice are in play ("2·5"). */
+export function pickId(o: MoveOption, twoDice: boolean): string {
+  return twoDice ? `${o.pawn + 1}·${o.die}` : String(o.pawn + 1);
+}
+
+/** A phone answer back to pawn number (1-based) and die; null when malformed. */
+export function parsePickId(raw: unknown): { pawn: number; die: number | undefined } | null {
+  const text = typeof raw === 'number' ? String(raw) : raw;
+  if (typeof text !== 'string') return null;
+  const m = /^(\d{1,2})(?:·([1-6]))?$/.exec(text);
+  if (!m) return null;
+  return { pawn: Number(m[1]), die: m[2] === undefined ? undefined : Number(m[2]) };
+}
+
 /** Colours for n players: on the classic board two players sit opposite each other. */
 export function colorsFor(n: number): ColorId[] {
   if (n <= 1) return [0];
@@ -212,6 +371,10 @@ export function clampPawns(v: unknown): number {
 export class LudoLogic {
   readonly pawnCount: number;
   readonly board: BoardSpec;
+  readonly level: Level;
+  readonly rules: LudoRules;
+  /** Kotak kekuatan in play (none on Santai). */
+  readonly powers: ReadonlyMap<number, PowerKind>;
   readonly seats: Seat[];
   readonly stats = new Map<number, PlayerStats>();
   phase: Phase = 'intro';
@@ -219,9 +382,14 @@ export class LudoLogic {
   current = 0;
   /** Player rolling for the current seat. */
   roller = -1;
-  dice: number | null = null;
-  /** Sixes in a row this turn. */
+  /** This roll's dice (one on Santai, two otherwise); empty before the throw. */
+  rolled: number[] = [];
+  /** Indexes into `rolled` already used by a move. */
+  used: number[] = [];
+  /** Lucky rolls in a row this turn (a 6 on Santai, doubles otherwise). */
   sixes = 0;
+  /** This roll earns another one: a 6 on Santai, doubles with two dice. */
+  lucky = false;
   /** Distinct legal moves while picking. */
   options: MoveOption[] = [];
   /** Game time when the current phase times out. */
@@ -231,8 +399,14 @@ export class LudoLogic {
   winner: number | null = null;
   lastPass: PassReason | null = null;
   lastMove: MoveInfo | null = null;
-  /** A 6 was rolled and the same player rolls again. */
+  /** The same player rolls again (a 6, doubles or a capture). */
   bonus = false;
+  /** Why the current turn is a bonus roll. */
+  bonusWhy: BonusWhy | null = null;
+  /** A move was made with this roll. */
+  private moved = false;
+  /** This roll captured an opponent. */
+  private captured = false;
 
   private readonly connected = new Map<number, boolean>();
   private readonly roll6: () => number;
@@ -240,17 +414,21 @@ export class LudoLogic {
 
   constructor(opts: LudoOptions) {
     this.pawnCount = clampPawns(opts.pawns);
+    this.level = opts.level ?? 'santai';
+    this.rules = rulesFor(this.level);
     for (const r of opts.roster) this.connected.set(r.id, r.connected);
     const live = opts.roster.filter((r) => r.connected).map((r) => r.id);
     const ids = (live.length ? live : opts.roster.map((r) => r.id)).slice(0, MAX_SEATS);
     const colors = colorsFor(ids.length);
     this.board = boardFor(colors.length);
+    this.powers = this.rules.powers ? powerSquares(this.board) : NO_POWERS;
     this.seats = ids.map((player, index) => ({
       index,
       color: colors[index]!,
       player,
       pawns: Array.from({ length: this.pawnCount }, () => BASE),
       lost: 0,
+      shields: Array.from({ length: this.pawnCount }, () => false),
     }));
     for (const t of this.seats)
       this.stats.set(t.player, {
@@ -280,6 +458,21 @@ export class LudoLogic {
 
   get seat(): Seat {
     return this.seats[this.current]!;
+  }
+
+  /** The first die of the roll (the only one on Santai), null before the throw. */
+  get dice(): number | null {
+    return this.rolled[0] ?? null;
+  }
+
+  /** Dice of this roll still to use (Seru drops the other die after one move). */
+  get left(): number[] {
+    if (this.moved && !this.rules.both) return [];
+    return this.rolled.filter((_, i) => !this.used.includes(i));
+  }
+
+  get ctx(): BoardCtx {
+    return { board: this.board, powers: this.powers, seats: this.seats };
   }
 
   seatOf(playerId: number): Seat | null {
@@ -321,13 +514,20 @@ export class LudoLogic {
     return true;
   }
 
-  /** The current roller picks a pawn (1-based number as shown on the board and the phone). */
-  pick(from: number, pawn: number, now: number): boolean {
+  /**
+   * The current roller picks a pawn (1-based number as shown on the board and the phone) and,
+   * with two dice, the die to move it with. Without a die the best offered move of that pawn plays.
+   */
+  pick(from: number, pawn: number, now: number, die?: number): boolean {
     if (this.phase !== 'pick' || from !== this.roller) return false;
     const idx = pawn - 1;
     const t = this.seat;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= t.pawns.length || this.dice === null) return false;
-    const opt = this.optionFor(t, idx, this.dice);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= t.pawns.length) return false;
+    const offered = this.options.filter(
+      (o) => o.from === t.pawns[idx] && (die === undefined || o.die === die),
+    );
+    if (!offered.length) return false;
+    const opt = this.optionFor(t, idx, bestOption(offered).die);
     if (!opt) return false;
     this.doMove(opt, now, false);
     return true;
@@ -361,7 +561,7 @@ export class LudoLogic {
         this.afterMove(this.deadline);
         return true;
       case 'pass':
-        this.next(this.deadline, this.lastPass === 'none' && this.dice === 6);
+        this.endRoll(this.deadline, this.lastPass === 'none' && this.lucky);
         return true;
       case 'finale':
         this.phase = 'ended';
@@ -385,49 +585,75 @@ export class LudoLogic {
     this.deadline = at + ms;
   }
 
-  private startTurn(seatIndex: number, bonus: boolean, at: number): void {
+  private startTurn(seatIndex: number, bonus: boolean, at: number, why: BonusWhy | null = null): void {
     const t = this.seats[seatIndex]!;
     this.current = seatIndex;
     this.bonus = bonus;
+    this.bonusWhy = bonus ? why : null;
     if (!bonus) {
       this.sixes = 0;
       this.roller = t.player;
+      // A perisai lasts until its colour's next turn.
+      t.shields.fill(false);
     }
-    this.dice = null;
+    this.rolled = [];
+    this.used = [];
+    this.lucky = false;
+    this.moved = false;
+    this.captured = false;
     this.options = [];
     this.lastPass = null;
     this.set('roll', at, this.isConnected(this.roller) ? ROLL_MS : AWAY_MS);
-    this.emit({ type: 'turn', seat: t.index, player: this.roller, bonus });
+    this.emit({ type: 'turn', seat: t.index, player: this.roller, bonus, why: this.bonusWhy });
   }
 
-  private next(at: number, bonus: boolean): void {
-    if (bonus) this.startTurn(this.current, true, at);
-    else this.startTurn((this.current + 1) % this.seats.length, false, at);
+  /** This roll is done: the same colour again after a lucky roll or a capture, else the next one. */
+  private endRoll(at: number, lucky: boolean): void {
+    const capture = this.rules.captureBonus && this.captured;
+    if (lucky || capture) {
+      const why: BonusWhy = capture ? 'capture' : this.rules.dice === 2 ? 'double' : 'six';
+      this.startTurn(this.current, true, at, why);
+    } else this.startTurn((this.current + 1) % this.seats.length, false, at);
   }
 
   private doRoll(at: number, auto: boolean): void {
-    const value = Math.max(1, Math.min(6, Math.floor(this.roll6())));
-    this.dice = value;
+    const die = () => Math.max(1, Math.min(6, Math.floor(this.roll6())));
+    this.rolled = Array.from({ length: this.rules.dice }, die);
+    this.used = [];
     const s = this.stats.get(this.roller);
     if (s) {
       s.rolls++;
-      if (value === 6) s.sixes++;
+      s.sixes += this.rolled.filter((v) => v === 6).length;
     }
     this.set('rolling', at, DICE_MS);
-    this.emit({ type: 'roll', seat: this.current, player: this.roller, value, auto });
+    this.emit({
+      type: 'roll',
+      seat: this.current,
+      player: this.roller,
+      value: this.rolled[0]!,
+      values: [...this.rolled],
+      auto,
+    });
   }
 
   private resolveRoll(at: number): void {
-    const value = this.dice ?? 1;
-    const t = this.seat;
-    if (value === 6) this.sixes++;
+    const [a = 1, b] = this.rolled;
+    this.lucky = this.rules.dice === 2 ? a === b : a === 6;
+    if (this.lucky) this.sixes++;
     if (this.sixes >= 3) {
       this.pass('triple', at);
       return;
     }
-    const opts = this.legalMoves(t, value);
+    this.offer(at);
+  }
+
+  /** Offer the moves the dice left allow: none ends the roll, one plays itself, more wait for a pick. */
+  private offer(at: number): void {
+    const t = this.seat;
+    const opts = movesForDice(this.ctx, t, this.left);
     if (opts.length === 0) {
-      this.pass('none', at);
+      if (this.moved) this.endRoll(at, this.lucky);
+      else this.pass('none', at);
       return;
     }
     if (opts.length === 1) {
@@ -447,43 +673,12 @@ export class LudoLogic {
 
   /** One legal move for a pawn, or null. */
   optionFor(t: Seat, pawn: number, value: number): MoveOption | null {
-    const B = this.board;
-    const from = t.pawns[pawn];
-    if (from === undefined || from === B.home) return null;
-    let to: number;
-    if (from === BASE) {
-      if (value !== 6) return null;
-      to = 0;
-    } else {
-      to = from + value;
-      if (to > B.home) return null;
-    }
-    const abs = absOf(B, t.color, to);
-    const safe = abs !== null && B.safe.has(abs);
-    const captures: Capture[] = [];
-    if (abs !== null && !safe) {
-      for (const o of this.seats) {
-        if (o === t) continue;
-        o.pawns.forEach((p, i) => {
-          if (absOf(B, o.color, p) === abs) captures.push({ seat: o.index, pawn: i, from: p });
-        });
-      }
-    }
-    return { pawn, from, to, captures, exit: from === BASE, home: to === B.home, safe };
+    return moveOption(this.ctx, t, pawn, value);
   }
 
   /** Legal moves, one per distinct starting square (pawns sharing a square move the same way). */
   legalMoves(t: Seat, value: number): MoveOption[] {
-    const seen = new Set<number>();
-    const out: MoveOption[] = [];
-    t.pawns.forEach((from, i) => {
-      if (seen.has(from)) return;
-      const opt = this.optionFor(t, i, value);
-      if (!opt) return;
-      seen.add(from);
-      out.push(opt);
-    });
-    return out;
+    return movesFor(this.ctx, t, value);
   }
 
   private doMove(opt: MoveOption, at: number, auto: boolean): void {
@@ -492,11 +687,18 @@ export class LudoLogic {
     if (opt.exit) path.push(0);
     else for (let p = opt.from + 1; p <= opt.to; p++) path.push(p);
     t.pawns[opt.pawn] = opt.to;
+    t.shields[opt.pawn] = opt.shield;
     for (const c of opt.captures) {
       const o = this.seats[c.seat]!;
       o.pawns[c.pawn] = BASE;
+      o.shields[c.pawn] = false;
       o.lost++;
     }
+    const di = this.rolled.findIndex((v, i) => v === opt.die && !this.used.includes(i));
+    if (di >= 0) this.used.push(di);
+    // Seru uses one die per roll: once moved, `left` is empty and the other die is dropped.
+    this.moved = true;
+    if (opt.captures.length) this.captured = true;
     const s = this.stats.get(this.roller);
     if (s) {
       s.captures += opt.captures.length;
@@ -519,7 +721,8 @@ export class LudoLogic {
       this.emit({ type: 'finish', seat: t.index });
       return;
     }
-    this.next(at, this.dice === 6);
+    if (this.left.length) this.offer(at);
+    else this.endRoll(at, this.lucky);
   }
 }
 
@@ -531,14 +734,26 @@ export function bestOption(options: readonly MoveOption[]): MoveOption {
   let best = options[0]!;
   let bestScore = Number.NEGATIVE_INFINITY;
   for (const o of options) {
-    const score =
-      o.captures.length * 1000 + (o.home ? 500 : 0) + (o.exit ? 300 : 0) + (o.safe ? 100 : 0) + o.from;
+    const score = optionScore(o);
     if (score > bestScore) {
       best = o;
       bestScore = score;
     }
   }
   return best;
+}
+
+/** The automatic move's score (see `bestOption`); bigger dice and kotak kekuatan break ties. */
+function optionScore(o: MoveOption): number {
+  return (
+    o.captures.length * 1000 +
+    (o.home ? 500 : 0) +
+    (o.exit ? 300 : 0) +
+    (o.safe || o.shield ? 100 : 0) +
+    (o.jump ? 60 : 0) +
+    o.from +
+    o.die * 0.5
+  );
 }
 
 export interface Standing {

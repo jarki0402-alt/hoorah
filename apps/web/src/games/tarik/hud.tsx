@@ -10,6 +10,7 @@ import { memo } from 'preact/compat';
 import { Avatar, Icon } from '../../shared/ui';
 import type { TickerLine } from './commentary';
 import type { Team } from './logic';
+import type { SlickPhase } from './rules';
 import { STR } from './strings';
 import { TEAM_COLOR } from './views';
 
@@ -32,7 +33,7 @@ export interface TeamHud {
 export type Overlay =
   | { kind: 'none' }
   | { kind: 'waiting'; players: HudMember[] }
-  | { kind: 'count'; value: number; round: string }
+  | { kind: 'count'; value: number; round: string; note: string }
   | { kind: 'go' }
   | { kind: 'roundEnd'; winner: Team | null; reason: string }
   | { kind: 'scoreboard'; round: number; history: (Team | null)[]; next: string }
@@ -43,6 +44,9 @@ export interface HudState {
   live: boolean;
   roundLabel: string;
   suddenDeath: boolean;
+  /** Licin moment: warned ('soon') or on, with the tap multiplier. */
+  slick: SlickPhase;
+  slickMul: number;
   timer: string;
   urgent: boolean;
   winsNeeded: number;
@@ -69,6 +73,8 @@ export const INITIAL_HUD: HudState = {
   live: false,
   roundLabel: '',
   suddenDeath: false,
+  slick: 'none',
+  slickMul: 1,
   timer: '0:45',
   urgent: false,
   winsNeeded: 2,
@@ -330,14 +336,23 @@ function TeamPanel({ t, winsNeeded }: { t: TeamHud; winsNeeded: number }) {
   );
 }
 
+/** Round label, or what is happening right now when that matters more. */
+function topLabel(s: HudState): string {
+  if (s.slick === 'on') return STR.slickOnBar(s.slickMul);
+  if (s.slick === 'soon') return STR.slickSoonBar;
+  return s.suddenDeath ? STR.suddenDeath : s.roundLabel;
+}
+
 function TopBar({ hud }: { hud: Hud }) {
   const s = hud.state.value;
   return (
     <div class={`tk-top${s.live ? '' : ' tk-off'}`}>
       <TeamPanel t={s.red} winsNeeded={s.winsNeeded} />
       <div class="tk-panel tk-center">
-        <div class={`tk-round${s.suddenDeath ? ' sd' : ''}`}>
-          {s.suddenDeath ? STR.suddenDeath : s.roundLabel}
+        <div
+          class={`tk-round${s.suddenDeath || s.slick !== 'none' ? ' sd' : ''}${s.slick === 'on' ? ' slick' : ''}`}
+        >
+          {topLabel(s)}
         </div>
         <div class={`tk-timer${s.urgent ? ' urgent' : ''}`}>{s.timer}</div>
       </div>
@@ -461,7 +476,7 @@ function OverlayView({ hud }: { hud: Hud }) {
             {o.value}
           </div>
           <div class="tk-pill" style={{ animationDelay: '0.1s' }}>
-            {STR.getReady}
+            {o.note}
           </div>
         </div>
       );

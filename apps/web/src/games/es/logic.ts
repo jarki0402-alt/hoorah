@@ -5,19 +5,24 @@
  * the cracked rim breaks off, so the floe shrinks. The last one standing wins the round; the last
  * round scores double. Whoever fell waits for the next round (cheering from the phone).
  *
+ * Every round has its own floe (`Layout`): open ice, rocks to bank off, a hole in the middle,
+ * wind that bends every slide on slicker ice, and in the final round a storm (rocks and wind).
+ * Later rounds start on a smaller floe. The level (`EsConfig`) sets the aiming time, how fast the
+ * floe shrinks, the size of the hole and the wind; on Gila nobody sees the others' aims before the
+ * launch and only a locked aim launches (blind commit).
+ *
  * Plane coordinates: x right, y down on the main screen's top view (the phone's aim uses the same
  * axes), metres, origin at the centre of the floe. Time in seconds of game time (pause-aware).
  */
 import type { Fruit, Look, SlingAim } from '@hoorah/protocol';
 import { SLING_MIN_POWER } from '@hoorah/protocol';
+import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import { planShot, type ShotPlan } from './brain';
 
 export type Phase = 'intro' | 'aim' | 'slide' | 'settle' | 'end' | 'final' | 'done';
 
 export const TIMING = {
   intro: 3,
-  /** Aiming time shown on the phones. */
-  aim: 5,
   /** Locks that left the phone in time but arrive a little late are still taken. */
   grace: 0.35,
   slideMax: 7,
@@ -47,9 +52,112 @@ export const PHYS = {
   /** Stopping this close to the edge is a near miss. */
   nearGap: 0.5,
   minEdge: 2.4,
-  shrink: 0.84,
   maxShots: 9,
+  /** Rocks: bounce factor, and bumps slower than this make no "DUK!". */
+  rockBounce: 0.8,
+  rockRadius: 0.62,
 };
+
+/** What the floe of a round looks like. */
+export type ArenaKind = 'open' | 'rocks' | 'hole' | 'wind' | 'storm';
+
+export interface Disc {
+  x: number;
+  y: number;
+  r: number;
+}
+
+export interface Layout {
+  kind: ArenaKind;
+  /** Rocks frozen into the floe: skaters bank off them. */
+  rocks: Disc[];
+  /** A hole in the ice: a skater whose centre ends in it falls in. */
+  hole: Disc | null;
+  /** Wind (m/s²) pushing every moving skater; zero when calm. */
+  wind: Vec;
+  /** Friction factor (1 = normal ice, lower = slicker). */
+  slick: number;
+}
+
+/** The numbers a level changes (Santai ≈ the original forgiving game). */
+export interface EsConfig {
+  level: Level;
+  /** Aiming time shown on the phones (s). */
+  aim: number;
+  /** Gila: nobody sees the others' aims before the launch. */
+  hideAims: boolean;
+  /** An aim still held (not released) when time is up launches too. */
+  liveLaunch: boolean;
+  /** The floe after each shot: radius × shrink − 0.1. */
+  shrink: number;
+  /** Start radius factor of the first and of the final round (rounds between slide evenly). */
+  startScale: readonly [number, number];
+  holeRadius: number;
+  rockCount: number;
+  /** Wind strength (m/s²) and slicker ice on windy rounds; on Gila the wind turns every shot. */
+  wind: number;
+  windTurns: boolean;
+  slick: number;
+  /** The hole joins the open rounds' line-up (Seru and Gila). */
+  holes: boolean;
+}
+
+export function esConfig(level: Level): EsConfig {
+  return byLevel<EsConfig>(level, {
+    santai: {
+      level,
+      aim: 6,
+      hideAims: false,
+      liveLaunch: true,
+      shrink: 0.86,
+      startScale: [1, 0.95],
+      holeRadius: 0.8,
+      rockCount: 3,
+      wind: 0.9,
+      windTurns: false,
+      slick: 0.9,
+      holes: false,
+    },
+    seru: {
+      level,
+      aim: 4.5,
+      hideAims: false,
+      liveLaunch: true,
+      shrink: 0.81,
+      startScale: [1, 0.86],
+      holeRadius: 1,
+      rockCount: 3,
+      wind: 1.5,
+      windTurns: false,
+      slick: 0.8,
+      holes: true,
+    },
+    gila: {
+      level,
+      aim: 3.5,
+      hideAims: true,
+      liveLaunch: false,
+      shrink: 0.77,
+      startScale: [0.94, 0.8],
+      holeRadius: 1.2,
+      rockCount: 4,
+      wind: 1.9,
+      windTurns: true,
+      slick: 0.72,
+      holes: true,
+    },
+  });
+}
+
+/** Which floe a round gets: open first, then rocks, wind and a hole in turn, a storm to finish. */
+export function arenaKind(round: number, rounds: number, cfg: EsConfig): ArenaKind {
+  if (round === 0) return 'open';
+  if (round === rounds - 1) return cfg.holes ? 'storm' : 'rocks';
+  const cycle: readonly ArenaKind[] = cfg.holes ? ['rocks', 'wind', 'hole'] : ['rocks', 'wind', 'open'];
+  return cycle[(round - 1) % cycle.length]!;
+}
+
+export const CALM: Layout = { kind: 'open', rocks: [], hole: null, wind: { x: 0, y: 0 }, slick: 1 };
 
 /** How far a full-power launch slides on open ice. */
 export const REACH = (PHYS.vmax * PHYS.vmax) / (2 * PHYS.decel);
@@ -84,7 +192,15 @@ export interface SkaterStats {
   distance: number;
   /** Shots this skater launched at full power (90%+). */
   bold: number;
+  /** Bounces off a rock. */
+  banks: number;
+  /** Rounds won in a row, and the best run. */
+  winStreak: number;
+  bestWinStreak: number;
 }
+
+/** Why a skater fell in: bumped off, slid off alone, broke off with the rim, or into the hole. */
+export type FallCause = 'push' | 'self' | 'crack' | 'hole';
 
 export interface Skater extends PlayerInfo {
   total: number;
@@ -106,18 +222,21 @@ export interface Skater extends PlayerInfo {
   lastHit: { by: number; t: number } | null;
   /** Seconds since the last bump (avatar wobble). */
   bumped: number;
+  /** How this round ended for a skater who fell (null while on the ice), and who bumped them. */
+  fell: { cause: FallCause; by: number | null } | null;
   stats: SkaterStats;
 }
 
 export type EsEvent =
-  | { k: 'round'; no: number }
+  | { k: 'round'; no: number; kind: ArenaKind }
   | { k: 'aim'; shot: number }
   | { k: 'second'; left: number }
   | { k: 'timeUp' }
   | { k: 'lock'; id: number; again: boolean }
   | { k: 'launch' }
   | { k: 'hit'; a: number; b: number; speed: number; at: Vec }
-  | { k: 'fall'; id: number; by: number | null; at: Vec; crack: boolean }
+  | { k: 'fall'; id: number; by: number | null; at: Vec; crack: boolean; hole: boolean }
+  | { k: 'bank'; id: number; at: Vec; speed: number }
   | { k: 'nearMiss'; id: number; gap: number }
   | { k: 'crack'; from: number; to: number }
   | { k: 'roundEnd'; points: Map<number, number>; winner: number | null }
@@ -130,6 +249,8 @@ export interface MatchOptions {
   seed: number;
   /** Computer skill 0..1 (PRD 6.4, adapts between games). */
   skill?: number;
+  /** Difficulty (default Seru). */
+  level?: Level;
 }
 
 /** Small deterministic PRNG (mulberry32) so tests and replays are stable. */
@@ -151,9 +272,30 @@ export function startEdge(n: number): number {
   return 5.4 + 0.32 * Math.max(2, Math.min(8, n));
 }
 
-/** The floe after one more shot. */
-export function shrinkEdge(edge: number): number {
-  return Math.max(PHYS.minEdge, edge * PHYS.shrink - 0.1);
+/** The floe after one more shot (`shrink` from the level). */
+export function shrinkEdge(edge: number, shrink = esConfig(LEVEL_DEFAULT).shrink): number {
+  return Math.max(PHYS.minEdge, edge * shrink - 0.1);
+}
+
+/**
+ * A disc that hit a fixed rock, in place: pushed out and bounced. Returns the speed it came in
+ * with along the normal (0 when it did not touch or was moving away).
+ */
+export function bounceOff(p: { pos: Vec; vel: Vec }, rock: Disc, r: number, e: number): number {
+  const dx = p.pos.x - rock.x;
+  const dy = p.pos.y - rock.y;
+  const d = Math.hypot(dx, dy);
+  const min = r + rock.r;
+  if (d >= min) return 0;
+  const nx = d > 1e-6 ? dx / d : 1;
+  const ny = d > 1e-6 ? dy / d : 0;
+  p.pos.x = rock.x + nx * min;
+  p.pos.y = rock.y + ny * min;
+  const into = -(p.vel.x * nx + p.vel.y * ny);
+  if (into <= 0) return 0;
+  p.vel.x += (1 + e) * into * nx;
+  p.vel.y += (1 + e) * into * ny;
+  return into;
 }
 
 /** Launch velocity of an aim (null or too weak = stay). */
@@ -206,6 +348,9 @@ export function slow(v: Vec, dt: number, decel: number): void {
 export class EsMatch {
   readonly players: Skater[] = [];
   readonly roundCount: number;
+  readonly cfg: EsConfig;
+  /** This round's floe (a far-away screen sets it from the Host's state). */
+  layout: Layout = CALM;
   phase: Phase = 'intro';
   phaseT = 0;
   /** Round index (0-based). */
@@ -235,6 +380,7 @@ export class EsMatch {
 
   constructor(opts: MatchOptions) {
     this.roundCount = Math.max(1, Math.min(9, Math.floor(opts.rounds)));
+    this.cfg = esConfig(opts.level ?? LEVEL_DEFAULT);
     this.rnd = rng(opts.seed);
     this.skill = Math.max(0, Math.min(1, opts.skill ?? 0.45));
     for (const p of opts.players.slice(0, 8)) this.players.push(this.makeSkater(p, true));
@@ -258,6 +404,7 @@ export class EsMatch {
       live: null,
       lastHit: null,
       bumped: 99,
+      fell: null,
       stats: {
         knockouts: 0,
         wins: 0,
@@ -268,6 +415,9 @@ export class EsMatch {
         biggestHit: 0,
         distance: 0,
         bold: 0,
+        banks: 0,
+        winStreak: 0,
+        bestWinStreak: 0,
       },
     };
   }
@@ -299,12 +449,27 @@ export class EsMatch {
   /** Whole seconds left to aim (display), 0 once time is up. */
   get aimLeft(): number {
     if (this.phase !== 'aim') return 0;
-    return Math.max(0, Math.ceil(TIMING.aim - this.phaseT - 1e-6));
+    return Math.max(0, Math.ceil(this.cfg.aim - this.phaseT - 1e-6));
   }
 
   /** Seconds left to aim, unrounded (phone deadlines). */
   get aimRemaining(): number {
-    return this.phase === 'aim' ? Math.max(0, TIMING.aim - this.phaseT) : 0;
+    return this.phase === 'aim' ? Math.max(0, this.cfg.aim - this.phaseT) : 0;
+  }
+
+  /** Start radius of round `no` for this lineup: later rounds start smaller. */
+  roundEdge(no: number, n = this.players.length): number {
+    const [a, b] = this.cfg.startScale;
+    const t = this.roundCount > 1 ? Math.max(0, Math.min(1, no / (this.roundCount - 1))) : 0;
+    return Math.max(PHYS.minEdge + 1, startEdge(n) * (a + (b - a) * t));
+  }
+
+  /** How close a stopped skater is to falling (m): to the rim, or to the rim of the hole. */
+  gapOf(p: { pos: Vec }, edge = this.edge): number {
+    let gap = edge - len(p.pos);
+    const h = this.layout.hole;
+    if (h) gap = Math.min(gap, Math.hypot(p.pos.x - h.x, p.pos.y - h.y) - h.r);
+    return gap;
   }
 
   standings(): Skater[] {
@@ -374,7 +539,7 @@ export class EsMatch {
   lock(id: number, aim: SlingAim, sentT = this.phaseT): boolean {
     const p = this.player(id);
     if (!p || this.phase !== 'aim' || !this.isStanding(p) || this.plans.has(id)) return false;
-    if (Math.min(sentT, this.phaseT) > TIMING.aim + TIMING.grace) return false;
+    if (Math.min(sentT, this.phaseT) > this.cfg.aim + TIMING.grace) return false;
     if (Math.hypot(aim.x, aim.y) < SLING_MIN_POWER) return false;
     const again = p.aim !== null;
     p.aim = { x: aim.x, y: aim.y };
@@ -407,12 +572,48 @@ export class EsMatch {
       p.aim = null;
       p.live = null;
       p.lastHit = null;
+      p.fell = null;
     }
-    this.edge = startEdge(this.players.length);
+    this.edge = this.roundEdge(no);
     this.nextEdge = this.edge;
+    this.layout = this.makeLayout(arenaKind(no, this.roundCount, this.cfg));
     this.placeRing();
+    this.events.push({ k: 'round', no, kind: this.layout.kind });
     this.setPhase('intro');
-    this.events.push({ k: 'round', no });
+  }
+
+  private makeLayout(kind: ArenaKind): Layout {
+    const c = this.cfg;
+    const windy = kind === 'wind' || kind === 'storm';
+    const rocky = kind === 'rocks' || kind === 'storm';
+    const hole = kind === 'hole' ? { x: 0, y: 0, r: c.holeRadius } : null;
+    const rocks: Disc[] = [];
+    if (rocky) {
+      const turn = this.rnd() * Math.PI * 2;
+      const ring = this.edge * 0.36;
+      for (let i = 0; i < c.rockCount; i++) {
+        const a = turn + (i / c.rockCount) * Math.PI * 2;
+        rocks.push({ x: Math.cos(a) * ring, y: Math.sin(a) * ring, r: PHYS.rockRadius });
+      }
+    }
+    return {
+      kind,
+      rocks,
+      hole,
+      wind: windy ? this.randomWind() : { x: 0, y: 0 },
+      slick: windy ? c.slick : 1,
+    };
+  }
+
+  private randomWind(): Vec {
+    // One of eight readable directions (kanan, kiri atas...).
+    const a = (Math.floor(this.rnd() * 8) / 8) * Math.PI * 2;
+    return { x: Math.cos(a) * this.cfg.wind, y: Math.sin(a) * this.cfg.wind };
+  }
+
+  /** Friction on this floe (slicker on windy rounds). */
+  get decel(): number {
+    return PHYS.decel * this.layout.slick;
   }
 
   /** Everyone evenly on a ring, a random turn each round. */
@@ -424,12 +625,29 @@ export class EsMatch {
     list.forEach((p, i) => {
       const a = turn + (i / Math.max(1, n)) * Math.PI * 2;
       p.pos = { x: Math.cos(a) * r, y: Math.sin(a) * r };
+      // Never start inside a rock or the hole: step outwards until clear.
+      for (let k = 0; k < 12 && this.blocked(p.pos); k++) {
+        p.pos = { x: p.pos.x * 1.06, y: p.pos.y * 1.06 };
+        if (len(p.pos) > this.edge - PHYS.radius - 0.3) {
+          const b = turn + ((i + 0.5) / Math.max(1, n)) * Math.PI * 2;
+          p.pos = { x: Math.cos(b) * r, y: Math.sin(b) * r };
+        }
+      }
     });
+  }
+
+  private blocked(pos: Vec): boolean {
+    const L = this.layout;
+    if (L.hole && Math.hypot(pos.x - L.hole.x, pos.y - L.hole.y) < L.hole.r + PHYS.radius + 0.2) return true;
+    return L.rocks.some((k) => Math.hypot(pos.x - k.x, pos.y - k.y) < k.r + PHYS.radius + 0.15);
   }
 
   private startAim(): void {
     this.shot++;
-    this.nextEdge = shrinkEdge(this.edge);
+    this.nextEdge = shrinkEdge(this.edge, this.cfg.shrink);
+    // Gila: the wind turns every shot (shown while aiming).
+    if (this.cfg.windTurns && this.shot > 1 && (this.layout.wind.x !== 0 || this.layout.wind.y !== 0))
+      this.layout = { ...this.layout, wind: this.randomWind() };
     this.lastLeft = -1;
     this.plans.clear();
     for (const p of this.players) {
@@ -449,9 +667,23 @@ export class EsMatch {
       .filter((o) => o.id !== id)
       .map((o) => ({ id: o.id, x: o.pos.x, y: o.pos.y }));
     const skill = p.cpu ? this.skill : 0.35;
+    const L = this.layout;
     this.plans.set(
       id,
-      planShot({ me: p.pos, others, edge: this.edge, next: this.nextEdge, skill }, this.rnd),
+      planShot(
+        {
+          me: p.pos,
+          others,
+          edge: this.edge,
+          next: this.nextEdge,
+          skill,
+          aimTime: this.cfg.aim,
+          hole: L.hole,
+          wind: L.wind,
+          decel: this.decel,
+        },
+        this.rnd,
+      ),
     );
   }
 
@@ -476,7 +708,8 @@ export class EsMatch {
 
   private launch(): void {
     for (const p of this.standing()) {
-      const aim = p.aim ?? p.live;
+      // Gila: only a released (locked) aim launches; a thumb still searching stays put.
+      const aim = p.aim ?? (this.cfg.liveLaunch ? p.live : null);
       p.vel = launchVelocity(aim);
       if (aim && Math.hypot(aim.x, aim.y) >= 0.9) p.stats.bold++;
       p.lastHit = null;
@@ -506,7 +739,7 @@ export class EsMatch {
           }
           this.lastLeft = left;
         }
-        if (this.phaseT >= TIMING.aim + TIMING.grace + Math.max(0, this.lateWait)) this.launch();
+        if (this.phaseT >= this.cfg.aim + TIMING.grace + Math.max(0, this.lateWait)) this.launch();
         break;
       }
       case 'slide':
@@ -557,11 +790,26 @@ export class EsMatch {
   private stepSlide(dt: number): void {
     this.slideT += dt;
     const on = this.standing();
+    const L = this.layout;
+    const decel = this.decel;
     for (const p of on) {
+      // Wind only bends a skater that is already sliding (standing still, the ice holds).
+      if (len(p.vel) > PHYS.stopSpeed) {
+        p.vel.x += L.wind.x * dt;
+        p.vel.y += L.wind.y * dt;
+      }
       p.pos.x += p.vel.x * dt;
       p.pos.y += p.vel.y * dt;
       p.stats.distance += len(p.vel) * dt;
-      slow(p.vel, dt, PHYS.decel);
+      slow(p.vel, dt, decel);
+      for (const rock of L.rocks) {
+        const speed = bounceOff(p, rock, PHYS.radius, PHYS.rockBounce);
+        if (speed >= PHYS.hitSpeed) {
+          p.stats.banks++;
+          p.bumped = 0;
+          this.events.push({ k: 'bank', id: p.id, at: { x: p.pos.x, y: p.pos.y }, speed });
+        }
+      }
     }
     for (let i = 0; i < on.length; i++) {
       for (let j = i + 1; j < on.length; j++) {
@@ -591,9 +839,11 @@ export class EsMatch {
         }
       }
     }
-    // Off the edge: falls in the same step share their place.
-    const off = on.filter((p) => len(p.pos) > this.edge);
-    for (const p of off) this.startFall(p, false);
+    // Off the edge or into the hole: falls in the same step share their place.
+    const h = L.hole;
+    const inHole = (p: Skater) => !!h && Math.hypot(p.pos.x - h.x, p.pos.y - h.y) < h.r;
+    const off = on.filter((p) => len(p.pos) > this.edge || inHole(p));
+    for (const p of off) this.startFall(p, inHole(p) ? 'hole' : 'edge');
     this.fallen += off.length;
     this.advanceFalls(dt);
     const moving = this.standing().some((p) => len(p.vel) > PHYS.stopSpeed);
@@ -604,11 +854,19 @@ export class EsMatch {
     }
   }
 
-  private startFall(p: Skater, crack: boolean): void {
+  private startFall(p: Skater, where: 'edge' | 'crack' | 'hole'): void {
+    const crack = where === 'crack';
     p.falling = 0;
     p.outlasted = this.fallen;
     p.stats.falls++;
-    if (crack) {
+    const h = this.layout.hole;
+    if (where === 'hole' && h) {
+      // Slips down into the hole.
+      const dx = h.x - p.pos.x;
+      const dy = h.y - p.pos.y;
+      const d = Math.max(1e-6, Math.hypot(dx, dy));
+      p.vel = { x: (dx / d) * 0.6, y: (dy / d) * 0.6 };
+    } else if (crack) {
       // Drifts off with the broken rim.
       const l = Math.max(1e-6, len(p.pos));
       p.vel = { x: (p.pos.x / l) * 1.2, y: (p.pos.y / l) * 1.2 };
@@ -629,23 +887,28 @@ export class EsMatch {
         giver.stats.knockouts++;
       }
     }
-    this.events.push({ k: 'fall', id: p.id, by, at: { x: p.pos.x, y: p.pos.y }, crack });
+    const cause: FallCause = by !== null ? 'push' : crack ? 'crack' : where === 'hole' ? 'hole' : 'self';
+    p.fell = { cause, by };
+    this.events.push({
+      k: 'fall',
+      id: p.id,
+      by,
+      at: { x: p.pos.x, y: p.pos.y },
+      crack,
+      hole: where === 'hole',
+    });
   }
 
   private endSlide(): void {
     this.setPhase('settle');
-    let close: Skater | null = null;
-    let gap = PHYS.nearGap;
+    // Everyone who stopped right at the rim (or the hole) and stays on: "Nyaris jatuh!". Not
+    // whoever is about to break off with the rim.
     for (const p of this.standing()) {
-      const g = this.edge - len(p.pos);
-      if (g < gap) {
-        gap = g;
-        close = p;
-      }
-    }
-    if (close) {
-      close.stats.nearMisses++;
-      this.events.push({ k: 'nearMiss', id: close.id, gap: Math.max(0, gap) });
+      if (len(p.pos) > this.nextEdge) continue;
+      const gap = this.gapOf(p, this.nextEdge);
+      if (gap >= PHYS.nearGap) continue;
+      p.stats.nearMisses++;
+      this.events.push({ k: 'nearMiss', id: p.id, gap: Math.max(0, gap) });
     }
   }
 
@@ -657,7 +920,7 @@ export class EsMatch {
     this.edge = to;
     this.events.push({ k: 'crack', from, to });
     const off = this.standing().filter((p) => len(p.pos) > to);
-    for (const p of off) this.startFall(p, true);
+    for (const p of off) this.startFall(p, 'crack');
     this.fallen += off.length;
   }
 
@@ -696,6 +959,10 @@ export class EsMatch {
     for (const p of this.players) {
       p.vel = { x: 0, y: 0 };
       p.falling = null;
+      if (p.id === winner) {
+        p.stats.winStreak++;
+        p.stats.bestWinStreak = Math.max(p.stats.bestWinStreak, p.stats.winStreak);
+      } else if (p.inRound) p.stats.winStreak = 0;
     }
     this.setPhase('end');
     this.events.push({ k: 'roundEnd', points, winner });

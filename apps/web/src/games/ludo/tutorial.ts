@@ -119,7 +119,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'tap', label: 'LEMPAR' },
     },
     {
-      text: 'Pilih bidak yang mau dijalankan langsung di HP.',
+      text: 'Pilih bidak di HP. Mode Seru dan Gila: dua dadu, kamu yang atur.',
       scene: () =>
         scene(
           BG,
@@ -128,7 +128,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'choice', options: ['Keluar kandang', 'Maju 3 langkah'], pick: 1 },
     },
     {
-      text: 'Mendarat di bidak lawan mengirimnya pulang ke kandang!',
+      text: 'Makan bidak lawan, dia pulang ke kandang! Di mode Seru, kamu lempar lagi.',
       scene: () =>
         scene(
           BG,

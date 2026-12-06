@@ -8,12 +8,18 @@
  *    previous word), have at least 3 letters, be in the word list and not have been used before.
  *  - A wrong word or running out of time costs a life; the turn then passes to the next player with
  *    a fresh start that has plenty of answers. At 0 lives a player is out (and watches).
- *  - If the start left by a word has fewer than MIN_CHAIN_OPTIONS free words, the next player gets
- *    a fresh start instead (no dead ends).
- *  - Turn time starts at 15 s and drops 1 s every full round, down to 7 s.
+ *  - The level (Santai, Seru, Gila) sets the numbers in `KataRules`:
+ *    - Dead ends: a start with fewer than `minOptions` free words is swapped for a fresh one. Santai
+ *      keeps 3 (no traps possible); Seru and Gila only swap true dead ends (0 words).
+ *    - Traps ("Jebakan!"): a word that leaves the next player at most `trapMax` free words is a trap.
+ *      If the next player then misses, the trapper wins back a life (up to the starting lives).
+ *    - Turn time starts at `turnStartMs` and drops `turnStepMs` every full round, down to `turnMinMs`.
+ *    - Longer words in later rounds (`longer`, e.g. at least 5 letters from round 4 on Gila).
+ *  - Streaks: words accepted in a row by one player (a miss resets it).
  *  - Last player standing wins. When computer players are seated (solo play) and no human is left,
  *    the game ends right away and the best computer player takes it.
  */
+import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import type { Lexicon } from './lexicon';
 import { lastSyllable } from './syllables';
 import { MAX_WORD, MIN_WORD } from './words';
@@ -25,13 +31,57 @@ export const TIMING = {
   finalMs: 4200,
   /** Answers arriving this long after the deadline still count (relay latency). */
   graceMs: 400,
-  turnStartMs: 15_000,
-  turnMinMs: 7000,
-  turnStepMs: 1000,
 } as const;
 
-/** A start with fewer free words than this is a dead end: the player gets a fresh start. */
+/** Santai: a start with fewer free words than this is a dead end and gets swapped (no traps). */
 export const MIN_CHAIN_OPTIONS = 3;
+
+/** The numbers a level changes. */
+export interface KataRules {
+  turnStartMs: number;
+  turnMinMs: number;
+  turnStepMs: number;
+  /** A start with fewer free words than this is swapped for a fresh one. */
+  minOptions: number;
+  /** A start with this many free words or fewer (but at least `minOptions`) is a trap; 0 = none. */
+  trapMax: number;
+  /** Minimum letters per word from a round on, ascending. */
+  longer: readonly { fromRound: number; letters: number }[];
+}
+
+export const KATA_RULES: Readonly<Record<Level, KataRules>> = {
+  santai: {
+    turnStartMs: 15_000,
+    turnMinMs: 9000,
+    turnStepMs: 1000,
+    minOptions: MIN_CHAIN_OPTIONS,
+    trapMax: 0,
+    longer: [],
+  },
+  seru: {
+    turnStartMs: 13_000,
+    turnMinMs: 6000,
+    turnStepMs: 1000,
+    minOptions: 1,
+    trapMax: 2,
+    longer: [{ fromRound: 5, letters: 4 }],
+  },
+  gila: {
+    turnStartMs: 11_000,
+    turnMinMs: 4000,
+    turnStepMs: 1000,
+    minOptions: 1,
+    trapMax: 3,
+    longer: [
+      { fromRound: 3, letters: 4 },
+      { fromRound: 4, letters: 5 },
+    ],
+  },
+};
+
+export function rulesFor(level: Level): KataRules {
+  return byLevel(level, KATA_RULES);
+}
 /** Fresh starts are dealt from syllables with at least this many free words. */
 export const FRESH_MIN_WORDS = 20;
 /** Safety net: the game ends after this many turns even if several players are still in. */
@@ -49,6 +99,13 @@ export interface SeatState {
   id: number;
   index: number;
   lives: number;
+  /** Words accepted in a row (a miss resets it). */
+  streak: number;
+  bestStreak: number;
+  /** Traps that caught the next player. */
+  traps: number;
+  /** Traps this player got out of. */
+  escapes: number;
   /** Still in the room (a dropped phone is present but not connected). */
   present: boolean;
   connected: boolean;
@@ -96,10 +153,20 @@ export interface NextTurn {
   stuckFrom: string | null;
 }
 
+/** A trap start: `by` left it, `options` free words answer it. */
+export interface Trap {
+  by: number;
+  prefix: string;
+  options: number;
+}
+
 export type KataEvent =
   | { type: 'phase'; phase: Phase }
   | { type: 'turn'; id: number; prefix: string; kind: StartKind; round: number; newRound: boolean }
-  | { type: 'accepted'; attempt: Attempt; link: ChainLink }
+  | { type: 'accepted'; attempt: Attempt; link: ChainLink; streak: number; trap: Trap | null }
+  /** The trapped player missed: `by` set the trap and won a life back if `gained`. */
+  | { type: 'sprung'; by: number; victim: number; gained: boolean }
+  | { type: 'escaped'; id: number; by: number }
   | { type: 'refused'; attempt: Attempt }
   | { type: 'out'; id: number; left: boolean }
   | { type: 'cue'; secondsLeft: number };
@@ -118,6 +185,8 @@ export interface KataOptions {
   now: number;
   /** Ids of computer players (solo play). */
   computers?: ReadonlySet<number>;
+  /** Santai, Seru (default) or Gila. */
+  level?: Level;
 }
 
 export function clampLives(raw: unknown, fallback = 3): number {
@@ -127,9 +196,16 @@ export function clampLives(raw: unknown, fallback = 3): number {
 }
 
 /** Turn length for a 1-based round. */
-export function turnMsFor(round: number): number {
+export function turnMsFor(round: number, rules: KataRules): number {
   const r = Math.max(1, Math.floor(round));
-  return Math.max(TIMING.turnMinMs, TIMING.turnStartMs - (r - 1) * TIMING.turnStepMs);
+  return Math.max(rules.turnMinMs, rules.turnStartMs - (r - 1) * rules.turnStepMs);
+}
+
+/** Fewest letters a word needs in a 1-based round. */
+export function minLettersFor(round: number, rules: KataRules): number {
+  let n = MIN_WORD;
+  for (const step of rules.longer) if (round >= step.fromRound) n = Math.max(n, step.letters);
+  return n;
 }
 
 /** Lowercase, trimmed, capped; anything outside a-z makes the word unknown later. */
@@ -157,7 +233,7 @@ const LETTERS_ONLY = /^[a-z]+$/;
 
 /* ---------------------------------------------------------------- scene */
 
-export type SceneSeat = Pick<SeatState, 'id' | 'index' | 'lives' | 'words'>;
+export type SceneSeat = Pick<SeatState, 'id' | 'index' | 'lives' | 'words' | 'streak'>;
 export type SceneLink = Pick<ChainLink, 'word' | 'by' | 'join' | 'tail' | 'ms'>;
 export type SceneAttempt = Pick<Attempt, 'by' | 'word' | 'prefix' | 'ok' | 'reason' | 'ms' | 'out'>;
 
@@ -168,9 +244,14 @@ export type SceneAttempt = Pick<Attempt, 'by' | 'word' | 'prefix' | 'ok' | 'reas
  */
 export interface KataScene {
   readonly phase: Phase;
+  readonly level: Level;
   readonly round: number;
   readonly lives: number;
   readonly turnMs: number;
+  /** Fewest letters a word needs this round. */
+  readonly minLetters: number;
+  /** The current start is a trap (during its turn), or the next one is (during the verdict). */
+  readonly trap: Trap | null;
   readonly turnNo: number;
   readonly current: number;
   readonly prefix: string;
@@ -191,6 +272,8 @@ export class KataMatch implements KataScene {
   phase: Phase = 'intro';
   phaseStart: number;
   readonly lives: number;
+  readonly level: Level;
+  readonly rules: KataRules;
   readonly seats: SeatState[];
   readonly chain: ChainLink[] = [];
   readonly used = new Set<string>();
@@ -206,7 +289,9 @@ export class KataMatch implements KataScene {
   startKind: StartKind = 'first';
   stuckFrom: string | null = null;
   turnStart = 0;
-  turnMs: number = TIMING.turnStartMs;
+  turnMs: number;
+  minLetters = MIN_WORD;
+  trap: Trap | null = null;
   /** The answer being shown during the verdict. */
   attempt: Attempt | null = null;
   /** The last refused answer, kept for the phone of the player who gave it. */
@@ -226,6 +311,9 @@ export class KataMatch implements KataScene {
   constructor(opts: KataOptions) {
     this.lexicon = opts.lexicon;
     this.lives = clampLives(opts.lives);
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    this.rules = rulesFor(this.level);
+    this.turnMs = turnMsFor(1, this.rules);
     this.computers = opts.computers ?? new Set();
     this.rnd = makeRng(opts.seed);
     this.phaseStart = opts.now;
@@ -233,6 +321,10 @@ export class KataMatch implements KataScene {
       id: p.id,
       index,
       lives: this.lives,
+      streak: 0,
+      bestStreak: 0,
+      traps: 0,
+      escapes: 0,
       present: true,
       connected: p.connected,
       outRank: 0,
@@ -281,7 +373,7 @@ export class KataMatch implements KataScene {
 
   /** Free words for the current start (computer players and the "dead end" rule use this). */
   freeWords(prefix = this.prefix): string[] {
-    return this.lexicon.freeWithPrefix(prefix, this.used);
+    return this.lexicon.freeWithPrefix(prefix, this.used, this.minLetters);
   }
 
   /** Events since the last drain. */
@@ -342,7 +434,7 @@ export class KataMatch implements KataScene {
   judge(word: string): Reason | null {
     if (!LETTERS_ONLY.test(word)) return word.length < MIN_WORD ? 'short' : 'unknown';
     if (!word.startsWith(this.prefix)) return 'start';
-    if (word.length < MIN_WORD) return 'short';
+    if (word.length < this.minLetters) return 'short';
     if (this.used.has(word)) return 'used';
     if (!this.lexicon.has(word)) return 'unknown';
     return null;
@@ -393,7 +485,9 @@ export class KataMatch implements KataScene {
     this.prefix = next.prefix;
     this.startKind = next.kind;
     this.stuckFrom = next.stuckFrom;
-    this.turnMs = turnMsFor(this.round);
+    this.turnMs = turnMsFor(this.round, this.rules);
+    this.minLetters = minLettersFor(this.round, this.rules);
+    this.trap = this.trapFor(next, this.seats[index]!.id);
     this.turnStart = now;
     this.cueSent = 0;
     this.attempt = null;
@@ -412,6 +506,13 @@ export class KataMatch implements KataScene {
   private accept(word: string, now: number, ms: number): void {
     const seat = this.currentSeat!;
     seat.words++;
+    seat.streak++;
+    seat.bestStreak = Math.max(seat.bestStreak, seat.streak);
+    const escaped = this.trap;
+    if (escaped) {
+      seat.escapes++;
+      this.emit({ type: 'escaped', id: seat.id, by: escaped.by });
+    }
     if (word.length > seat.longest.length) seat.longest = word;
     if (seat.fastestMs === null || ms < seat.fastestMs) {
       seat.fastestMs = ms;
@@ -440,24 +541,51 @@ export class KataMatch implements KataScene {
       out: false,
       turn: this.turnNo,
     };
+    this.trap = null;
     if (this.turnNo >= MAX_TURNS && this.checkEnd(true)) {
       this.next = null;
     } else {
       const index = this.nextAlive(seat.index);
-      const options = this.lexicon.countFree(tail, this.used);
+      // Counted with the next round's length rule, which is never looser than this round's.
+      const options = this.lexicon.countFree(tail, this.used, minLettersFor(this.round + 1, this.rules));
       this.next =
-        options >= MIN_CHAIN_OPTIONS
+        options >= this.rules.minOptions
           ? { index, prefix: tail, kind: 'chain', stuckFrom: null }
           : { index, prefix: this.freshStart(), kind: 'stuck', stuckFrom: tail };
+      if (this.next.kind === 'chain' && options <= this.rules.trapMax && this.seats[index]!.id !== seat.id) {
+        this.trap = { by: seat.id, prefix: tail, options };
+      }
     }
     this.setPhase('verdict', now);
-    this.emit({ type: 'accepted', attempt: this.attempt, link });
+    this.emit({ type: 'accepted', attempt: this.attempt, link, streak: seat.streak, trap: this.trap });
+  }
+
+  /** The trap for a turn about to begin: only a chained start, counted with this round's rule. */
+  private trapFor(next: NextTurn, player: number): Trap | null {
+    const t = this.trap;
+    if (!t || next.kind !== 'chain' || next.prefix !== t.prefix || player === t.by) return null;
+    const options = this.lexicon.countFree(t.prefix, this.used, this.minLetters);
+    return options <= this.rules.trapMax ? { ...t, options } : null;
+  }
+
+  /** The trapped player missed: the trapper wins a life back (never above the starting lives). */
+  private spring(victim: SeatState): void {
+    const t = this.trap;
+    this.trap = null;
+    if (!t || t.by === victim.id) return;
+    const by = this.seatOf(t.by);
+    if (!by || !this.isAlive(by)) return;
+    by.traps++;
+    const gained = by.lives < this.lives;
+    if (gained) by.lives++;
+    this.emit({ type: 'sprung', by: by.id, victim: victim.id, gained });
   }
 
   private miss(reason: Reason, word: string, now: number, ms: number): void {
     const seat = this.currentSeat!;
     seat.lives = Math.max(0, seat.lives - 1);
     seat.misses++;
+    seat.streak = 0;
     const out = seat.lives === 0;
     if (out) seat.outRank = ++this.outCount;
     this.attempt = {
@@ -473,6 +601,7 @@ export class KataMatch implements KataScene {
     };
     this.lastMiss = this.attempt;
     if (out) this.emit({ type: 'out', id: seat.id, left: false });
+    this.spring(seat);
     const ended = this.checkEnd(this.turnNo >= MAX_TURNS);
     this.next = ended
       ? null
@@ -548,8 +677,9 @@ export class KataMatch implements KataScene {
 
   /** A fresh start with plenty of free words, avoiding the last few dealt. */
   freshStart(): string {
-    let pool = this.lexicon.starters(FRESH_MIN_WORDS, this.used).filter(isOpenSyllable);
-    if (pool.length === 0) pool = this.lexicon.starters(MIN_CHAIN_OPTIONS, this.used);
+    const min = minLettersFor(this.round + 1, this.rules);
+    let pool = this.lexicon.starters(FRESH_MIN_WORDS, this.used, min).filter(isOpenSyllable);
+    if (pool.length === 0) pool = this.lexicon.starters(MIN_CHAIN_OPTIONS, this.used, min);
     if (pool.length === 0) pool = ['ba'];
     const fresh = pool.filter((s) => !this.recentFresh.includes(s) && s !== this.prefix);
     const from = fresh.length ? fresh : pool;

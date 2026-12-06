@@ -115,7 +115,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'look', text: 'Awas kepala ular!' },
     },
     {
-      text: 'Kotak kejutan bisa menukar posisi. Yang pertama sampai 100 menang!',
+      text: 'Seru: pilih 1 dari 2 dadu, pakai kartu rahasia di HP. Sampai finis, menang!',
       scene: () =>
         scene(
           BG,

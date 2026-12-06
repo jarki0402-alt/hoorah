@@ -1,19 +1,33 @@
 /** Phone controller views for Ludo. Pure builders; the driver decides who gets what. */
 import type { ControllerView, ViewStat } from '@hoorah/protocol';
 import { SWATCH } from './colors';
-import type { BoardSpec, ColorId, MoveOption } from './logic';
+import {
+  type BoardSpec,
+  type BonusWhy,
+  type ColorId,
+  type LudoRules,
+  type MoveOption,
+  pickId,
+} from './logic';
 import { STR } from './strings';
 
 const REMATCH = [{ id: 'rematch', label: STR.phoneRematch, style: 'primary' as const }];
 
-export function rollView(color: ColorId, bonus: boolean, needSix: boolean, deadline: number): ControllerView {
+export function rollView(
+  color: ColorId,
+  bonus: boolean,
+  needSix: boolean,
+  deadline: number,
+  rules?: LudoRules,
+  why: BonusWhy | null = null,
+): ControllerView {
   const name = STR.color(color);
   return {
     kind: 'button',
-    eyebrow: bonus ? STR.phoneBonusEyebrow(name) : STR.phoneTurnEyebrow(name),
+    eyebrow: bonus ? STR.phoneBonusEyebrow(name, why ?? 'six') : STR.phoneTurnEyebrow(name),
     title: bonus ? STR.phoneBonusTitle : STR.phoneRollTitle,
     label: STR.phoneRollLabel,
-    hint: STR.phoneRollHint(needSix),
+    hint: STR.phoneRollHint(needSix, rules),
     deadline: Math.round(deadline),
   };
 }
@@ -24,26 +38,37 @@ export function moveLabel(board: BoardSpec, o: MoveOption, victimNames: (o: Move
   if (o.home) return STR.pickHome;
   if (o.exit) return STR.pickExit;
   if (o.to > board.lastTrack) return STR.pickToHome(board.home - o.to);
+  if (o.jump) return STR.pickJump(o.die);
+  if (o.shield) return STR.pickShield(o.die);
   if (o.safe) return STR.pickSafe(o.to - o.from);
   return STR.pickStep(o.to - o.from);
+}
+
+/** The pick prompt: one die, two dice to choose from (Seru), both to use (Gila) or the one left. */
+export function pickPrompt(rolled: readonly number[], left: readonly number[], both: boolean): string {
+  const [a = 1, b] = rolled;
+  if (b === undefined) return STR.phonePickTitle(a);
+  if (left.length === 1) return STR.phonePickRest(left[0]!);
+  return both ? STR.phonePickBoth(a, b) : STR.phonePickOne(a, b);
 }
 
 export function pickView(
   board: BoardSpec,
   color: ColorId,
-  value: number,
+  prompt: string,
   options: readonly MoveOption[],
   victimNames: (o: MoveOption) => string,
   deadline: number,
+  twoDice = false,
 ): ControllerView {
   const s = SWATCH[color];
   return {
     kind: 'choice',
     title: STR.phoneTurnEyebrow(STR.color(color)),
-    prompt: STR.phonePickTitle(value),
+    prompt,
     deadline: Math.round(deadline),
     options: options.map((o) => ({
-      id: String(o.pawn + 1),
+      id: pickId(o, twoDice),
       label: moveLabel(board, o, victimNames),
       color: s.main,
       dark: s.dark,
@@ -51,13 +76,24 @@ export function pickView(
   };
 }
 
+/** The dice of a roll in words ("6", "6 & 3"). */
+export function diceText(rolled: readonly number[]): string {
+  return rolled.join(' & ');
+}
+
 /** The roller while the dice tumble or the pawn walks. */
-export function rolledView(value: number | null): ControllerView {
+export function rolledView(rolled: readonly number[] | null): ControllerView {
+  const [a, b] = rolled ?? [];
   return {
     kind: 'message',
     eyebrow: STR.phoneRolledEyebrow,
-    title: value === null ? STR.phoneRollingSub : STR.phoneRolled(value),
-    subtitle: value === null ? undefined : STR.phoneMovingSub,
+    title:
+      a === undefined
+        ? STR.phoneRollingSub
+        : b === undefined
+          ? STR.phoneRolled(a)
+          : STR.phoneRolledPair(a, b),
+    subtitle: a === undefined ? undefined : STR.phoneMovingSub,
     tone: 'good',
   };
 }

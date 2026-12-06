@@ -1,6 +1,6 @@
 import type { PlayerInfo } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
-import { KompakMatch, TIMING } from './logic';
+import { KompakMatch, RULES, TIMING } from './logic';
 import { applyMirror, type KompakMirror, type MirrorExtras, MirrorScene, toMirror } from './mirror';
 
 function player(id: number): PlayerInfo {
@@ -70,6 +70,7 @@ describe('kompak mirror', () => {
     expect(scene.coop).toBe(true);
     expect(scene.result).toEqual({
       mode: m.result?.mode,
+      beda: m.result?.beda,
       counts: m.result?.counts,
       winners: m.result?.winners,
       unanimous: m.result?.unanimous,
@@ -78,6 +79,7 @@ describe('kompak mirror', () => {
         option: o.option,
         kind: o.kind,
         points: o.points,
+        bet: o.bet,
       })),
     });
     expect(scene.outcomeOf(2)?.kind).toBe('sehati');
@@ -127,8 +129,43 @@ describe('kompak mirror', () => {
       { ...good, ro: [[1, true, 0, 0, 0, -1, 0]] },
       { ...good, pl: [{ id: -3, name: 'A', color: '#000', look: { c: 'putri' } }] },
       { ...good, part: Array.from({ length: 99 }, (_, i) => i) },
+      { ...good, res: { m: 'group', b: false, k: [1], w: [0], u: false, oc: [[1, 0, 'kompak', 100, 4]] } },
+      { ...good, res: { m: 'group', k: [1], w: [0], u: false, oc: [[1, 0, 'kompak', 100, 1]] } },
+      { ...good, lv: 'santuy' },
+      { ...good, lim: 5 },
+      { ...good, val: -1 },
+      { ...good, bd: 'ya' },
+      { ...good, bn: 'boom' },
+      { ...good, bl: [-1] },
+      { ...good, co: [1, 1] },
     ];
     for (const b of bad) expect(applyMirror(b)).toBeNull();
+  });
+
+  it('round-trips a bet round: who bet (not what), then the bets on reveal', () => {
+    const ids = [1, 2, 3];
+    const m = new KompakMatch({
+      seed: 4,
+      rounds: 3,
+      now: 0,
+      players: ids.map((id) => ({ id, connected: true })),
+      rules: RULES.gila,
+    });
+    let t = runTo(m, 'bet', 0);
+    expect(m.placeBet(1, 3, t)).toHaveLength(1);
+    const betState = wire(toMirror(m, t, false, extras(ids)));
+    const scene = new MirrorScene(betState);
+    expect(scene.phase).toBe('bet');
+    expect(scene.betLocked.has(1)).toBe(true);
+    expect(scene.betLocked.has(2)).toBe(false);
+    expect([scene.level, scene.value, scene.betFrom]).toEqual(['gila', 300, 2]);
+    expect(scene.banner).toBe('final');
+    t = runTo(m, 'question', t);
+    for (const id of ids) m.answer(id, 0, t, t);
+    t = runTo(m, 'reveal', t);
+    const revealed = new MirrorScene(wire(toMirror(m, t, false, extras(ids))));
+    expect(revealed.outcomeOf(1)).toMatchObject({ bet: 3, kind: 'kompak' });
+    expect(revealed.outcomeOf(2)).toMatchObject({ bet: 1 });
   });
 
   it('stays small for a full room', () => {

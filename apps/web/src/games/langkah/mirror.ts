@@ -19,6 +19,7 @@ import { type Fruit, isFruit, type Look, parseLook, sameLook } from '@hoorah/pro
 import { isCpu } from '../common/cpu';
 import {
   type Choice,
+  CUE_KINDS,
   type Cue,
   DIRS,
   isChoice,
@@ -58,8 +59,11 @@ export interface PlayerRow {
 
 /** id, steps this babak, flags, babak points, total, best steps, points per babak. */
 export type WalkerRow = [number, number, number, number, number, number, number[]];
-/** index, direction (index in DIRS), show, open, at, close, hide (-1 = stays), group. */
-export type CueRow = [number, number, number, number, number, number, number, number];
+/**
+ * index, direction (index in DIRS), show, open, at, close, hide (-1 = stays), group, kind (index in
+ * CUE_KINDS).
+ */
+export type CueRow = [number, number, number, number, number, number, number, number, number];
 /** Ingat Jalan sequence: group, length, show time, recall time. */
 export type MemoRow = [number, number, number, number];
 
@@ -164,6 +168,7 @@ function cueRow(c: Cue): CueRow {
     r3(c.close),
     c.hide === null ? -1 : r3(c.hide),
     c.group,
+    CUE_KINDS.indexOf(c.kind),
   ];
 }
 
@@ -177,6 +182,7 @@ export function rowToCue(r: CueRow): Cue {
     close: r[5],
     hide: r[6] < 0 ? null : r[6],
     group: r[7],
+    kind: CUE_KINDS[r[8]] ?? 'step',
   };
 }
 
@@ -271,13 +277,14 @@ function parseWalker(v: unknown): WalkerRow | null {
 }
 
 function parseCue(v: unknown): CueRow | null {
-  if (!Array.isArray(v) || v.length !== 8) return null;
-  const [i, d, show, open, at, close, hide, group] = v as unknown[];
+  if (!Array.isArray(v) || v.length !== 9) return null;
+  const [i, d, show, open, at, close, hide, group, kind] = v as unknown[];
   if (!isNat(i) || i > 10_000 || !isNat(d) || d >= DIRS.length) return null;
   if (!isTime(show) || !isTime(open) || !isTime(at) || !isTime(close)) return null;
   if (!(hide === -1 || isTime(hide)) || !isNat(group) || group > 10_000) return null;
+  if (!isNat(kind) || kind >= CUE_KINDS.length) return null;
   if (open < show || at < open || close < at) return null;
-  return [i, d, show, open, at, close, hide, group];
+  return [i, d, show, open, at, close, hide, group, kind];
 }
 
 function parseMemo(v: unknown): MemoRow | null | undefined {
@@ -398,7 +405,7 @@ export function poseMatch(m: LangkahMatch, s: LangkahMirror, phase: Phase = s.ph
 
 /** Fills an index the far screen never received (it joined mid-babak): long closed, never drawn. */
 function gapCue(i: number): Cue {
-  return { i, dir: 'up', show: 0, open: 0, at: 0, close: 0, hide: null, group: -1 };
+  return { i, dir: 'up', show: 0, open: 0, at: 0, close: 0, hide: null, group: -1, kind: 'step' };
 }
 
 /**

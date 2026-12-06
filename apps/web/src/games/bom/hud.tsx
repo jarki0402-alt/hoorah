@@ -10,7 +10,6 @@ import { THUMBS } from '../../controller/thumbs/bom';
 import { svgUrl } from '../../shared/art/svg';
 import { Avatar } from '../../shared/ui';
 import type { ArenaId } from './arena';
-import { RULES } from './logic';
 import { STR } from './strings';
 
 export interface RunnerChip {
@@ -57,6 +56,8 @@ export interface IntroCard {
   line: string;
   final: boolean;
   how: boolean;
+  /** The level has NGEBUT (the how-to row explains it instead of the immunity). */
+  dash: boolean;
 }
 
 export interface ScoreCard {
@@ -84,6 +85,8 @@ export class HudStore {
   readonly score = signal<ScoreCard | null>(null);
   readonly pick = signal<PickCard | null>(null);
   readonly paused = signal(false);
+  /** Lives each runner starts with (hearts drawn per card). */
+  readonly maxLives = signal(3);
   private key = 0;
 
   shout(text: string, tone: 'go' | 'boom' | 'end'): void {
@@ -111,10 +114,10 @@ export class HudStore {
   }
 }
 
-function Hearts({ n }: { n: number }) {
+function Hearts({ n, max }: { n: number; max: number }) {
   return (
     <span class="bo-hearts" role="img" aria-label={`${n} ${STR.livesLabel}`}>
-      {Array.from({ length: RULES.lives }, (_, i) => (
+      {Array.from({ length: Math.max(max, n) }, (_, i) => (
         <svg
           key={i}
           viewBox="0 0 24 22"
@@ -156,6 +159,7 @@ export function Hud({ store }: { store: HudStore }) {
   const score = store.score.value;
   const pick = store.pick.value;
   const banner = store.banner.value;
+  const max = store.maxLives.value;
   return (
     <div class={`bo-hud ${store.paused.value ? 'is-paused' : ''}`}>
       {!pick && store.brand.value && <div class="bo-brand">{store.brand.value}</div>}
@@ -176,7 +180,7 @@ export function Hud({ store }: { store: HudStore }) {
               <Avatar look={c.look} fruit={c.fruit} ring={c.color} size={34} dim={c.out || c.offline} />
               <span class="bo-card-text">
                 <b class="bo-card-name">{c.name}</b>
-                <Hearts n={c.lives} />
+                <Hearts n={c.lives} max={max} />
               </span>
               {c.bomb && <span class="bo-pill is-bomb">{STR.bombPill}</span>}
               {c.out && <span class="bo-pill">{STR.outPill}</span>}
@@ -224,8 +228,8 @@ export function Hud({ store }: { store: HudStore }) {
                 <span>{STR.howPassSub}</span>
               </div>
               <div class="bo-how">
-                <b class="bo-how-key">{STR.howImmune}</b>
-                <span>{STR.howImmuneSub}</span>
+                <b class="bo-how-key">{intro.dash ? STR.howDash : STR.howImmune}</b>
+                <span>{intro.dash ? STR.howDashSub : STR.howImmuneSub}</span>
               </div>
             </div>
           )}
@@ -240,7 +244,7 @@ export function Hud({ store }: { store: HudStore }) {
               <div key={r.id} class={`bo-srow ${r.lost ? 'is-lost' : ''} ${r.out ? 'is-out' : ''}`}>
                 <Avatar look={r.look} fruit={r.fruit} ring={r.color} size={36} dim={r.out} />
                 <b class="bo-srow-name">{r.name}</b>
-                <Hearts n={r.lives} />
+                <Hearts n={r.lives} max={max} />
               </div>
             ))}
           </div>

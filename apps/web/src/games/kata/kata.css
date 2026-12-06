@@ -612,6 +612,12 @@
   letter-spacing: 0.04em;
 }
 
+.sk-status b.sk-trap-tag {
+  margin-left: 8px;
+  background: var(--sk-orange);
+  color: #fff;
+}
+
 .sk-typing::after {
   content: "";
   display: inline-block;
@@ -772,6 +778,17 @@
 
 .sk-players.is-many .sk-count {
   display: none;
+}
+
+.sk-streak {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 8px;
+  background: var(--sk-orange);
+  color: #fff;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 15px;
 }
 
 /* ---------------------------------------------------------------- banner */
@@ -938,6 +955,12 @@
   font-size: 18px;
   line-height: 31px;
   text-align: center;
+}
+
+.sk-intro-level {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--sk-orange-text);
 }
 
 .sk-intro-foot {

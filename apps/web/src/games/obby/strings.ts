@@ -1,6 +1,7 @@
 /**
  * Every player-facing text of Obby (Indonesian, no em dash). Code and identifiers stay English.
  */
+import type { Level } from '../common/level';
 import type { SegmentKind } from './course';
 
 /** Seconds as m:ss (rounded up: a countdown). */
@@ -32,8 +33,13 @@ export const STR = {
 
   trackName: (no: number) => TRACK_NAMES[no % TRACK_NAMES.length]!,
   trackOf: (no: number, total: number) => `Lintasan ${no + 1}/${total}`,
-  trackBrand: (no: number, total: number) => `${STR.trackName(no)} · lintasan ${no + 1}/${total}`,
-  levelName: ['Pemanasan', 'Makin seru', 'Paling seru'] as const,
+  /** "Lintasan 2/3", or "Lintasan terakhir" for the final track of a session. */
+  trackLabel: (no: number, total: number) =>
+    total > 1 && no === total - 1 ? 'Lintasan terakhir' : `Lintasan ${no + 1}/${total}`,
+  trackBrand: (no: number, total: number) =>
+    `${STR.trackName(no)} · ${STR.trackLabel(no, total).toLowerCase()}`,
+  /** Per obstacle tier (course.ts `Tier`); the fourth only on the final Gila track. */
+  levelName: ['Pemanasan', 'Makin seru', 'Paling seru', 'Puncak gila'] as const,
 
   segments: {
     islands: 'Pulau loncat',
@@ -55,7 +61,12 @@ export const STR = {
   howJump: 'Tombol LOMPAT',
   howJumpSub: 'lompati celah dan palang',
   howSave: 'Lantai kotak-kotak',
-  howSaveSub: 'titik simpan, jatuh kembali ke sini',
+  /** Save pad spacing per difficulty level (intro card). */
+  saveRule: {
+    santai: 'titik simpan di tiap rintangan',
+    seru: 'cuma tiap 2 rintangan, jatuh bisa mundur jauh',
+    gila: 'cuma tiap 3 rintangan, jatuh mundur jauh',
+  } satisfies Record<Level, string>,
 
   /* Countdown and call-outs */
   ready: 'Siap-siap!',
@@ -64,6 +75,10 @@ export const STR = {
   saveFirst: (i: number) => `Titik simpan ${i}!`,
   sweepFloat: 'Kena palang!',
   fallFloat: 'Byur!',
+  nearMiss: 'Hampir!',
+  lastTrackToast: 'Lintasan terakhir: penentu juara!',
+  harderToast: 'Rintangan makin sulit!',
+  streakToast: (name: string, n: number) => `${name} menang ${n} lintasan beruntun!`,
   springFloat: 'Wuush!',
   pulledToast: (name: string) => `${name} dipindah ke titik simpan`,
   pulledChip: 'Dipindah ke titik simpan',
@@ -88,6 +103,8 @@ export const STR = {
   podiumNext: (s: number) => `Lintasan berikutnya dalam ${Math.max(0, Math.ceil(s))} dtk`,
   podiumLast: 'Menghitung juara',
   closeCall: (gap: string) => `kalah ${gap}!`,
+  streakNote: (n: number) => `${n}x beruntun!`,
+  fallsNote: (n: number) => `jatuh ${n}x`,
   notFinished: 'belum finis',
   pointsShort: (n: number) => `+${n}`,
   totalShort: (n: number) => `${n} poin`,
@@ -107,9 +124,13 @@ export const STR = {
   pulledTitle: 'Dipindah ke titik simpan',
   pulledBody: 'Kamu tertinggal dari rombongan. Siap lari lagi di dekat mereka.',
   fallTitle: 'Jatuh!',
+  fallCloseTitle: 'Hampir!',
   fallBody: 'Kembali ke titik simpan terakhirmu.',
+  fallBack: (meters: number, close: boolean) =>
+    `${close ? 'Tinggal sedikit lagi! ' : ''}Mundur ${Math.max(1, Math.round(meters))} m ke titik simpan terakhirmu.`,
   countTitle: 'Siap-siap!',
-  countSub: (no: number, total: number) => `${STR.trackName(no)} · lintasan ${no + 1}/${total}`,
+  countSub: (no: number, total: number) =>
+    `${STR.trackName(no)} · ${STR.trackLabel(no, total).toLowerCase()}`,
   introTitle: (no: number) => STR.trackName(no),
   introSub: 'Lihat layar: lintasan dimulai sebentar lagi',
   finishedTitle: (place: number) => `Finis ke-${place}!`,

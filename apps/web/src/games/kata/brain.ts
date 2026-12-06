@@ -6,8 +6,12 @@
 import type { PlayerInfo } from '@hoorah/protocol';
 import { bySkill, pickWithSlips, soloOpponents } from '../common/cpu';
 import type { Lexicon } from './lexicon';
-import { MIN_CHAIN_OPTIONS, TIMING } from './logic';
+import { MIN_CHAIN_OPTIONS } from './logic';
 import { lastSyllable } from './syllables';
+
+/** Turn lengths between which the clock pressure on slips grows (longest Santai to shortest Gila). */
+const PRESSURE_FROM_MS = 15_000;
+const PRESSURE_TO_MS = 4000;
 
 /** Computer players seated when exactly one person plays. */
 export const SOLO_OPPONENTS = 3;
@@ -24,6 +28,10 @@ export interface BrainInput {
   skill: number;
   /** Length of this turn. */
   turnMs: number;
+  /** Fewest letters a word needs this round (default: any word in the list). */
+  minLetters?: number;
+  /** Starts with fewer free words are swapped by the rules (no trap); default the Santai rule. */
+  minOptions?: number;
   rnd?: () => number;
 }
 
@@ -36,22 +44,29 @@ export type BrainMove = { kind: 'word'; word: string; delayMs: number; slip: boo
 /** Chance the computer fumbles this turn: gentler players, shorter clocks and rare starts slip more. */
 export function slipChance(skill: number, turnMs: number, options: number): number {
   const base = bySkill(skill, 0.15, 0.03);
-  const pressure =
-    Math.max(0, (TIMING.turnStartMs - turnMs) / (TIMING.turnStartMs - TIMING.turnMinMs)) * 0.05;
+  const squeeze = (PRESSURE_FROM_MS - turnMs) / (PRESSURE_FROM_MS - PRESSURE_TO_MS);
+  const pressure = Math.min(1, Math.max(0, squeeze)) * 0.05;
   const rare = options < 6 ? bySkill(skill, 0.1, 0.03) : 0;
   return Math.min(0.6, Math.max(0.02, base + pressure + rare));
 }
 
 /**
  * Candidate words, best first for a sharp player: words that leave the next player a start with
- * few (but some) answers come first, then the rest from rarest to most common start.
+ * few (but some) answers come first, then the rest from rarest to most common start. Starts with
+ * fewer than `minOptions` answers are swapped by the rules, so they rank with the easy ones.
  */
-export function rankWords(words: readonly string[], lexicon: Lexicon, used: ReadonlySet<string>): string[] {
+export function rankWords(
+  words: readonly string[],
+  lexicon: Lexicon,
+  used: ReadonlySet<string>,
+  minOptions = MIN_CHAIN_OPTIONS,
+  minLen = 0,
+): string[] {
   const scored = words.map((w) => {
     const tail = lastSyllable(w);
-    const free = lexicon.countFree(tail, used) - (w.startsWith(tail) ? 1 : 0);
-    // Dead ends deal a fresh start (no trap), so they rank with the easy ones.
-    const trap = free >= MIN_CHAIN_OPTIONS ? 1000 - free : -free;
+    const self = w.startsWith(tail) && w.length >= minLen ? 1 : 0;
+    const free = lexicon.countFree(tail, used, minLen) - self;
+    const trap = free >= minOptions ? 1000 - free : -free;
     return { w, trap };
   });
   scored.sort((a, b) => b.trap - a.trap || a.w.length - b.w.length || (a.w < b.w ? -1 : 1));
@@ -82,10 +97,13 @@ export function answerDelay(
 
 export function decide(input: BrainInput): BrainMove {
   const rnd = input.rnd ?? Math.random;
-  const free = input.lexicon.freeWithPrefix(input.prefix, input.used);
+  const minLen = input.minLetters ?? 0;
+  const free = input.lexicon.freeWithPrefix(input.prefix, input.used, minLen);
   if (free.length === 0) return { kind: 'freeze' };
   if (rnd() < slipChance(input.skill, input.turnMs, free.length)) {
-    const repeat = input.lexicon.withPrefix(input.prefix).filter((w) => input.used.has(w));
+    const repeat = input.lexicon
+      .withPrefix(input.prefix)
+      .filter((w) => input.used.has(w) && w.length >= minLen);
     if (repeat.length && rnd() < 0.45) {
       const word = repeat[Math.floor(rnd() * repeat.length)]!;
       return {
@@ -98,7 +116,9 @@ export function decide(input: BrainInput): BrainMove {
     return { kind: 'freeze' };
   }
   const sharp = rnd() < bySkill(input.skill, 0.15, 0.85);
-  const ranked = sharp ? rankWords(free, input.lexicon, input.used) : easyOrder(free, rnd);
+  const ranked = sharp
+    ? rankWords(free, input.lexicon, input.used, input.minOptions ?? MIN_CHAIN_OPTIONS, minLen)
+    : easyOrder(free, rnd);
   const word = pickWithSlips(ranked, input.skill, rnd);
   return {
     kind: 'word',

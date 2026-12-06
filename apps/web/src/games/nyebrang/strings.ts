@@ -1,4 +1,5 @@
 /** Every player-facing string of Nyebrang lives here (Indonesian). */
+import type { Level } from '../common/level';
 import type { MapId } from './lanes';
 import type { DeathKind, MapPick, Mode } from './logic';
 
@@ -20,7 +21,7 @@ export const MAP_DESC: Record<MapPick, string> = {
 
 export const MODE_NAME: Record<Mode, string> = { balapan: 'Balapan', bertahan: 'Bertahan' };
 export const MODE_DESC: Record<Mode, string> = {
-  balapan: 'Pertama ke garis akhir. Gugur, kembali 3 detik',
+  balapan: 'Pertama ke garis akhir. Gugur, kembali sebentar',
   bertahan: 'Satu nyawa, terakhir berdiri menang',
 };
 
@@ -63,6 +64,12 @@ export const STR = {
   go: 'LOMPAT!',
   near: 'NYARIS!',
   nearPts: (n: number) => `+${n}`,
+  nearStreak: (n: number) => `NYARIS x${n}!`,
+  outPush: (s: number, rows: number) => `GUGUR · MUNDUR ${rows} · KEMBALI ${s}`,
+  sinkWarn: 'BATANG KAYU BISA TENGGELAM!',
+  trainFast: 'KERETA DATANG LEBIH CEPAT!',
+  harderRound: (n: number) => `RONDE ${n}: LALU LINTAS MAKIN PADAT`,
+  levelChip: { santai: 'SANTAI', seru: 'SERU', gila: 'GILA' } satisfies Record<Level, string>,
   train: 'KERETA!',
   out: 'GUGUR',
   outBack: (s: number) => `GUGUR · KEMBALI ${s}`,
@@ -143,6 +150,7 @@ const DEATH_TEXT: Record<DeathKind, string> = {
   water: 'tercebur',
   drift: 'hanyut',
   edge: 'tertinggal',
+  sink: 'tenggelam bersama batang kayu',
 };
 
 export const MAP_IDS: readonly MapId[] = ['kota', 'sungai', 'rel', 'malam'];

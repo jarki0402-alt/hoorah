@@ -13,10 +13,14 @@ export interface TickerLine {
 }
 
 export type CommentEvent =
-  | { type: 'roundStart'; round: number; decider: boolean }
+  | { type: 'roundStart'; round: number; decider: boolean; faster?: boolean }
   | { type: 'super'; name: string; combo: number; rival: string | null }
   | { type: 'warning' }
   | { type: 'suddenDeath' }
+  | { type: 'winded'; name: string }
+  | { type: 'slickSoon' }
+  | { type: 'slick' }
+  | { type: 'slickEnd' }
   | { type: 'roundEnd'; round: number; winner: Team | null };
 
 export interface CommentSample {
@@ -69,7 +73,8 @@ export class Commentator {
   event(e: CommentEvent, t: number): boolean {
     switch (e.type) {
       case 'roundStart':
-        return this.say(e.decider ? STR.tickFinalRound : STR.tickRoundStart(e.round), 3, t);
+        if (e.decider) return this.say(STR.tickFinalRound, 3, t);
+        return this.say(e.faster ? STR.tickFaster(e.round) : STR.tickRoundStart(e.round), 3, t);
       case 'super':
         if (e.combo >= 3) return this.say(STR.tickSuperStreak(e.name, e.combo, e.rival), 4, t);
         return this.say(STR.tickSuper(e.name), 1, t);
@@ -77,6 +82,14 @@ export class Commentator {
         return this.say(STR.tickWarning, 4, t);
       case 'suddenDeath':
         return this.say(STR.tickSuddenDeath, 5, t);
+      case 'winded':
+        return this.say(STR.tickWinded(e.name), 2, t);
+      case 'slickSoon':
+        return this.say(STR.tickSlickSoon, 4, t);
+      case 'slick':
+        return this.say(STR.tickSlick, 5, t);
+      case 'slickEnd':
+        return this.say(STR.tickSlickEnd, 1, t);
       case 'roundEnd':
         return this.say(e.winner ? STR.tickRoundEnd(e.winner, e.round) : STR.tickDraw, 6, t);
     }

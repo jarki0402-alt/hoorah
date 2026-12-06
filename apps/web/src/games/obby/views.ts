@@ -52,7 +52,7 @@ export function padView(m: ObbyMatch, r: Racer, sinceFall: number): ControllerVi
     kind: 'pad',
     mode: 'stick',
     color: r.color,
-    eyebrow: STR.trackOf(m.trackNo, m.tracks),
+    eyebrow: STR.trackLabel(m.trackNo, m.tracks),
     title: STR.padTitle(r.save, total),
     stats: [
       { label: STR.statPos, value: `${place(m, r)}/${m.racers.length}` },
@@ -62,7 +62,16 @@ export function padView(m: ObbyMatch, r: Racer, sinceFall: number): ControllerVi
     hint: aheadHint(m, r),
   };
   if (r.sincePull < ALERT_S) view.alert = { title: STR.pulledTitle, body: STR.pulledBody, tone: 'yellow' };
-  else if (sinceFall < ALERT_S) view.alert = { title: STR.fallTitle, body: STR.fallBody, tone: 'red' };
+  else if (sinceFall < ALERT_S) {
+    const f = r.lastFall;
+    view.alert = f
+      ? {
+          title: f.close ? STR.fallCloseTitle : STR.fallTitle,
+          body: STR.fallBack(f.back, f.close),
+          tone: 'red',
+        }
+      : { title: STR.fallTitle, body: STR.fallBody, tone: 'red' };
+  }
   return view;
 }
 

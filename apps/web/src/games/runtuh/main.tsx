@@ -14,10 +14,11 @@ import { connect, type GameResult, type HoorahGame } from '@hoorah/sdk';
 import { render } from 'preact';
 import { LEVELS, QualityLadder, readOverrides, startRatio } from '../bajaj/quality';
 import { ensureGfxProfile } from '../common/gfx';
+import { levelFrom } from '../common/level';
 import { fontsReady, mountStage } from '../common/stage';
 import { Director, type GameLike, lineup } from './director';
 import { Hud, HudStore } from './hud';
-import { RuntuhMatch } from './logic';
+import { MAX_ROUNDS, RuntuhMatch } from './logic';
 import { RuntuhReplica, replicaMatch } from './replica';
 import './runtuh.css';
 import { RuntuhScene } from './scene';
@@ -100,7 +101,8 @@ async function boot(): Promise<void> {
     ? replicaMatch()
     : new RuntuhMatch({
         players: seats,
-        rounds: Number.isFinite(rounds) && rounds > 0 ? rounds : 7,
+        rounds: Number.isFinite(rounds) && rounds > 0 ? rounds : MAX_ROUNDS,
+        level: levelFrom(game.settings),
         seed: Math.floor(Math.random() * 0x7fffffff),
       });
 

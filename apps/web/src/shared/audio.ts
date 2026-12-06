@@ -397,6 +397,45 @@ class AudioEngine {
         this.voice(b, 1180, t, 0.12, 'square', 0.08, 0.005);
         this.voice(b, 1180, t + 0.25, 0.12, 'square', 0.08, 0.005);
         return;
+      case 'ad-jingle':
+        // Promo break logo: three rising notes landing on a bright chord, with a sparkle on top.
+        [784, 1047, 1319].forEach((f, i) => {
+          this.voice(b, f, t + i * 0.11, 0.16, 'square', 0.13);
+          this.voice(b, f / 2, t + i * 0.11, 0.16, 'triangle', 0.18);
+        });
+        [1047, 1319, 1568, 2093].forEach((f) => {
+          this.voice(b, f, t + 0.36, 0.9, 'triangle', 0.12);
+        });
+        this.kick(b, t + 0.36, 0.5);
+        this.noiseHit(b, t + 0.36, 0.5, 'highpass', 6000, 0.18);
+        return;
+      case 'ad-whoosh':
+        // Cut between clips: a rising air sweep and a soft thump on the cut.
+        this.sweep(
+          b,
+          t,
+          [
+            [0, 180],
+            [0.32, 1400],
+          ],
+          'sawtooth',
+          0.05,
+          { attack: 0.2, filter: ['bandpass', 900, 0.8] },
+        );
+        this.noiseHit(b, t, 0.34, 'bandpass', 1800, 0.28);
+        this.kick(b, t + 0.3, 0.35);
+        return;
+      case 'ad-pass':
+        // The Pass card: a swoosh in, one "ting" per benefit, then a warm chord.
+        this.noiseHit(b, t, 0.3, 'bandpass', 2400, 0.22);
+        [1568, 1760, 2093].forEach((f, i) => {
+          this.voice(b, f, t + 0.45 + i * 0.35, 0.5, 'sine', 0.2);
+          this.voice(b, f * 1.5, t + 0.45 + i * 0.35, 0.3, 'sine', 0.06);
+        });
+        [523, 659, 784, 1047].forEach((f) => {
+          this.voice(b, f, t + 1.6, 1.1, 'triangle', 0.13);
+        });
+        return;
       case 'ready':
         [660, 990].forEach((f, i) => {
           this.voice(b, f, t + i * 0.08, 0.14, 'triangle', 0.2);

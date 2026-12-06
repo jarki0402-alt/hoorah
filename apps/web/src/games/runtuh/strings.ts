@@ -1,7 +1,7 @@
 /**
  * Every player-facing text of Lantai Runtuh (Indonesian, no em dash). Code stays English.
  */
-import type { ColorId, Sum, SymbolId } from './arena';
+import type { ColorId, Op, Sum, SymbolId } from './arena';
 import type { Call, Rule } from './logic';
 
 export function formatSeconds(s: number): string {
@@ -26,7 +26,11 @@ export const SYMBOL_NAMES: Record<SymbolId, string> = {
   segitiga: 'SEGITIGA',
 };
 
-export const sumText = (s: Sum) => `${s.a} ${s.op === '+' ? '+' : '−'} ${s.b}`;
+const OP_TEXT: Record<Op, string> = { '+': '+', '-': '−', '×': '×', ':': ':' };
+
+/** "14 − 7", "4 × 5 − 13", "42 : 7". */
+export const sumText = (s: Sum) =>
+  s.terms.map((t, i) => (i === 0 ? String(t) : `${OP_TEXT[s.ops[i - 1]!]} ${t}`)).join(' ');
 
 export const STR = {
   gameTitle: 'LANTAI RUNTUH',
@@ -41,9 +45,14 @@ export const STR = {
     diam: { name: 'Jangan diam', desc: 'Petak yang kamu injak terlalu lama retak. Terus bergerak!' },
     gelombang: { name: 'Gelombang', desc: 'Satu sisi panggung tersapu. Lari ke sisi seberang.' },
     gelap: { name: 'Gelap', desc: 'Lampu padam. Petak aman menyala sebentar: ingat dan lari!' },
+    campur: {
+      name: 'Campur',
+      desc: 'Warna dan soal sekaligus: cari petak berwarna itu yang angkanya benar.',
+    },
   } satisfies Record<Rule, { name: string; desc: string }>,
 
-  roundOf: (no: number, total: number) => `Babak ${no + 1}/${total}`,
+  roundOf: (no: number, total: number) =>
+    total > 1 && no === total - 1 ? 'Babak terakhir' : `Babak ${no + 1}/${total}`,
   roundTitle: (no: number, rule: Rule) => `Babak ${no + 1}: ${STR.rules[rule].name}`,
   double: 'Poin x2',
   alive: (n: number, total: number) => `Bertahan ${n}/${total}`,
@@ -51,6 +60,12 @@ export const STR = {
   /** Main screen instruction for the current moment. */
   callHead: 'Berdiri di',
   callSum: 'Jawab',
+  callMix: 'Petak berwarna dengan jawaban',
+  /** Intro card notes (Seru and Gila): the first call's numbers, and the stakes of the final. */
+  callNote: (seconds: number, safe: number) =>
+    `Waktu ${String(seconds).replace('.', ',')} dtk, cuma ${safe} petak aman.`,
+  finalNote: (forfeit: boolean) =>
+    forfeit ? 'Babak terakhir! Poin x2, tapi jatuh berarti poin hangus.' : 'Babak terakhir! Poin x2.',
   callDarkShow: 'Ingat petak yang menyala!',
   callDarkCount: 'Lari ke petak tadi!',
   ruleLive: {
@@ -59,7 +74,15 @@ export const STR = {
     gelombang: 'Lari dari sisi merah!',
   } as Partial<Record<Rule, string>>,
   callTarget: (c: Call): string =>
-    c.color ? COLOR_NAMES[c.color] : c.symbol ? SYMBOL_NAMES[c.symbol] : c.sum ? `${sumText(c.sum)} = ?` : '',
+    c.color && c.sum
+      ? `${COLOR_NAMES[c.color]} · ${sumText(c.sum)} = ?`
+      : c.color
+        ? COLOR_NAMES[c.color]
+        : c.symbol
+          ? SYMBOL_NAMES[c.symbol]
+          : c.sum
+            ? `${sumText(c.sum)} = ?`
+            : '',
 
   /* Call-outs */
   go: 'MULAI!',
@@ -70,9 +93,13 @@ export const STR = {
     next === null ? `${name} jatuh` : `${name} jatuh · ikut lagi babak ${next + 1}`,
   pushedOff: (by: string, name: string) => `${by} mendorong ${name}!`,
   nearMiss: (name: string, gap: string) => `Nyaris! Petak ${name} runtuh ${gap} setelah dia pindah`,
+  almost: (name: string, gap: string) => `Hampir! ${name} kurang ${gap} lagi`,
+  lastCall: 'Panggilan terakhir!',
   roundDone: 'Babak selesai',
   survivors: (n: number) =>
     n === 0 ? 'Semua jatuh!' : n === 1 ? '1 pemain bertahan' : `${n} pemain bertahan`,
+  /** Appended to the round summary for the longest survival run (2 or more). */
+  streakNote: (name: string, n: number) => ` · ${name} bertahan ${n}x beruntun`,
   pointsPlus: (n: number) => `+${n}`,
   finalTitle: 'Papan skor',
   finalSub: 'Total 7 babak menentukan juara',
@@ -94,27 +121,39 @@ export const STR = {
     diam: 'Terus bergerak!',
     gelombang: 'Lari dari sisi merah',
     gelap: 'Ingat petak yang menyala',
+    campur: 'Warna dan jawaban sekaligus',
   } satisfies Record<Rule, string>,
   phoneCall: (c: Call): string =>
-    c.color
-      ? `Berdiri di ${COLOR_NAMES[c.color].toLowerCase()}`
-      : c.symbol
-        ? `Berdiri di ${SYMBOL_NAMES[c.symbol].toLowerCase()}`
-        : c.sum
-          ? `Jawab: ${sumText(c.sum)}`
-          : 'Lari ke petak tadi!',
+    c.color && c.sum
+      ? `Petak ${COLOR_NAMES[c.color].toLowerCase()}: ${sumText(c.sum)}`
+      : c.color
+        ? `Berdiri di ${COLOR_NAMES[c.color].toLowerCase()}`
+        : c.symbol
+          ? `Berdiri di ${SYMBOL_NAMES[c.symbol].toLowerCase()}`
+          : c.sum
+            ? `Jawab: ${sumText(c.sum)}`
+            : 'Lari ke petak tadi!',
   hint: 'Geser untuk pindah petak',
   introTitle: (no: number, rule: Rule) => STR.roundTitle(no, rule),
   fellTitle: 'Kamu jatuh!',
-  fellSub: (next: Rule | null, no: number) =>
-    next
-      ? `Tidak tersingkir lama. Ikut lagi di babak ${no + 2}: ${STR.rules[next].name}.`
-      : 'Tunggu hasil akhir.',
+  almostTitle: 'Hampir!',
+  almostSub: (gap: string) => `Kurang ${gap} lagi ke petak aman.`,
+  fellSub: (next: Rule | null, no: number, kept: boolean) =>
+    `${kept ? '' : 'Poin babak ini hangus. '}${
+      next ? `Ikut lagi di babak ${no + 2}: ${STR.rules[next].name}.` : 'Tunggu hasil akhir.'
+    }`,
   fellStat: 'Poin babak ini',
   waitTitle: 'Babak sedang berjalan',
   waitSub: 'Kamu ikut di babak berikutnya.',
   endTitle: (pts: number) => `+${pts} poin`,
-  endSub: (survived: boolean) => (survived ? 'Kamu bertahan sampai akhir babak!' : 'Poinmu tetap tersimpan.'),
+  endSub: (survived: boolean, streak: number, kept: boolean) =>
+    survived
+      ? streak >= 2
+        ? `Bertahan ${streak} babak beruntun!`
+        : 'Kamu bertahan sampai akhir babak!'
+      : kept
+        ? 'Poinmu tetap tersimpan.'
+        : 'Jatuh: poin babak ini hangus.',
   finalPhone: 'Lihat papan skor di layar',
   spectatorTitle: 'Babak sedang berjalan',
   spectatorSub: 'Kamu ikut di babak berikutnya.',

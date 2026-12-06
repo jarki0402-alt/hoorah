@@ -11,7 +11,7 @@ import { useEffect, useRef } from 'preact/hooks';
 import { THUMBS } from '../../controller/thumbs/eja';
 import { svgUrl } from '../../shared/art/svg';
 import { Avatar, Icon } from '../../shared/ui';
-import { type EjaScene, LIVES, type SceneSeat } from './logic';
+import type { EjaScene, SceneSeat } from './logic';
 import { LANG_NAME, LANG_TAG, NEAR_TEXT, STR, TIER_NAME } from './strings';
 
 /** Per-frame callbacks, driven by the driver's loop. */
@@ -46,6 +46,8 @@ export interface ScreenModel {
   /** The voice is reading the word right now. */
   speaking: ReadonlySignal<boolean>;
   record: ReadonlySignal<FinalRecord | null>;
+  /** Solo: the best streak on this screen before this run (null before the first run). */
+  best: ReadonlySignal<number | null>;
   hostId: () => number | null;
   info(id: number): SeatInfo | undefined;
   replay(): void;
@@ -94,6 +96,20 @@ function Clock({ model }: { model: ScreenModel }) {
   );
 }
 
+/** Solo: the screen's record so far, lit up once the current streak passes it. */
+function BestChip({ model }: { model: ScreenModel }) {
+  const m = model.match;
+  const best = model.best.value;
+  if (!m.solo || best === null || best <= 0) return null;
+  const streak = m.roster[0]?.streak ?? 0;
+  const beaten = streak > best;
+  return (
+    <div class={`ej-chip is-best ${beaten ? 'is-new' : ''}`}>
+      {beaten ? STR.bestChipNew : STR.bestChip(best)}
+    </div>
+  );
+}
+
 function Header({ model }: { model: ScreenModel }) {
   const m = model.match;
   const inWord = m.phase === 'intro' || m.phase === 'spell' || m.phase === 'reveal';
@@ -104,7 +120,12 @@ function Header({ model }: { model: ScreenModel }) {
         <>
           <div class="ej-chip">{m.solo ? STR.soloChip(m.index + 1) : STR.wordChip(m.index + 1, m.total)}</div>
           <div class={`ej-chip is-tier t${m.tier}`}>{TIER_NAME[m.tier]}</div>
-          {m.multiplier > 1 && <div class="ej-chip is-double">{STR.doubleChip}</div>}
+          {m.maut ? (
+            <div class="ej-chip is-maut">{STR.mautChip}</div>
+          ) : (
+            m.multiplier > 1 && <div class="ej-chip is-double">{STR.doubleChip}</div>
+          )}
+          <BestChip model={model} />
         </>
       )}
       <div class="ej-head-right">
@@ -141,6 +162,7 @@ function Setup({ model }: { model: ScreenModel }) {
       <div class="ej-setup-note">
         {present <= 1 ? STR.setupSolo : STR.setupGroup(m.words)} · {STR.setupHint(hostName)}
       </div>
+      <div class="ej-setup-note">{STR.setupLevel[m.level]}</div>
     </div>
   );
 }
@@ -155,6 +177,19 @@ function Boxes({ model }: { model: ScreenModel }) {
   const word = m.word?.word ?? '';
   const open = m.phase === 'reveal';
   const hint = model.hint.value && !open;
+  if (m.hidden && !open) {
+    // The letter count is secret: one box with a question mark (or the first letter as a hint).
+    return (
+      <div class="ej-boxes is-secret">
+        <span class={`ej-box ${hint ? 'is-shown is-hint' : 'is-mystery'}`}>
+          {hint ? word.charAt(0).toUpperCase() : '?'}
+        </span>
+        <span class="ej-box-more" aria-hidden="true">
+          ...
+        </span>
+      </div>
+    );
+  }
   const size = word.length > 11 ? 'is-xs' : word.length > 8 ? 'is-sm' : '';
   return (
     <div class={`ej-boxes ${size} ${open ? 'is-open' : ''}`}>
@@ -181,8 +216,15 @@ function Word({ model }: { model: ScreenModel }) {
   if (!w) return null;
   const hint = model.hint.value;
   const open = m.phase === 'reveal';
+  const announce = m.announce;
   return (
-    <div class={`ej-word ${m.phase === 'intro' ? 'is-intro' : ''}`} key={m.index}>
+    <div class={`ej-word ${m.phase === 'intro' ? 'is-intro' : ''} ${m.maut ? 'is-maut' : ''}`} key={m.index}>
+      {announce && (
+        <div class={`ej-act is-${announce}`}>
+          <b class="ej-act-title">{STR.announce[announce]}</b>
+          {announce === 'maut' && <span class="ej-act-sub">{STR.announceMaut(m.mautPenalty)}</span>}
+        </div>
+      )}
       <div class="ej-def">{w.def}</div>
       <div class="ej-tools">
         <button
@@ -196,9 +238,13 @@ function Word({ model }: { model: ScreenModel }) {
         <div class="ej-count">
           {open
             ? STR.answerWas
-            : hint
-              ? `${STR.letters(w.word.length)} · ${STR.firstLetter}`
-              : STR.letters(w.word.length)}
+            : m.hidden
+              ? hint
+                ? `${STR.lettersHidden} · ${STR.firstLetter}`
+                : STR.lettersHidden
+              : hint
+                ? `${STR.letters(w.word.length)} · ${STR.firstLetter}`
+                : STR.letters(w.word.length)}
         </div>
       </div>
       <Boxes model={model} />
@@ -230,7 +276,8 @@ function PlayerChip({ model, s }: { model: ScreenModel; s: SceneSeat }) {
         {reveal && s.verdict !== 'correct' && <span class="ej-tick is-bad">✕</span>}
       </div>
       <div class="ej-player-name">{info.name}</div>
-      {reveal && s.gained > 0 && <div class="ej-player-gain">+{s.gained}</div>}
+      {reveal && s.gained > 0 && <div class="ej-player-gain">{STR.plus(s.gained)}</div>}
+      {reveal && s.lost > 0 && <div class="ej-player-gain is-lost">{STR.minus(s.lost)}</div>}
       {reveal && s.verdict === 'near' && s.near && <div class="ej-player-near">{NEAR_TEXT[s.near]}</div>}
       {!reveal && m.phase !== 'setup' && (
         <div class="ej-player-meta">
@@ -238,12 +285,13 @@ function PlayerChip({ model, s }: { model: ScreenModel; s: SceneSeat }) {
             <span class="ej-practice">{STR.practiceTag}</span>
           ) : (
             <span class="ej-lives" role="img" aria-label={STR.livesLeft(s.lives)}>
-              {Array.from({ length: LIVES }, (_, i) => (
+              {Array.from({ length: m.maxLives }, (_, i) => (
                 <i key={i} class={i < s.lives ? 'on' : ''} />
               ))}
             </span>
           )}
           {m.solo ? <b>{STR.streak(s.streak)}</b> : <b>{s.score}</b>}
+          {!m.solo && s.streak >= 3 && <span class="ej-streak">{STR.streakTag(s.streak)}</span>}
         </div>
       )}
     </div>

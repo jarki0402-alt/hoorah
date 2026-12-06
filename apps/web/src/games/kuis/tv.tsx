@@ -11,7 +11,15 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import type { Face } from '../../shared/art/fruits';
 import { Avatar, Icon } from '../../shared/ui';
 import { backdropUrl } from './backdrop';
-import { type KuisScene, type SceneOutcome, type SceneRecord, type SoloRecord, TIMING } from './logic';
+import {
+  BETS,
+  type KuisScene,
+  RULES,
+  type SceneOutcome,
+  type SceneRecord,
+  type SoloRecord,
+  TIMING,
+} from './logic';
 import { formatNumber, formatSeconds, LETTERS, STR } from './strings';
 import { OPTION_COLORS } from './views';
 
@@ -122,17 +130,22 @@ function Header({ match, recordBefore }: { match: KuisScene; recordBefore: numbe
     match.phase === 'reveal' || match.phase === 'final' || match.phase === 'ended'
       ? match.round + 1
       : match.round;
-  const current = match.phase === 'intro' || match.phase === 'question' ? match.round : -1;
+  const current =
+    match.phase === 'intro' || match.phase === 'bet' || match.phase === 'question' ? match.round : -1;
   const pipWidth = total > 12 ? Math.max(6, Math.floor((14 * 12) / total)) : 14;
   return (
     <div class="kz-head">
       <div class="display outline-text kz-logo">{STR.logo}</div>
       <div class="kz-chip">{STR.questionChip(Math.min(match.round + 1, total), total)}</div>
+      <div class="kz-chip is-level">{STR.levelChip(match.level)}</div>
       {recordBefore !== null && <div class="kz-chip is-record">{STR.startRecord(recordBefore)}</div>}
       <div class="kz-pips" role="img" aria-label={STR.progressLabel} style={vars({ '--pw': px(pipWidth) })}>
-        {match.questions.map((q, i) => (
-          <div key={q.id} class={`kz-pip${i < doneUpTo ? ' is-done' : i === current ? ' is-now' : ''}`} />
-        ))}
+        {match.questions.map((q, i) => {
+          const state = i < doneUpTo ? ' is-done' : i === current ? ' is-now' : '';
+          // Bet rounds are marked from the start, so everyone sees the climax coming.
+          const act = i === total - 1 && total > 1 ? ' is-final' : i >= match.betFrom ? ' is-bet' : '';
+          return <div key={q.id} class={`kz-pip${state}${act}`} />;
+        })}
       </div>
     </div>
   );
@@ -171,17 +184,26 @@ function TimerRing({ match, frame }: { match: KuisScene; frame: FrameBus }) {
         const left = match.timeLeft(now);
         const done = match.allAnsweredAt !== null;
         const secs = Math.ceil(left / 1000);
-        frac = left / TIMING.questionMs;
+        frac = left / match.limit;
         text = String(secs);
         aria = STR.timerLabel(secs);
         const urgent = left <= TIMING.cueFromSec * 1000 && left > 0 && !done;
         color = done ? '#22B35E' : urgent ? '#FF5A1F' : '#FFC928';
         cls = `kz-timer${urgent ? ' is-urgent' : ''}`;
         if (left <= 0 && !done) captionText = STR.timeUp;
+      } else if (match.phase === 'bet') {
+        const left = match.timeLeft(now);
+        const secs = Math.ceil(left / 1000);
+        frac = left / TIMING.betMs;
+        text = String(secs);
+        aria = STR.timerLabel(secs);
+        color = '#FF8A3D';
+        cls = 'kz-timer';
+        captionText = STR.betCaption;
       } else if (match.phase === 'reveal') {
         const left = match.timeLeft(now);
         const secs = Math.ceil(left / 1000);
-        frac = left / TIMING.revealMs;
+        frac = left / (match.round >= match.betFrom ? TIMING.betRevealMs : TIMING.revealMs);
         text = String(secs);
         aria = STR.nextLabel(secs);
         color = '#22B35E';
@@ -263,8 +285,21 @@ function Board({ match, recordBefore }: { match: KuisScene; recordBefore: number
         </div>
       );
       break;
-    case 'intro':
-      content = (
+    case 'intro': {
+      const banner = match.banner;
+      const solo = recordBefore !== null && banner === 'final' ? match.roster[0] : undefined;
+      content = banner ? (
+        <div key={`banner-${match.round}`} class="kz-board-in">
+          <div class="kz-cat">{STR.introEyebrow(match.round + 1, match.total)}</div>
+          <div class={`display outline-text kz-big is-banner is-${banner}`}>{STR.bannerTitle[banner]}</div>
+          <div class="kz-sub">{STR.bannerText[banner]}</div>
+          {solo && recordBefore !== null && (
+            <div class="kz-record">
+              {solo.score > recordBefore ? STR.recordAhead : STR.recordChase(recordBefore - solo.score + 1)}
+            </div>
+          )}
+        </div>
+      ) : (
         <div key={`intro-${match.round}`} class="kz-board-in">
           <div class="kz-cat">{STR.introEyebrow(match.round + 1, match.total)}</div>
           <div class="display outline-text kz-big is-cat">{q.category.toUpperCase()}</div>
@@ -272,6 +307,25 @@ function Board({ match, recordBefore }: { match: KuisScene; recordBefore: number
         </div>
       );
       break;
+    }
+    case 'bet': {
+      const loss = RULES[match.level].loss;
+      content = (
+        <div key={`bet-${match.round}`} class="kz-board-in">
+          <div class="kz-cat">{STR.betEyebrow(match.round + 1, match.total)}</div>
+          <div class="display outline-text kz-big is-cat">{STR.betTitle}</div>
+          <div class="kz-sub">{STR.betText(q.category)}</div>
+          <div class="kz-bets">
+            {BETS.map((bet) => (
+              <span key={bet} class={`kz-bet is-b${bet}`}>
+                {STR.betRule(bet, loss[bet - 1] ?? 0)}
+              </span>
+            ))}
+          </div>
+        </div>
+      );
+      break;
+    }
     default:
       content = (
         <div key={`q-${match.round}`} class="kz-board-in">
@@ -280,7 +334,7 @@ function Board({ match, recordBefore }: { match: KuisScene; recordBefore: number
         </div>
       );
   }
-  const lit = match.phase === 'intro' || match.phase === 'start';
+  const lit = match.phase === 'intro' || match.phase === 'start' || match.phase === 'bet';
   return (
     <div key={lit ? `lit-${match.round}` : 'board'} class={`kz-board${lit ? ' is-lit' : ''}`}>
       {content}
@@ -369,11 +423,15 @@ function InfoBox({ match }: { match: KuisScene }) {
       </div>
     );
   }
-  const streakTip = match.round > 0 && match.round % 2 === 1;
+  const wrongLoss = RULES[match.level].loss[0];
+  let tip: string = STR.howToText;
+  if (match.round >= match.betFrom) tip = STR.betTipText;
+  else if (match.round % 2 === 1) tip = STR.streakTipText;
+  else if (match.round > 0 && wrongLoss > 0) tip = STR.wrongTipText(wrongLoss);
   return (
     <div key="howto" class="kz-info">
       <div class="kz-info-title">{STR.howToTitle}</div>
-      <div class="kz-info-text">{streakTip ? STR.streakTipText : STR.howToText}</div>
+      <div class="kz-info-text">{tip}</div>
     </div>
   );
 }
@@ -405,7 +463,8 @@ function statusOf(match: KuisScene, rec: SceneRecord): Status {
       };
     }
     if (o) {
-      const label = o.option === null ? STR.statusMissed : STR.statusWrong;
+      const lost = o.score.total < 0 ? STR.statusLoss(-o.score.total) : STR.statusWrong;
+      const label = o.option === null ? STR.statusMissed : lost;
       return {
         ...base,
         outcome: o,
@@ -419,6 +478,12 @@ function statusOf(match: KuisScene, rec: SceneRecord): Status {
   if (!rec.connected) return { ...base, label: STR.statusOffline, short: STR.statusOffline, lamp: LAMP.off };
   if (rec.joinedRound > match.round || (match.phase === 'question' && !match.isParticipant(rec.id))) {
     return { ...base, label: STR.statusNext, short: STR.statusNext, lamp: LAMP.off };
+  }
+  if (match.phase === 'bet' && match.isParticipant(rec.id)) {
+    if (match.betLocked.has(rec.id)) {
+      return { ...base, answered: true, label: STR.statusBet, short: STR.statusBet, lamp: LAMP.orange };
+    }
+    return { ...base, label: STR.statusBetting, short: STR.statusBetting, lamp: LAMP.off, face: 'effort' };
   }
   if (match.phase === 'question') {
     if (match.answers.has(rec.id)) {
@@ -470,14 +535,20 @@ function ScoreLed({ from, to, delay }: { from: number; to: number; delay: number
   return <div ref={ref} class="kz-led" />;
 }
 
+/** Points popping over a podium; bet rounds reveal each secret bet here, won or lost. */
 function Burst({ outcome, fastest }: { outcome: SceneOutcome; fastest: boolean }) {
+  const { total, bet } = outcome.score;
+  const loss = total < 0;
+  const tag = bet > 1 ? (loss ? STR.betLostTag(bet) : STR.betTag(bet)) : fastest ? STR.fastestTag : null;
   return (
-    <div class="kz-burst">
-      <div class="display outline-text kz-burst-num">+{formatNumber(outcome.score.total)}</div>
-      {(fastest || outcome.score.doubled) && (
+    <div class={`kz-burst${loss ? ' is-loss' : ''}`}>
+      <div class="display outline-text kz-burst-num">
+        {loss ? formatNumber(total) : `+${formatNumber(total)}`}
+      </div>
+      {tag && (
         <div class="kz-burst-tag">
-          <Icon name={fastest ? 'zap' : 'fire'} size={11} color="#111214" />
-          {fastest ? STR.fastestTag : STR.doubleTag}
+          <Icon name={bet > 1 ? 'fire' : 'zap'} size={11} color="#111214" />
+          {tag}
         </div>
       )}
     </div>
@@ -551,7 +622,7 @@ function Podiums({ match, players }: { match: KuisScene; players: Seat[] }) {
               marginLeft: i === 0 ? px(left) : px(size.gap),
             }}
           >
-            {revealing && st.outcome && st.outcome.score.total > 0 && (
+            {revealing && st.outcome && st.outcome.score.total !== 0 && (
               <Burst outcome={st.outcome} fastest={!match.solo && match.fastestCorrect === rec.id} />
             )}
             <span key={st.answered ? 'in' : 'wait'} class={`kz-pod-av${st.answered ? ' kz-hop' : ''}`}>
@@ -602,7 +673,7 @@ function Chips({ match, players }: { match: KuisScene; players: Seat[] }) {
               class={`kz-lamp${st.lamp !== LAMP.off ? ' is-on' : ''}`}
               style={vars({ '--lamp': st.lamp })}
             />
-            {revealing && st.outcome && st.outcome.score.total > 0 && (
+            {revealing && st.outcome && st.outcome.score.total !== 0 && (
               <Burst outcome={st.outcome} fastest={!match.solo && match.fastestCorrect === rec.id} />
             )}
             <div class="kz-pod-name">{info.name}</div>

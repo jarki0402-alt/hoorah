@@ -1,7 +1,7 @@
 import type { PlayerInfo } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import { Lexicon } from './lexicon';
-import { KataMatch, TIMING } from './logic';
+import { KATA_RULES, KataMatch, TIMING } from './logic';
 import { applyMirror, type KataMirror, MIRROR_LOG, type MirrorInput, MirrorScene, toMirror } from './mirror';
 import type { LogEntry } from './screen';
 import { wordList } from './words';
@@ -72,7 +72,11 @@ describe('kata mirror', () => {
       index: m.current,
       lives: 3,
       words: 0,
+      streak: 0,
     });
+    expect(scene.level).toBe('seru');
+    expect(scene.minLetters).toBe(m.minLetters);
+    expect(scene.trap).toBeNull();
     expect(scene.seats.map((s) => s.id)).toEqual([1, -1]);
     expect(scene.info(-1)?.name).toBe('Bang Jali');
     // The ring reads deadline minus frame time: same seconds left as on the Host.
@@ -116,16 +120,36 @@ describe('kata mirror', () => {
     expect(scene.seatOf(seat.id)?.words).toBe(1);
   });
 
+  it('round-trips a trap, the level, the length rule and streaks', () => {
+    const m = new KataMatch({
+      seats: [1, 2].map((id) => ({ id, connected: true })),
+      lives: 3,
+      lexicon: LEX,
+      seed: 11,
+      now: 0,
+      level: 'gila',
+    });
+    const t0 = toTurn(m);
+    const seat = m.currentSeat!;
+    m.trap = { by: seat.id, prefix: 'ngkung', options: 1 };
+    m.seats[0]!.streak = 4;
+    const scene = new MirrorScene(wire(toMirror(input(m, t0 + 100))), t0 + 100 + OFFSET);
+    expect(scene.level).toBe('gila');
+    expect(scene.trap).toEqual({ by: seat.id, prefix: 'ngkung', options: 1 });
+    expect(scene.seats[0]!.streak).toBe(4);
+    expect(scene.turnMs).toBe(KATA_RULES.gila.turnStartMs);
+  });
+
   it('freezes the ring while the Host is held or this screen is paused', () => {
     const m = makeMatch();
     const t = toTurn(m) + 3000;
     const held = new MirrorScene(wire(toMirror(input(m, t, { held: true }))), 5_000_000);
     expect(held.frozen).toBe(true);
-    expect(held.deadline - held.time(9_000_000)).toBe(TIMING.turnStartMs - 3000);
+    expect(held.deadline - held.time(9_000_000)).toBe(KATA_RULES.seru.turnStartMs - 3000);
 
     const live = new MirrorScene(wire(toMirror(input(m, t))), t + OFFSET);
     live.setLocalPause(true, t + OFFSET + 1000);
-    expect(live.deadline - live.time(t + OFFSET + 8000)).toBe(TIMING.turnStartMs - 4000);
+    expect(live.deadline - live.time(t + OFFSET + 8000)).toBe(KATA_RULES.seru.turnStartMs - 4000);
     live.setLocalPause(false, t + OFFSET + 8000);
     expect(live.frozen).toBe(false);
   });
@@ -142,7 +166,11 @@ describe('kata mirror', () => {
       { ...good, ph: 'nap' },
       { ...good, sk: 'odd' },
       { ...good, px: 42 },
-      { ...good, se: [[1, 'x', 0]] },
+      { ...good, se: [[1, 'x', 0, 0]] },
+      { ...good, se: [[1, 3, 0]] },
+      { ...good, lvl: 'edan' },
+      { ...good, ml: -1 },
+      { ...good, tp: { by: 1, prefix: 'ka' } },
       { ...good, log: [{ kind: 'word', key: 'w', link: { word: 'a' } }] },
       {
         ...good,

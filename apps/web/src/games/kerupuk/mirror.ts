@@ -15,7 +15,7 @@ import { type Look, parseLook } from '@hoorah/protocol';
 import type { Line } from './commentary';
 import { GO_SHOW_MS, type HudModel, type Overlay, type PlateModel, type ResultRow } from './hud';
 import { FEET_Y, laneLayout, PLATE_MAX_W } from './layout';
-import { BASE_PERIOD, BITES, COUNT_MS, type Phase, ROUND_MS, type Swing } from './logic';
+import { BASE_PERIOD, COUNT_MS, MAX_BITES, type Phase, ROUND_MS, type Swing } from './logic';
 import type { LaneModel } from './scene';
 import { STR } from './strings';
 
@@ -63,6 +63,8 @@ export interface MirrorSource {
   phase: Phase;
   round: number;
   rounds: number;
+  /** Bites that finish this round's kerupuk. */
+  need: number;
   /** Game time now, GIGIT and the time cap of the running round. */
   now: number;
   goAt: number;
@@ -118,6 +120,8 @@ export interface KerupukMirror {
   /** Round and rounds in the game. */
   r: number;
   n: number;
+  /** Bites that finish this round's kerupuk (the level and round decide it). */
+  bn: number;
   /** GIGIT and the time cap of the running round, server ms. */
   go: number;
   end: number;
@@ -188,6 +192,7 @@ export function toMirror(src: MirrorSource): KerupukMirror {
     ph: src.phase,
     r: src.round,
     n: src.rounds,
+    bn: src.need,
     go: Math.round(src.toServer(src.goAt)),
     end: Math.round(src.toServer(src.endsAt)),
     hd: src.held ? Math.round(src.toServer(src.now)) : null,
@@ -229,7 +234,7 @@ function parseLane(v: unknown): LaneRow | null {
   const [id, name, rawLook, color, conn, bites, start, period, cu, fin, mood, score, gain, tb, tp, tc] = a;
   const look = parseLook(rawLook);
   if (!look || !isInt(id) || !isText(name, NAME_MAX) || !isColor(color)) return null;
-  if (!isBool(conn) || !isBool(fin) || !isNat(bites) || bites > BITES) return null;
+  if (!isBool(conn) || !isBool(fin) || !isNat(bites) || bites > MAX_BITES) return null;
   if (!isNum(start) || !isNum(period) || period <= 0 || period > BASE_PERIOD * 2) return null;
   if (!isNat(cu) || !isNat(mood) || mood >= MOODS.length || !isInt(score)) return null;
   if (gain !== null && !isInt(gain)) return null;
@@ -303,15 +308,18 @@ export function applyMirror(raw: unknown): KerupukMirror | null {
   const j = raw;
   if (!oneOf(PHASES, j.ph)) return null;
   if (!isInt(j.n) || j.n < 1 || j.n > MAX_ROUNDS || !isInt(j.r) || j.r < 1 || j.r > j.n) return null;
+  if (!isInt(j.bn) || j.bn < 1 || j.bn > MAX_BITES) return null;
+  const need = j.bn;
   if (!isNum(j.go) || !isNum(j.end) || j.end < j.go) return null;
   if (j.hd !== null && !isNum(j.hd)) return null;
   const ln = parseList(j.ln, parseLane, MAX_LANES);
   const ov = parseOverlay(j.ov);
   const tk = parseLine(j.tk);
   if (!ln || !ov || tk === undefined) return null;
-  // One lane per player.
+  // One lane per player, nobody past the end of this round's kerupuk.
   if (new Set(ln.map((row) => row[0])).size !== ln.length) return null;
-  return { v: 1, ph: j.ph, r: j.r, n: j.n, go: j.go, end: j.end, hd: j.hd, ln, ov, tk };
+  if (ln.some((row) => row[5] > need)) return null;
+  return { v: 1, ph: j.ph, r: j.r, n: j.n, bn: need, go: j.go, end: j.end, hd: j.hd, ln, ov, tk };
 }
 
 /* ------------------------------------------------------------------ rebuilding */
@@ -337,6 +345,7 @@ export function mirrorLanes(s: KerupukMirror): LaneModel[] {
     color: r[3],
     connected: r[4],
     bites: r[5],
+    need: s.bn,
     swing: { start: r[6], period: r[7] },
     finished: r[9],
     chokeUntil: r[8],
@@ -398,6 +407,7 @@ export function mirrorHud(s: KerupukMirror, now: number, origin: { x: number; y:
     look: r[2],
     color: r[3],
     bites: r[5],
+    need: s.bn,
     score: r[11],
     connected: r[4],
     choking: r[8] > now,
@@ -448,7 +458,7 @@ export class MarkReader {
       if (first || !prev) continue;
       if (next.bites < prev.bites || next.perfect < prev.perfect || next.chokes < prev.chokes) continue;
       if (next.bites > prev.bites) {
-        out.push({ type: 'bite', id, perfect: next.perfect > prev.perfect, finished: r[5] >= BITES });
+        out.push({ type: 'bite', id, perfect: next.perfect > prev.perfect, finished: r[9] || r[5] >= s.bn });
       }
       if (next.chokes > prev.chokes) out.push({ type: 'choke', id });
     }

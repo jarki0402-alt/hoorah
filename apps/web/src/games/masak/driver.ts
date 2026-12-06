@@ -7,6 +7,7 @@ import { type ControllerView, type Look, lookOfFruit, type PlayerInfo } from '@h
 import type { GameResult, HoorahGame } from '@hoorah/sdk';
 import type { Sfx } from '../../shared/audio';
 import { celebrate, confetti } from '../../shared/confetti';
+import { levelFrom } from '../common/level';
 import { readRecord, submitRecord } from '../common/records';
 import type { HudModel, HudPlayer, HudStation, HudStore } from './hud';
 import {
@@ -18,7 +19,7 @@ import {
   parseRounds,
   type StepResult,
 } from './logic';
-import { DISHES, type DishId, dishOrder, type Focus } from './recipes';
+import { type DishId, dishOrder, type Focus } from './recipes';
 import { buildResult, rankStandings, type SoloRecord, soloRecord } from './results';
 import type { Mood } from './scene/chef';
 import type { StationModel } from './scene/model';
@@ -27,7 +28,7 @@ import { STR } from './strings';
 import * as V from './views';
 
 const TICK_MS = 100;
-/** Key for the solo records (PRD 6.4); the variant is the number of dishes. */
+/** Key for the solo records (PRD 6.4); the variant is the number of dishes and the level. */
 const GAME_ID = 'masak';
 /** Look of a cook who has left the room (their station and HUD row stay). */
 const UNKNOWN_LOOK: Look = lookOfFruit('mangga');
@@ -75,6 +76,8 @@ export class MasakDriver {
   private recordBefore: number | null = null;
   /** Solo: how this game compares with the record, set once at the final card. */
   private record: SoloRecord | null = null;
+  /** Record variant: "<dishes>.<level>". */
+  private variant = '';
 
   constructor(
     private readonly game: HoorahGame,
@@ -86,10 +89,13 @@ export class MasakDriver {
 
   start(): void {
     const rounds = parseRounds(this.game.settings.rounds);
-    const dishes = dishOrder(rounds, randomSeed());
-    this.recordBefore = readRecord(GAME_ID, String(rounds));
+    const level = levelFrom(this.game.settings);
+    const seed = randomSeed();
+    const dishes = dishOrder(rounds, seed);
+    this.variant = `${rounds}.${level}`;
+    this.recordBefore = readRecord(GAME_ID, this.variant);
     this.connected = new Set(this.game.allPlayers.filter((p) => p.connected).map((p) => p.id));
-    this.L = new MasakLogic({ dishes, roster: this.roster(), now: this.clock.now() });
+    this.L = new MasakLogic({ dishes, roster: this.roster(), now: this.clock.now(), level, seed });
     this.view.setStations(this.L.participants.length);
     this.game.on('players', () => this.onPlayers());
     this.game.on('input', (i) => this.onInput(i.from, i.taps, i.buttons, i.atMs));
@@ -279,15 +285,28 @@ export class MasakDriver {
     const t = this.clock.now() / 1000;
     switch (e.type) {
       case 'intro':
-        this.chefLine = e.dishIndex === 0 ? STR.chefIntroFirst(L.dishId) : STR.chefIntro(L.dishId);
+        this.chefLine = L.isJudgeDish(e.dishIndex)
+          ? STR.chefJudge(L.dishId)
+          : e.dishIndex === 0
+            ? STR.chefIntroFirst(L.dishId)
+            : STR.chefIntro(L.dishId);
         this.react('talk', t, 2600);
-        this.sfx('reveal');
+        this.sfx(L.isJudgeDish(e.dishIndex) ? 'gong' : 'reveal');
         return;
-      case 'ready':
+      case 'ready': {
         this.chefLine = null;
         this.lastCount = 0;
         this.react('talk', t, 900);
-        this.sfx('select');
+        const c = L.callout;
+        this.sfx(c === 'ramp' || c === 'last' ? 'tension' : 'select');
+        return;
+      }
+      case 'smoke':
+        this.sfx('hit');
+        this.game.vibrate(e.to, [70, 40, 70, 40, 70]);
+        this.game.vibrate(e.from, [30, 30, 30]);
+        return;
+      case 'clear':
         return;
       case 'cook':
         this.goKey++;
@@ -417,7 +436,7 @@ export class MasakDriver {
     const id = L.participants.length === 1 ? L.participants[0] : undefined;
     const s = id !== undefined ? L.stats.get(id) : undefined;
     if (this.record || !s) return this.record;
-    this.record = soloRecord(submitRecord(GAME_ID, String(L.dishes.length), s.score), s.score);
+    this.record = soloRecord(submitRecord(GAME_ID, this.variant, s.score), s.score);
     return this.record;
   }
 
@@ -456,6 +475,9 @@ export class MasakDriver {
         streak: s.streak,
         stars: show ? show.stars : null,
         dishPoints: show ? show.points : null,
+        near: run?.near ?? null,
+        smokeFrom: run?.smokeLive && run.smokeFrom !== null ? this.name(run.smokeFrom) : null,
+        smokeTo: run?.smokeTo != null ? this.name(run.smokeTo) : null,
       };
     });
     let final: HudModel['final'] = null;
@@ -476,8 +498,10 @@ export class MasakDriver {
       dishCount: L.dishes.length,
       stepIndex: L.stepIndex,
       step: L.step,
-      steps: DISHES[L.dishId].steps,
+      steps: L.steps,
       chefLine: this.chefLine,
+      callout: L.phase === 'ready' ? L.callout : null,
+      judge: L.isJudgeDish(),
       stations,
       rects: [...this.view.stationRects],
       players: L.participants.map((id) => this.hudPlayer(id)),
@@ -502,12 +526,23 @@ export class MasakDriver {
     const run = L.runs.get(id);
     switch (L.phase) {
       case 'intro':
-        return V.introView(dish, L.dishIndex, L.dishes.length);
+        return V.introView(dish, L.dishIndex, L.dishes.length, L.isJudgeDish());
       case 'ready':
-        return V.readyView(step, dish, i, n);
+        return V.readyView(step, dish, i, n, L.callout);
       case 'cook':
         if (run?.grade) {
-          return V.gradedView(step, dish, i, n, run.grade, run.reason!, run.points, run.amount, true);
+          return V.gradedView(
+            step,
+            dish,
+            i,
+            n,
+            run.grade,
+            run.reason!,
+            run.points,
+            run.amount,
+            true,
+            this.gradeExtra(id),
+          );
         }
         return V.cookView(
           step,
@@ -516,10 +551,22 @@ export class MasakDriver {
           n,
           L.progressAt(id, this.clock.now()),
           this.clock.toServer(L.deadline),
+          run?.smokeLive && run.smokeFrom !== null ? this.name(run.smokeFrom) : null,
         );
       case 'reveal':
         if (run?.grade) {
-          return V.gradedView(step, dish, i, n, run.grade, run.reason!, run.points, run.amount, false);
+          return V.gradedView(
+            step,
+            dish,
+            i,
+            n,
+            run.grade,
+            run.reason!,
+            run.points,
+            run.amount,
+            false,
+            this.gradeExtra(id),
+          );
         }
         return V.readyView(step, dish, i, n);
       case 'showcase': {
@@ -529,6 +576,16 @@ export class MasakDriver {
       default:
         return V.idleView();
     }
+  }
+
+  private gradeExtra(id: number): V.GradeExtra {
+    const L = this.L!;
+    const run = L.runs.get(id);
+    return {
+      near: run?.near ?? null,
+      streak: L.stats.get(id)?.streak ?? 0,
+      smokeTo: run?.smokeTo != null ? this.name(run.smokeTo) : null,
+    };
   }
 
   private syncViews(): void {

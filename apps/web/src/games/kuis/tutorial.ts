@@ -48,7 +48,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'choice', options: [...ANSWERS], pick: 0 },
     },
     {
-      text: 'Makin cepat jawaban benar, makin besar poinnya.',
+      text: 'Makin cepat benar, makin besar poinnya. Salah jawab bisa mengurangi poin.',
       scene: () =>
         scene(
           BG,
@@ -57,13 +57,13 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'look', text: 'Terkunci!' },
     },
     {
-      text: '3 benar beruntun? Poin soal berikutnya dobel!',
+      text: 'Di soal-soal akhir, pasang taruhan rahasia di HP. Salah, poin taruhan hilang!',
       scene: () =>
         scene(
           BG,
-          `${box(0, 300, 640, 60, FLOOR, 0)}${appear(mark(true, 220, 110, 32), 0, 3)}${appear(mark(true, 320, 110, 32), 0.5, 3)}${appear(mark(true, 420, 110, 32), 1, 3)}${appear(pulse(`${box(240, 160, 160, 56, GOLD, 14)}${label('DOBEL', 320, 199, { size: 34, color: '#111214' })}`, 320, 188, 1), 1.5, 3)}${hop(fruit('semangka', 320, 290, 80), 30, 1)}`,
+          `${box(0, 300, 640, 60, FLOOR, 0)}${appear(mark(true, 220, 110, 32), 0, 3)}${appear(mark(true, 320, 110, 32), 0.5, 3)}${appear(mark(true, 420, 110, 32), 1, 3)}${appear(pulse(`${box(240, 160, 160, 56, GOLD, 14)}${label('×3', 320, 199, { size: 34, color: '#111214' })}`, 320, 188, 1), 1.5, 3)}${hop(fruit('semangka', 320, 290, 80), 30, 1)}`,
         ),
-      phone: { kind: 'look', text: 'Beruntun! Poin soal berikutnya dobel!' },
+      phone: { kind: 'choice', options: ['Aman ×1', 'Yakin ×2', 'Nekat ×3'], pick: 2 },
     },
   ],
 };

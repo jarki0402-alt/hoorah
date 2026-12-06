@@ -1,4 +1,5 @@
 /** Player-facing text for Juara Eja (Bahasa Indonesia, no em dashes). */
+import type { Level } from '../common/level';
 import type { NearKind } from './logic';
 import type { Lang, Tier } from './words';
 
@@ -31,11 +32,27 @@ export const STR = {
   setupHint: (host: string) => `${host} memilih di HP`,
   setupSolo: 'Main sendiri: kejar rekor beruntun!',
   setupGroup: (words: number) => `${words} kata, makin lama makin sulit`,
+  setupLevel: {
+    santai: 'Santai: waktu lega, jumlah huruf selalu terlihat',
+    seru: 'Seru: waktu lebih singkat, jumlah huruf kata Sulit dirahasiakan',
+    gila: 'Gila: waktu kilat, jumlah huruf selalu rahasia, 2 nyawa',
+  } as Record<Level, string>,
 
   // Screen
   wordChip: (n: number, total: number) => `Kata ${n}/${total}`,
   soloChip: (n: number) => `Kata ${n}`,
   doubleChip: 'Poin ganda',
+  mautChip: 'Kata Maut x3',
+  bestChip: (n: number) => `Rekor ${n}`,
+  bestChipNew: 'Rekor baru!',
+  lettersHidden: 'Jumlah huruf dirahasiakan',
+  announce: {
+    sedang: 'Naik ke kata Sedang',
+    sulit: 'Kata Sulit: poin ganda',
+    maut: 'KATA MAUT',
+  },
+  announceMaut: (penalty: number) =>
+    penalty > 0 ? `Poin x3. Salah eja: minus ${penalty} poin!` : 'Kata terakhir, poin x3!',
   letters: (n: number) => `${n} huruf`,
   replay: 'Dengar lagi',
   replayNoVoice: 'Huruf awal',
@@ -43,6 +60,7 @@ export const STR = {
   introHint: 'Dengarkan dan baca artinya',
   typing: 'Ketik ejaannya di HP',
   streak: (n: number) => `Beruntun ${n}`,
+  streakTag: (n: number) => `${n}x`,
   best: (n: number) => `Rekor ${n}`,
   livesLeft: (n: number) => `${n} nyawa`,
   practiceTag: 'Latihan',
@@ -54,14 +72,17 @@ export const STR = {
   phoneIntroSub: 'Arti kata ada di layar utama.',
   phoneEyebrow: (n: number, total: number, tier: string) => `Kata ${n}/${total} · ${tier}`,
   phoneEyebrowSolo: (streak: number, tier: string) => `Beruntun ${streak} · ${tier}`,
+  phoneEyebrowMaut: (n: number, total: number) => `Kata ${n}/${total} · KATA MAUT x3`,
   phoneTitle: 'Ketik ejaannya',
   phoneTitlePractice: 'Latihan: nyawamu habis',
   phoneHint: 'Dengar katanya, baca artinya di layar.',
+  phoneHintHidden: 'Jumlah huruf dirahasiakan. Dengar baik-baik!',
   phoneHintPractice: 'Tetap ketik! Tidak dapat poin, tapi masuk Kamus Saya.',
   phoneSentTitle: 'Terkirim!',
   phoneSentSub: 'Tunggu yang lain. Huruf dibuka bersama di layar.',
   phoneCorrect: 'Benar!',
   phoneWrong: 'Belum tepat',
+  phoneNear: (detail: string) => `Hampir! ${detail}`,
   phoneTimeout: 'Waktu habis',
   phoneYours: (typed: string) => `Ejaanmu: ${typed}`,
   phoneLifeLost: (left: number) => (left > 0 ? `Nyawa tinggal ${left}` : 'Nyawa habis, lanjut Latihan'),
@@ -72,6 +93,7 @@ export const STR = {
   phoneFinalSolo: (best: number) => `Beruntun terbaik ${best}`,
   points: (n: number) => `${n} poin`,
   plus: (n: number) => `+${n}`,
+  minus: (n: number) => `-${n}`,
   kamusLabel: 'Kamus Saya',
 
   // Final

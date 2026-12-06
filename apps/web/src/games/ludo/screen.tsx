@@ -9,7 +9,7 @@ import { Avatar } from '../../shared/ui';
 import { boardSvg, pawnSvg, VIEW, VIEW_PAD } from './board-art';
 import { SWATCH } from './colors';
 import { geometryFor, layoutPawns } from './geometry';
-import { BASE, boardFor, type ColorId } from './logic';
+import { BASE, boardFor, type ColorId, JUMP_STEPS, powerSquares } from './logic';
 import { type Banner, type HudModel, type LudoStore, RING_LEN, RING_R, type SeatCard } from './store';
 import { STR } from './strings';
 
@@ -66,7 +66,17 @@ function DieFace({ value }: { value: number }) {
   );
 }
 
-function Dice({ value, rolling, rollId }: { value: number | null; rolling: boolean; rollId: number }) {
+function Dice({
+  value,
+  rolling,
+  rollId,
+  spent = false,
+}: {
+  value: number | null;
+  rolling: boolean;
+  rollId: number;
+  spent?: boolean;
+}) {
   const [face, setFace] = useState(value ?? 6);
   useEffect(() => {
     if (!rolling) {
@@ -84,7 +94,9 @@ function Dice({ value, rolling, rollId }: { value: number | null; rolling: boole
   }, [rolling, value, rollId]);
   return (
     <div
-      class={`ld-die${rolling ? ' is-rolling' : ''}${value === null && !rolling ? ' is-idle' : ''}`}
+      class={`ld-die${rolling ? ' is-rolling' : ''}${value === null && !rolling ? ' is-idle' : ''}${
+        spent && !rolling ? ' is-spent' : ''
+      }`}
       key={rollId}
     >
       <DieFace value={rolling ? face : (value ?? face)} />
@@ -109,9 +121,35 @@ function Board({ store, m, s }: { store: LudoStore; m: HudModel; s: number }) {
   const turnSeat = m.turn?.seat ?? -1;
   const w = cell * 0.84;
   const glow = m.turn ? geom.base(m.turn.color) : null;
+  const shielded = new Set(m.shielded);
+  const powers = m.powers ? [...powerSquares(spec)] : [];
   return (
     <>
       <div class="ld-board-art" dangerouslySetInnerHTML={{ __html: art }} />
+      {powers.map(([abs, kind]) => {
+        const p = geom.track(abs);
+        return (
+          <div
+            key={abs}
+            class={`ld-power is-${kind}`}
+            style={{
+              left: store.px(p.x),
+              top: store.px(p.y),
+              width: cell * 0.78,
+              height: cell * 0.78,
+              fontSize: cell * 0.36,
+            }}
+          >
+            {kind === 'jump' ? (
+              <span class="display">+{JUMP_STEPS}</span>
+            ) : (
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M10 1.5 L17.5 4.2 V9.5 C17.5 14 14.3 17 10 18.6 C5.7 17 2.5 14 2.5 9.5 V4.2Z" />
+              </svg>
+            )}
+          </div>
+        );
+      })}
       {m.turn && glow && (
         <div
           class={`ld-base-glow${glow.round ? ' is-round' : ''}`}
@@ -147,6 +185,7 @@ function Board({ store, m, s }: { store: LudoStore; m: HudModel; s: number }) {
               }}
             >
               {isLegal && <div class="ld-pawn-ring" style={{ borderColor: SWATCH[p.color].main }} />}
+              {shielded.has(key) && p.progress < spec.home && <div class="ld-pawn-shield" />}
               <div class="ld-pawn-body" dangerouslySetInnerHTML={{ __html: pawnArt(p.color, p.pawn) }} />
             </div>
           );
@@ -246,11 +285,15 @@ function TurnCard({ store, m }: { store: LudoStore; m: HudModel }) {
           </div>
         </div>
       )}
-      <div class="ld-tray" style={t ? { ['--tc' as string]: SWATCH[t.color].main } : undefined}>
-        <Dice value={m.dice} rolling={m.rolling} rollId={m.rollId} />
+      <div
+        class={`ld-tray${m.pair ? ' is-pair' : ''}`}
+        style={t ? { ['--tc' as string]: SWATCH[t.color].main } : undefined}
+      >
+        <Dice value={m.dice} rolling={m.rolling} rollId={m.rollId} spent={m.spent.includes(0)} />
+        {m.pair && <Dice value={m.dice2} rolling={m.rolling} rollId={m.rollId} spent={m.spent.includes(1)} />}
         {m.six && (
           <div class="ld-six" key={m.rollId}>
-            {STR.toastSix}
+            {m.pair ? STR.toastDouble : STR.toastSix}
           </div>
         )}
       </div>
@@ -259,9 +302,25 @@ function TurnCard({ store, m }: { store: LudoStore; m: HudModel }) {
   );
 }
 
-function Legend() {
+function Legend({ powers }: { powers: boolean }) {
   return (
     <div class="ld-card ld-legend">
+      {powers && (
+        <>
+          <div class="ld-legend-row">
+            <span class="ld-mini-power is-jump display">+{JUMP_STEPS}</span>
+            <span>{STR.legendJump}</span>
+          </div>
+          <div class="ld-legend-row">
+            <span class="ld-mini-power is-shield">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M10 1.5 L17.5 4.2 V9.5 C17.5 14 14.3 17 10 18.6 C5.7 17 2.5 14 2.5 9.5 V4.2Z" />
+              </svg>
+            </span>
+            <span>{STR.legendShield}</span>
+          </div>
+        </>
+      )}
       <div class="ld-legend-row">
         <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
           <path
@@ -275,6 +334,12 @@ function Legend() {
         <span class="ld-mini-die">6</span>
         <span>{STR.rulesLines[0]}</span>
       </div>
+      {powers && (
+        <div class="ld-legend-row">
+          <span class="ld-mini-die">=</span>
+          <span>{STR.legendBonus}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -343,7 +408,7 @@ function BannerView({ b }: { b: Banner }) {
       <div class="ld-banner ld-intro" key={b.key}>
         <div class="display outline-text ld-banner-title">{STR.rulesTitle}</div>
         <ul class="ld-rules">
-          {STR.rulesLines.map((l) => (
+          {(b.rules ?? STR.rulesLines).map((l) => (
             <li key={l}>{l}</li>
           ))}
         </ul>
@@ -395,7 +460,7 @@ export function LudoScreen({ store, size }: { store: LudoStore; size: Signal<Sta
         <div class="ld-side" style={{ top: r.top, left: sz.w - PANEL_W - EDGE * 1.5 }}>
           <TurnCard store={store} m={m} />
           <SeatsPanel m={m} tall />
-          {m.seats.length <= 4 && <Legend />}
+          {m.seats.length <= (m.powers ? 2 : 4) && <Legend powers={m.powers} />}
         </div>
         {banner}
       </div>
@@ -406,7 +471,7 @@ export function LudoScreen({ store, size }: { store: LudoStore; size: Signal<Sta
     <div class={`ld-root${store.paused.value ? ' is-paused' : ''}`}>
       <div class="ld-side ld-left" style={{ ...side, left: Math.max(EDGE, r.left - PANEL_W - EDGE * 1.5) }}>
         <TurnCard store={store} m={m} />
-        <Legend />
+        <Legend powers={m.powers} />
       </div>
       {board}
       <div

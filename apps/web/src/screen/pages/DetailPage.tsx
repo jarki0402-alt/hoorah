@@ -1,25 +1,36 @@
 import type { ComponentChild } from 'preact';
 import { useEffect } from 'preact/hooks';
+import { isLevel, LEVELS, type Level } from '../../games/common/level';
 import { GAMES, MOODS, playsRemote } from '../../shared/games';
 import { cardTag } from '../../shared/homeRows';
 import { KeyArt } from '../../shared/keyart';
 import { Avatar, Icon, type IconName } from '../../shared/ui';
 import { AccessTag, FocusButton } from '../components';
-import { setFocusMap } from '../nav';
+import { focused, setFocusMap } from '../nav';
 import {
   canPlayGame,
   connected,
   goHome,
+  levelPick,
   offer,
   openTutorial,
+  pickLevel,
   remoteOn,
   selected,
   sfx,
   startGame,
   tutorial,
 } from '../store';
-import { OFFER, REMOTE } from '../strings';
+import { LEVEL, OFFER, REMOTE } from '../strings';
 import { OfferLayer } from './OfferOverlay';
+
+/** Focus id of a Tingkat chip. */
+const chipId = (level: Level): string => `lv-${level}`;
+const CHIP_IDS = LEVELS.map(chipId);
+const levelOf = (fid: string): Level | null => {
+  const v = fid.startsWith('lv-') ? fid.slice(3) : '';
+  return isLevel(v) ? v : null;
+};
 
 export function DetailPage() {
   const id = selected.value;
@@ -34,13 +45,20 @@ export function DetailPage() {
   // A far-away main screen watches and cannot show this game yet (long-distance play).
   const remote = remoteOn.value;
   const farOff = remote && !playsRemote(id);
+  // Tingkat picker (games with levels): its chips sit left of "Main" in the same focus row.
+  const pick = levelPick.value;
+  const hasLevels = pick !== null;
   useEffect(() => {
     // "Cara main" or the Pass offer open on top: it owns the remote until it closes.
     if (reading || offerOpen) return;
     return setFocusMap(
       {
-        rows: [['play'], ['howto'], ['back']],
+        rows: hasLevels ? [[...CHIP_IDS, 'play'], ['howto'], ['back']] : [['play'], ['howto'], ['back']],
+        // Up from "Cara main" lands on "Main", not on the first chip.
+        pickCol: (toRow, fromRow) => (hasLevels && toRow === 0 && fromRow > 0 ? CHIP_IDS.length : undefined),
         onOk: (fid) => {
+          const level = levelOf(fid);
+          if (level) return pickLevel(level);
           // startGame opens the offer for a game this room cannot start.
           if (fid === 'play') return startGame(id);
           if (fid === 'howto') return openTutorial(id);
@@ -57,7 +75,7 @@ export function DetailPage() {
       },
       'play',
     );
-  }, [id, reading, offerOpen]);
+  }, [id, reading, offerOpen, hasLevels]);
 
   const mood = MOODS[g.mood];
   const list = connected.value;
@@ -116,6 +134,7 @@ export function DetailPage() {
             </div>
           ))}
         </div>
+        {pick && <LevelPicker level={pick.level} gila={pick.gila} />}
         <div style={{ marginTop: 6, fontSize: 15, fontWeight: 800 }}>Cara main</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
           {g.howTo.map((h, i) => (
@@ -192,6 +211,37 @@ export function DetailPage() {
         <div style={{ fontSize: 12, color: 'var(--text-3)', textAlign: 'center' }}>{g.tips[0]}</div>
       </div>
       <OfferLayer />
+    </div>
+  );
+}
+
+/** Tingkat: Santai, Seru, Gila. The picked one is a filled chip; a locked Gila shows a lock. */
+function LevelPicker({ level, gila }: { level: Level; gila: boolean }) {
+  // The focused chip explains itself; otherwise the picked level does.
+  const shown = levelOf(focused.value) ?? level;
+  return (
+    <div class="level-row">
+      <div class="level-title">{LEVEL.title}</div>
+      <div class="level-chips">
+        {LEVELS.map((lv) => {
+          const locked = lv === 'gila' && !gila;
+          return (
+            <FocusButton
+              key={lv}
+              id={chipId(lv)}
+              class={`level-chip ${lv === level ? 'is-on' : ''} ${locked ? 'is-locked' : ''}`}
+              aria-label={locked ? `${LEVEL.name[lv]}: ${LEVEL.lockedHint}` : LEVEL.name[lv]}
+            >
+              {locked && <Icon name="lock" size={14} stroke={2.6} />}
+              {LEVEL.name[lv]}
+            </FocusButton>
+          );
+        })}
+      </div>
+      <div class="level-note">
+        <div class="level-desc">{LEVEL.desc[shown]}</div>
+        {!gila && <div class="level-hint">{LEVEL.lockedHint}</div>}
+      </div>
     </div>
   );
 }

@@ -94,6 +94,8 @@ export class HopBrain {
       const settled = plat.left + slot + 0.5;
       const drift = settled + lane.speed * span;
       if (drift < -0.3 || drift > COLS - 0.7) return false;
+      // A log that goes under within the span is no place to stand (it wobbles first).
+      if (plat.sink > 0 || platformAt(lane, t0 + span, drift, this.buf) === null) return false;
       return drift > X_MIN && drift < X_MAX;
     }
     return true;

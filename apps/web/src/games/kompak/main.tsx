@@ -10,13 +10,21 @@ import { effect, type ReadonlySignal, signal } from '@preact/signals';
 import { render } from 'preact';
 import type { Sfx } from '../../shared/audio';
 import { celebrate, confetti } from '../../shared/confetti';
+import { levelFrom } from '../common/level';
 import { fontsReady, mountStage } from '../common/stage';
 import { backdropUrl } from './backdrop';
-import { buildResult, type KompakEvent, KompakMatch, type PlayerPresence, type RoundScore } from './logic';
+import {
+  buildResult,
+  type KompakEvent,
+  KompakMatch,
+  type PlayerPresence,
+  type RoundScore,
+  rulesFor,
+} from './logic';
 import { applyMirror, type KompakMirror, MirrorScene, toMirror } from './mirror';
 import { STR } from './strings';
 import { FrameBus, KompakTv, type SeatInfo, type StageSize, type TvModel } from './tv';
-import { optionIndex, viewFor } from './views';
+import { betFromAction, optionIndex, viewFor } from './views';
 import './kompak.css';
 
 const DEFAULT_ROUNDS = 12;
@@ -131,7 +139,10 @@ class KompakDriver implements TvModel {
     for (const e of events) {
       switch (e.type) {
         case 'phase':
-          if (e.phase === 'intro') this.sfx('reveal');
+          if (e.phase === 'intro') {
+            const banner = this.match.banner;
+            this.sfx(banner === 'final' ? 'gong' : banner || this.match.beda ? 'round' : 'reveal');
+          } else if (e.phase === 'bet') this.sfx('tension');
           else if (e.phase === 'question') this.sfx('tick');
           else if (e.phase === 'final') {
             this.sfx('win');
@@ -139,6 +150,7 @@ class KompakDriver implements TvModel {
           } else if (e.phase === 'ended') this.finish();
           break;
         case 'locked':
+        case 'betLocked':
           this.sfx('select');
           break;
         case 'cue':
@@ -157,7 +169,8 @@ class KompakDriver implements TvModel {
   private onReveal(result: RoundScore): void {
     this.sfx('drop', 300);
     const scored = result.outcomes.some((o) => o.points > 0);
-    if (result.unanimous && result.mode === 'group') this.sfx('super', STAMP_MS);
+    const bigBet = result.outcomes.some((o) => o.points > 0 && o.bet === 3);
+    if ((result.unanimous && result.mode === 'group' && !result.beda) || bigBet) this.sfx('super', STAMP_MS);
     else if (result.mode === 'sehati' && scored) this.sfx('cheer', STAMP_MS);
     else this.sfx(scored ? 'correct' : 'wrong', STAMP_MS);
     for (const o of result.outcomes) {
@@ -189,6 +202,16 @@ class KompakDriver implements TvModel {
 
   private onAction(from: number, action: ControllerToGame): void {
     if (action.k !== 'action') return;
+    if (this.match.phase === 'bet') {
+      const bet = betFromAction(action.value) ?? betFromAction(action.id);
+      const placed = bet === null ? [] : this.match.placeBet(from, bet, this.game.now());
+      if (placed.length) this.handle(placed);
+      else {
+        this.lastSent.delete(from);
+        this.syncViews();
+      }
+      return;
+    }
     let idx = optionIndex(action.id);
     if (idx < 0) idx = optionIndex(action.value);
     if (idx < 0) return;
@@ -262,6 +285,7 @@ async function boot(): Promise<void> {
   const match = new KompakMatch({
     seed: randomSeed(),
     rounds: roundsFrom(game.settings),
+    rules: rulesFor(levelFrom(game.settings)),
     now: game.now(),
     players: presenceOf(game),
     recent: new Set(recent),

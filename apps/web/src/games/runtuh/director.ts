@@ -22,9 +22,9 @@ import type { GameAward, GameResult, HoorahGame, MusicIntensity } from '@hoorah/
 import { cpuSkill, isCpu, reportSoloResult, soloOpponents } from '../common/cpu';
 import { GameClock } from '../dapur/clock';
 import { COLOR_HEX } from './arena';
-import { ContestantBrain, TAKEOVER_SKILL } from './brain';
+import { ContestantBrain, levelSkill, TAKEOVER_SKILL } from './brain';
 import type { Chip, HudStore } from './hud';
-import type { RuntuhEvent, RuntuhMatch, PlayerInfo as Seat } from './logic';
+import type { Contestant, Rule, RuntuhEvent, RuntuhMatch, PlayerInfo as Seat } from './logic';
 import { EventLog, type MirrorLink, PUBLISH_MS, toMirror } from './mirror';
 import { buildResult, pickAwards } from './results';
 import type { RuntuhScene } from './scene';
@@ -101,7 +101,7 @@ export class Director {
     private readonly hud: HudStore,
     private readonly due: (now: number) => boolean = () => true,
   ) {
-    this.skill = cpuSkill(game.gameId);
+    this.skill = levelSkill(cpuSkill(game.gameId), m.level);
   }
 
   start(): void {
@@ -276,7 +276,7 @@ export class Director {
         this.hud.intro.value = {
           of: STR.roundOf(e.no, m.rules.length),
           name: STR.rules[e.rule].name,
-          desc: STR.rules[e.rule].desc,
+          desc: this.introDesc(e.rule),
           double: m.isFinal,
         };
         this.scene.players.setTags(false);
@@ -356,14 +356,23 @@ export class Director {
         this.buzz(e.id, 40);
         return;
       }
+      case 'almost':
+        this.show({ k: 'almost', id: e.id, late: e.late });
+        this.sendView(e.id, true);
+        return;
+      case 'lastCall':
+        this.show({ k: 'lastCall' });
+        return;
       case 'roundEnd': {
         this.setHurry(false);
         this.setIntensity(0);
         const alive = m.alive().length;
         this.game.sfx(alive > 0 ? 'cheer' : 'boo');
+        const best = m.alive().reduce<Contestant | null>((a, p) => (!a || p.streak > a.streak ? p : a), null);
+        const streak = best && best.streak >= 2 ? best : null;
         this.hud.end.value = {
           title: STR.roundDone,
-          sub: STR.survivors(alive),
+          sub: STR.survivors(alive) + (streak ? STR.streakNote(streak.name, streak.streak) : ''),
           rows: m.players.map((p) => ({
             ...this.chip(p.id)!,
             points: e.points.get(p.id) ?? 0,
@@ -395,6 +404,16 @@ export class Director {
         this.finish();
         return;
     }
+  }
+
+  /** The rule's explanation, plus on Seru and Gila how tight the first call is and what the final risks. */
+  private introDesc(rule: Rule): string {
+    const m = this.m;
+    const desc = STR.rules[rule].desc;
+    if (m.isFinal) return `${desc} ${STR.finalNote(!m.tuning.fallKeeps)}`;
+    const first = m.calls[0];
+    if (m.level === 'santai' || !first || rule === 'gelap') return desc;
+    return `${desc} ${STR.callNote(first.count, first.targets.length)}`;
   }
 
   private finish(): void {
@@ -499,7 +518,7 @@ export class Director {
       } else if (m.rule === 'gelap') {
         target = STR.callDarkCount;
       } else {
-        head = c.sum ? STR.callSum : STR.callHead;
+        head = c.sum ? (c.color ? STR.callMix : STR.callSum) : STR.callHead;
         target = STR.callTarget(c);
         tint = c.color ? COLOR_HEX[c.color] : null;
       }

@@ -78,6 +78,9 @@ export class HudStore {
   readonly center = signal<Center | null>(null);
   readonly onIce = signal('');
   readonly locks = signal('');
+  /** This floe's twist ("Angin ke kanan", "Lubang tengah"; '' on open ice) and hidden aims (Gila). */
+  readonly twist = signal('');
+  readonly blind = signal(false);
   readonly chips = signal<PlayerChip[]>([]);
   readonly intro = signal<IntroCard | null>(null);
   readonly end = signal<{ title: string; rows: EndRow[] } | null>(null);
@@ -124,6 +127,8 @@ export class HudStore {
     this.shot.value = b.shot;
     this.onIce.value = b.onIce;
     this.locks.value = b.locks;
+    this.twist.value = b.twist;
+    this.blind.value = b.blind;
     this.center.value = b.center;
     this.chips.value = b.chips;
   }
@@ -136,6 +141,8 @@ export interface Board {
   shot: string;
   onIce: string;
   locks: string;
+  twist: string;
+  blind: boolean;
   center: Center | null;
   chips: PlayerChip[];
 }
@@ -164,6 +171,8 @@ export function boardOf(
     shot: active && m.shot > 0 ? STR.shotLine(m.shot, m.nextEdge < m.edge) : '',
     onIce: active ? `${m.standing().length}/${m.contestants().length}` : '',
     locks: m.phase === 'aim' ? STR.locked(m.locks()) : '',
+    twist: active ? STR.arenaPill(m.layout.kind, m.layout.wind.x, m.layout.wind.y) : '',
+    blind: m.phase === 'aim' && m.cfg.hideAims,
     center:
       m.phase === 'aim'
         ? { mode: 'aim', seconds: Math.max(1, m.aimLeft) }
@@ -200,6 +209,8 @@ export function Hud({ store }: { store: HudStore }) {
             {store.double.value && <span class="es-x2">{STR.double}</span>}
           </span>
           {store.shot.value && <span class="es-pill">{store.shot.value}</span>}
+          {store.twist.value && <span class="es-pill is-twist">{store.twist.value}</span>}
+          {store.blind.value && <span class="es-pill is-blind">{STR.blindPill}</span>}
         </div>
       )}
       {!fin && store.onIce.value && (

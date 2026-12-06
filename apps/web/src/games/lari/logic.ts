@@ -23,6 +23,7 @@
  */
 import { PAD_ACTION, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_UP, u16Delta } from '@hoorah/protocol';
 import { CONTROL_DEFAULTS } from '../../shared/controls';
+import { LEVEL_DEFAULT, type Level } from '../common/level';
 import { lowerBound, type Obstacle, type ObstacleKind, Track } from './track';
 
 export type Mode = 'sprint' | 'survive';
@@ -84,9 +85,81 @@ export const TUNING = {
   backShrinkTo: 240,
   /** Speed-up call-outs every this many seconds. */
   fasterEvery: 30,
+  /** A clearing move started no earlier than this before the touch is a close call ("Nyaris!"). */
+  closeCall: 0.12,
+  /** Coins in a row (no stumble) for each step of the coin multiplier, and its top. */
+  comboStep: 10,
+  comboMax: 3,
 } as const;
 
 export type Tuning = { -readonly [K in keyof typeof TUNING]: number };
+
+/**
+ * What the match level (Santai, Seru, Gila) changes. Santai is the original run. The wait for a
+ * late phone press (`hitGrace`, covering a relay round trip) stays at 250 ms on every level on
+ * purpose; the levels tighten how late the move itself may be (`lateOk`, `coyote`, never under
+ * 80 ms), the blink after a stumble, the cost of a stumble and how fast the back line closes in.
+ */
+export interface LevelRules {
+  /** Seconds into the pack speed curve at the start signal (a faster start). */
+  startT: number;
+  /** Track difficulty at the start (0..1) and metres until full difficulty. */
+  diffStart: number;
+  diffLen: number;
+  /** Lives of the person in a solo Sprint; 0 = no lives (a stumble only costs metres). */
+  soloSprintLives: number;
+  /** Added to the computer runners' adaptive skill (sharper on Gila). */
+  cpuBoost: number;
+  tuning: Partial<Tuning>;
+}
+
+export const LEVEL_RULES: Readonly<Record<Level, LevelRules>> = {
+  santai: { startT: 0, diffStart: 0, diffLen: 2600, soloSprintLives: 0, cpuBoost: 0, tuning: {} },
+  seru: {
+    startT: 15,
+    diffStart: 0.25,
+    diffLen: 2000,
+    soloSprintLives: 0,
+    cpuBoost: 0.05,
+    tuning: {
+      lateOk: 0.08,
+      coyote: 0.08,
+      safeTime: 1,
+      stumbleCost: 20,
+      backStart: 11,
+      backEnd: 7,
+      backShrinkFrom: 45,
+      backShrinkTo: 180,
+    },
+  },
+  gila: {
+    startT: 35,
+    diffStart: 0.45,
+    diffLen: 1300,
+    soloSprintLives: 3,
+    cpuBoost: 0.12,
+    tuning: {
+      lateOk: 0.08,
+      coyote: 0.08,
+      safeTime: 0.85,
+      stumbleCost: 25,
+      backStart: 10,
+      backEnd: 6,
+      backShrinkFrom: 20,
+      backShrinkTo: 120,
+    },
+  },
+};
+
+/** Lives each person gets: only one person against the computer in a Sprint on a level with lives. */
+export function livesFor(level: Level, mode: Mode, people: number, cpus: number): number {
+  return mode === 'sprint' && people === 1 && cpus > 0 ? LEVEL_RULES[level].soloSprintLives : 0;
+}
+
+/** Coin multiplier for `combo` coins in a row (1, 2, 3...). */
+export function comboMult(combo: number, t: Pick<Tuning, 'comboStep' | 'comboMax'> = TUNING): number {
+  return Math.min(t.comboMax, 1 + Math.floor(combo / t.comboStep));
+}
 
 /** Share of the rising gravity felt around the apex (the float). */
 const HANG_SHARE = 0.3;
@@ -255,6 +328,15 @@ export interface Runner {
   pendingAt: number;
   lastHit: number;
   coins: number;
+  /** Coins in a row since the last stumble, and the points they earned (with multiplier). */
+  combo: number;
+  coinPts: number;
+  /** Lives left (solo Sprint on Gila); null = no lives. */
+  lives: number | null;
+  /** Id of the last obstacle called a close call (no repeat for one obstacle). */
+  closeId: number;
+  /** Close calls this run. */
+  closes: number;
   stumbles: number;
   jumps: number;
   out: boolean;
@@ -277,6 +359,13 @@ export type LariEvent =
   | { type: 'fall'; id: number }
   | { type: 'dodge'; id: number }
   | { type: 'out'; id: number; place: number }
+  /** Cleared with a move made in the last moment ("Nyaris!"). */
+  | { type: 'close'; id: number }
+  /** The coin multiplier went up (`mult` >= 2), or a stumble broke it (`lost`). */
+  | { type: 'combo'; id: number; mult: number }
+  | { type: 'comboLost'; id: number; mult: number }
+  /** A stumble cost a life (`left` remain); at 0 the runner is out of the run. */
+  | { type: 'life'; id: number; left: number }
   | { type: 'faster'; level: number }
   | { type: 'finish' };
 
@@ -286,6 +375,10 @@ export interface RunOptions {
   mode: Mode;
   runners: readonly RunnerSetup[];
   seed: number;
+  /** Match level (default Seru). */
+  level?: Level;
+  /** Lives per person (see `livesFor`); 0 or missing = none. */
+  lives?: number;
   tuning?: Partial<Tuning>;
   /** A prepared track (tests); otherwise one is generated from `seed`. */
   track?: Track;
@@ -303,6 +396,9 @@ const byDistance = (a: Runner, b: Runner) => a.d - b.d;
 
 export class LariRun {
   readonly mode: Mode;
+  readonly level: Level;
+  /** Seconds into the pack speed curve at the start (`LevelRules.startT`). */
+  readonly startT: number;
   readonly tuning: Tuning;
   readonly track: Track;
   readonly runners: Runner[];
@@ -323,17 +419,24 @@ export class LariRun {
 
   constructor(opts: RunOptions) {
     this.mode = opts.mode;
-    this.tuning = { ...TUNING, ...opts.tuning };
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    const rules = LEVEL_RULES[this.level];
+    this.startT = rules.startT;
+    this.tuning = { ...TUNING, ...rules.tuning, ...opts.tuning };
     const shape = jumpShape(this.tuning);
+    const d0 = distanceAt(this.startT);
     this.track =
       opts.track ??
       new Track({
         seed: opts.seed,
-        speedAt: (d) => speedAt(timeAtDistance(d)),
+        speedAt: (d) => speedAt(timeAtDistance(d + d0)),
         airTime: shape.airTime,
         jumpPeak: shape.peak,
+        diffStart: rules.diffStart,
+        diffLen: rules.diffLen,
       });
-    this.speed = speedAt(0);
+    this.speed = speedAt(this.startT);
+    const lives = Math.max(0, Math.floor(opts.lives ?? 0));
     // Start in a loose staggered pack across the three lanes.
     this.runners = opts.runners.map((s, idx) => {
       const lane = ([0, -1, 1][idx % 3] ?? 0) as number;
@@ -373,6 +476,11 @@ export class LariRun {
         pendingAt: 0,
         lastHit: -1,
         coins: 0,
+        combo: 0,
+        coinPts: 0,
+        lives: lives > 0 && !s.cpu ? lives : null,
+        closeId: -1,
+        closes: 0,
         stumbles: 0,
         jumps: 0,
         out: false,
@@ -420,9 +528,9 @@ export class LariRun {
     return this.mode === 'sprint' ? Math.max(0, base - r.stumbles * this.tuning.stumbleCost) : base;
   }
 
-  /** Sprint score: distance plus coins. */
+  /** Sprint score: distance plus coin points (coins in a row count double, then triple). */
   scoreOf(r: Runner): number {
-    return Math.round(this.distOf(r)) + r.coins * this.tuning.coinPoints;
+    return Math.round(this.distOf(r)) + r.coinPts;
   }
 
   /** Everyone, best first (live ranking, also the final order once done). */
@@ -611,7 +719,7 @@ export class LariRun {
       return;
     }
     this.t += dt;
-    const v = speedAt(this.t);
+    const v = speedAt(this.t + this.startT);
     this.speed = v;
     this.ghostD += v * dt;
     for (const r of this.runners) if (!r.out) this.move(r, v, dt);
@@ -754,6 +862,7 @@ export class LariRun {
       if (sidestep || move) {
         r.pending = null;
         this.events.push({ type: 'dodge', id: r.id });
+        this.noteClose(r, p, sidestep ? r.laneAt : this.remedyAt(r, p), r.pendingAt);
       } else if (this.t - r.pendingAt >= grace) {
         r.pending = null;
         this.hit(r, p);
@@ -765,7 +874,11 @@ export class LariRun {
       const o = obs[i]!;
       if (o.d - o.len / 2 > r.d + 1) break;
       if (o === r.pending || o.id === r.lastHit) continue;
-      if (!this.touches(r, o) || this.clears(r, o)) continue;
+      if (!this.touches(r, o)) continue;
+      if (this.clears(r, o)) {
+        this.noteClose(r, o, this.remedyAt(r, o), this.t);
+        continue;
+      }
       if (r.safeT > 0 && o.kind !== 'gap') continue;
       if (grace <= 0) {
         this.hit(r, o);
@@ -777,6 +890,18 @@ export class LariRun {
       }
     }
     this.collectCoins(r);
+  }
+
+  /**
+   * A close call: `o` was cleared by a move pressed (`at`, run time as of the press) no earlier
+   * than `closeCall` before the touch (`touchAt`). Only the pressed time counts, so a press that
+   * was early but slow to arrive over the relay is not called close.
+   */
+  private noteClose(r: Runner, o: Obstacle, at: number, touchAt: number): void {
+    if (o.id === r.closeId || at < touchAt - this.tuning.closeCall) return;
+    r.closeId = o.id;
+    r.closes++;
+    this.events.push({ type: 'close', id: r.id });
   }
 
   private hit(r: Runner, o: Obstacle): void {
@@ -818,6 +943,23 @@ export class LariRun {
     r.safeT = T.safeTime;
     r.stumbles++;
     this.events.push({ type: 'stumble', id: r.id, kind });
+    const mult = comboMult(r.combo, T);
+    if (mult > 1) this.events.push({ type: 'comboLost', id: r.id, mult });
+    r.combo = 0;
+    // A seat the computer covers (dropped phone) never spends the person's lives.
+    if (r.lives !== null && !r.takeover && r.lives > 0) {
+      r.lives--;
+      this.events.push({ type: 'life', id: r.id, left: r.lives });
+      if (r.lives === 0) this.retire(r);
+    }
+  }
+
+  /** Out of lives: the runner stops where it is and keeps its score. */
+  private retire(r: Runner): void {
+    r.out = true;
+    r.outT = this.t;
+    r.pending = null;
+    r.laneQueue.length = 0;
   }
 
   private fall(r: Runner): void {
@@ -866,6 +1008,11 @@ export class LariRun {
       if (Math.abs(c.lane * W - r.x) < 0.9 && Math.abs(c.y - mid) < 0.95) {
         c.taken = true;
         r.coins++;
+        const before = comboMult(r.combo, this.tuning);
+        r.combo++;
+        const mult = comboMult(r.combo, this.tuning);
+        r.coinPts += this.tuning.coinPoints * mult;
+        if (mult > before) this.events.push({ type: 'combo', id: r.id, mult });
         this.events.push({ type: 'coin', id: r.id, coin: c.id, lane: c.lane, d: c.d, y: c.y });
       }
     }
@@ -877,7 +1024,7 @@ export class LariRun {
     const line = this.outLine;
     if (this.mode === 'sprint') {
       for (const r of this.runners) {
-        if (r.d < line) {
+        if (!r.out && r.d < line) {
           r.d = line;
           r.prevD = Math.max(r.prevD, line - r.speed / 60);
         }
@@ -906,8 +1053,11 @@ export class LariRun {
   private checkEnd(): void {
     if (this.phase !== 'run') return;
     let done = false;
-    if (this.mode === 'sprint') done = this.t >= this.tuning.sprintSeconds;
-    else {
+    if (this.mode === 'sprint') {
+      // Out of lives ends a solo Sprint at once (only people ever have lives).
+      const people = this.runners.filter((r) => !r.cpu);
+      done = this.t >= this.tuning.sprintSeconds || (people.length > 0 && people.every((r) => r.out));
+    } else {
       let alive = 0;
       let people = 0;
       let peopleIn = 0;

@@ -95,6 +95,8 @@ export class KarungScene extends Phaser.Scene {
   beatPhase = 0.5;
   trackLength = 50;
   hopMs = 380;
+  /** Hole distances of the current race (metres), drawn across every lane. */
+  private holes: readonly number[] = [];
 
   private resolveReady!: () => void;
   private readonly images: Map<string, HTMLImageElement>;
@@ -277,7 +279,32 @@ export class KarungScene extends Phaser.Scene {
     g.fillStyle(0xfffdf4, 1);
     g.fillRect(START_X - 3, top - 4, 6, bottom - top + 8);
     g.fillRect(FINISH_X - 4, top - 4, 8, bottom - top + 8);
+    this.drawHoles(centers, spacing);
     this.drawRibbon();
+  }
+
+  /** Muddy holes ("Lubang!") across every lane: dug-out rim, dark inside. */
+  private drawHoles(centers: readonly number[], spacing: number): void {
+    const g = this.lanesG;
+    for (const h of this.holes) {
+      const x = START_X + (h / this.trackLength) * (FINISH_X - START_X);
+      const w = Math.max(26, spacing * 0.42);
+      const ht = Math.max(14, spacing * 0.32);
+      for (const c of centers) {
+        const y = c + spacing * 0.18;
+        g.fillStyle(0x8a5a2b, 1);
+        g.fillEllipse(x, y, w + 10, ht + 7);
+        g.fillStyle(0x3b2614, 1);
+        g.fillEllipse(x, y + 1, w, ht);
+      }
+    }
+  }
+
+  /** Holes of the new race; redraws the lanes when they change. */
+  setHoles(holes: readonly number[]): void {
+    if (holes.length === this.holes.length && holes.every((h, i) => h === this.holes[i])) return;
+    this.holes = [...holes];
+    if (this.lanesG) this.drawLanes();
   }
 
   /** Red-white ribbon between two bamboo poles; it hangs in two halves once someone breaks it. */
@@ -468,12 +495,17 @@ export class KarungScene extends Phaser.Scene {
     if (r.mode === 'stumble') r.mode = 'race';
     if (r.mode === 'idle') r.mode = 'race';
     r.root.rotation = 0;
-    const height = kind === 'super' ? 70 : kind === 'long' ? 34 : 14;
+    const height = kind === 'super' ? 70 : kind === 'leap' ? 56 : kind === 'long' ? 34 : 14;
     r.hop = {
       fromX: r.x,
       toX: this.xAt(to, r.scale),
       start: this.now,
-      dur: kind === 'super' ? this.hopMs * 1.25 : kind === 'short' ? this.hopMs * 0.7 : this.hopMs,
+      dur:
+        kind === 'super' || kind === 'leap'
+          ? this.hopMs * 1.25
+          : kind === 'short'
+            ? this.hopMs * 0.7
+            : this.hopMs,
       height: height * r.scale,
       flip: kind === 'super',
     };

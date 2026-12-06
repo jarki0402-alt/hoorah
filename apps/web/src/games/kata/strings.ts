@@ -1,4 +1,5 @@
 /** Every player-facing string of Sambung Kata (Indonesian). */
+import type { Level } from '../common/level';
 import type { Reason, StartKind } from './logic';
 
 /** 1234 ms -> "1,2" (Indonesian decimal comma). */
@@ -18,6 +19,7 @@ export const STR = {
   livesChip: (n: number) => `${n} NYAWA`,
   chainChip: (n: number) => `${n} KATA`,
   timeChip: (s: number) => `${s} DETIK / GILIRAN`,
+  minChip: (n: number) => `MIN ${n} HURUF`,
 
   /* Intro */
   introEyebrow: 'CARA MAIN',
@@ -29,6 +31,11 @@ export const STR = {
   ],
   introExample: ['buku', 'kuda', 'daun', 'untung'],
   introLives: (n: number) => `Setiap pemain punya ${n} nyawa`,
+  introLevel: {
+    santai: 'Santai: waktu paling lega, tidak ada jalan buntu.',
+    seru: 'Seru: pasang Jebakan! Sisakan lawan suku kata langka. Kena, nyawamu kembali.',
+    gila: 'Gila: waktu sampai 4 detik, Jebakan, dan kata wajib makin panjang.',
+  } as Record<Level, string>,
 
   /* Turn panel */
   turnEyebrow: 'GILIRAN',
@@ -38,6 +45,16 @@ export const STR = {
   startFresh: 'Suku kata baru',
   startStuck: (s: string) => `Tidak ada kata lagi dari ${up(s)}, suku kata baru!`,
   newRound: (n: number, s: number) => `Putaran ${n}: ${s} detik per giliran`,
+  newRoundLonger: (n: number, s: number, min: number) => `Putaran ${n}: ${s} detik, minimal ${min} huruf!`,
+  trapNote: (n: number) => (n === 1 ? 'JEBAKAN! TINGGAL 1 KATA' : `JEBAKAN! TINGGAL ${n} KATA`),
+  trapNext: 'JEBAKAN!',
+  trapBanner: (name: string, s: string, n: number) => `Jebakan dari ${name}! ${up(s)} tinggal ${n} kata`,
+  sprungBanner: (name: string, gained: boolean) =>
+    gained ? `Jebakan ${name} kena! +1 nyawa` : `Jebakan ${name} kena!`,
+  escapedBanner: (name: string) => `${name} lolos dari jebakan!`,
+  streakBanner: (name: string, n: number) => `${name} beruntun ${n} kata!`,
+  duelBanner: 'Tinggal dua! Duel penentuan',
+  streakTag: (n: number) => `${n}x`,
   timerLabel: (s: number) => `Sisa waktu ${s} detik`,
 
   /* Verdict */
@@ -94,6 +111,8 @@ export const STR = {
   phoneYourTurn: 'Giliranmu!',
   phoneTurnOf: (name: string) => `Giliran ${name}`,
   phoneStartHint: (p: string) => `Ketik kata yang diawali ${up(p)}`,
+  phoneStartHintMin: (p: string, min: number) => `Diawali ${up(p)}, minimal ${min} huruf`,
+  phoneTrapHint: (p: string, n: number) => `Jebakan! ${up(p)} tinggal ${n} kata di kamus`,
   phoneWaitHint: 'Siapkan katamu, giliranmu segera tiba.',
   phoneNextYou: 'Giliranmu berikutnya!',
   phoneAccepted: (w: string) => `${up(w)} diterima`,
@@ -118,5 +137,9 @@ export const STR = {
   awardFastestDesc: (w: string, ms: number) => `${up(w)} dalam ${formatSeconds(ms)} detik`,
   awardMost: 'Paling Banyak Kata',
   awardMostDesc: (n: number) => `${n} kata diterima`,
+  awardTrap: 'Raja Jebakan',
+  awardTrapDesc: (n: number) => `${n} jebakan kena`,
+  awardStreak: 'Tak Terputus',
+  awardStreakDesc: (n: number) => `${n} kata beruntun`,
   unknownPlayer: 'Pemain',
 } as const;

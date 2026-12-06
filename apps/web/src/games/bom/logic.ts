@@ -4,16 +4,23 @@
  * end). Tap OPER near someone to hand it over; whoever just passed it is immune for a moment, so
  * it can't come straight back. The holder runs a little faster, so they can always catch up.
  *
- * BUM: the holder loses one of 3 lives and is back on their feet 2 seconds later, then the next
- * round starts. The final round drops two bombs at once. Out of lives = out of the game, waiting
- * on the phone with the cheer buttons (owner's decisions 2026-11-22: 3 lives, 2 bombs in the last
- * round, no "Arwah Jahil"). Most lives at the end wins.
+ * BUM: the holder loses a life and is back on their feet 2 seconds later, then the next round
+ * starts. Out of lives = out of the game, waiting on the phone with the cheer buttons (owner's
+ * decisions 2026-11-22: 2 bombs in the last round, no "Arwah Jahil"). Most lives at the end wins;
+ * equal lives go to whoever lasted longer, then to whoever held a bomb for less time (shown in
+ * the result, never hidden).
+ *
+ * Difficulty (`BomConfig`, picked by the level): Santai keeps 3 lives and long fuses. Seru and
+ * Gila give 2 lives, a fuse that gets shorter every round, a second bomb from a middle round in
+ * big groups, NGEBUT (a short dash with a cooldown, to dodge or to catch) and a lock on OPER
+ * after a miss. On Gila the holder's phone (only theirs) hints how much fuse is left.
  */
 
 import type { Fruit, Look } from '@hoorah/protocol';
 import { DEFAULT_RIG, GroupCamera } from '../../shared/kotak/camera';
 import { rng, type V3, v3 } from '../../shared/kotak/math';
 import { KotakSim } from '../../shared/kotak/sim';
+import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import { type Arena, type ArenaId, buildArena } from './arena';
 
 export interface RunnerInfo {
@@ -27,15 +34,15 @@ export interface RunnerInfo {
 export type Phase = 'intro' | 'drop' | 'play' | 'boom' | 'score' | 'done';
 
 export const RULES = {
-  lives: 3,
   intro: 2.6,
   drop: 1.3,
   /** Frozen after a BUM, then back on the feet (s). */
   boom: 2.2,
   score: 2.8,
-  /** Secret fuse length range (s); the final round's two bombs use their own. */
-  fuse: [16, 30] as const,
-  finalFuse: [[13, 22] as const, [19, 30] as const],
+  /** With two bombs, the first burns shorter and the second longer than the round's range. */
+  twinFuse: [0.8, 1.15] as const,
+  /** No fuse is ever shorter than this (s). */
+  minFuse: 5,
   /** Centre-to-centre reach of OPER (m). */
   passRange: 2.6,
   /** A new holder must keep the bomb this long before passing (s). */
@@ -51,7 +58,79 @@ export const RULES = {
   /** Bomb flight time of a pass (s, visual). */
   flight: 0.26,
   baseSpeed: 6.2,
+  /** Fuse hint bands on the holder's phone (Gila): more than `hintLong` s left is "long". */
+  hintLong: 6,
+  hintShort: 2.5,
 } as const;
+
+export interface DashRule {
+  /** Seconds between two dashes. */
+  cooldown: number;
+  /** Length of the burst (s) and its speed factor. */
+  time: number;
+  boost: number;
+}
+
+/** The numbers a level changes (Santai ≈ the original forgiving game). */
+export interface BomConfig {
+  level: Level;
+  lives: number;
+  /** Secret fuse range of the first and of the final round (s); rounds between slide evenly. */
+  fuseFirst: readonly [number, number];
+  fuseLast: readonly [number, number];
+  /** Two bombs from this round (0-based) when at least `twoMin` runners are in. */
+  twoFrom: number;
+  twoMin: number;
+  /** NGEBUT for everyone, or none. */
+  dash: DashRule | null;
+  /** OPER with nobody in reach locks OPER this long (s). */
+  whiffLock: number;
+  /** The holder's phone hints how much fuse is left. */
+  fuseHint: boolean;
+}
+
+export function bomConfig(level: Level): BomConfig {
+  return byLevel<BomConfig>(level, {
+    santai: {
+      level,
+      lives: 3,
+      fuseFirst: [16, 30],
+      fuseLast: [14, 26],
+      twoFrom: Number.POSITIVE_INFINITY,
+      twoMin: 3,
+      dash: null,
+      whiffLock: 0,
+      fuseHint: false,
+    },
+    seru: {
+      level,
+      lives: 2,
+      fuseFirst: [13, 23],
+      fuseLast: [8, 14],
+      twoFrom: 3,
+      twoMin: 4,
+      dash: { cooldown: 4, time: 0.35, boost: 1.6 },
+      whiffLock: 0.6,
+      fuseHint: false,
+    },
+    gila: {
+      level,
+      lives: 2,
+      fuseFirst: [10, 18],
+      fuseLast: [6, 11],
+      twoFrom: 2,
+      twoMin: 4,
+      dash: { cooldown: 3.2, time: 0.35, boost: 1.6 },
+      whiffLock: 1,
+      fuseHint: true,
+    },
+  });
+}
+
+/** What the round card says is new: first round, shorter fuse, two bombs, or the final. */
+export type RoundNote = 'first' | 'shorter' | 'two' | 'final';
+/** Fuse left as hinted on the holder's phone (Gila only). */
+export type FuseBand = 'long' | 'mid' | 'short';
 
 export interface RunnerStats {
   passes: number;
@@ -65,6 +144,12 @@ export interface RunnerStats {
   distance: number;
   /** Round in which lives ran out (0 = never). */
   outRound: number;
+  dashes: number;
+  /** Bangs survived within OPER reach of the holder. */
+  escapes: number;
+  /** Rounds in a row without a BUM, and the best run. */
+  streak: number;
+  bestStreak: number;
 }
 
 export interface Runner extends RunnerInfo {
@@ -72,6 +157,11 @@ export interface Runner extends RunnerInfo {
   out: boolean;
   /** Sim time until which this runner cannot receive a bomb. */
   immuneUntil: number;
+  /** NGEBUT: burst ends, next one allowed (sim time). */
+  dashUntil: number;
+  dashReadyAt: number;
+  /** OPER is locked after a miss until this sim time. */
+  passLockUntil: number;
   stats: RunnerStats;
 }
 
@@ -90,19 +180,22 @@ export interface Bomb {
 }
 
 export type BomEvent =
-  | { k: 'round'; no: number; bombs: number }
+  | { k: 'round'; no: number; bombs: number; note: RoundNote }
   | { k: 'drop'; ids: number[] }
   | { k: 'go' }
   | { k: 'pass'; from: number; to: number; near: boolean; bomb: number }
-  | { k: 'refused'; id: number }
+  | { k: 'refused'; id: number; lock: number }
+  | { k: 'dash'; id: number }
   | { k: 'boom'; id: number; bomb: number; out: boolean; at: V3 }
+  /** Runners within OPER reach of the holder at the bang: they got away by a hair. */
+  | { k: 'escape'; ids: number[] }
   | { k: 'back' }
   | { k: 'score' }
   | { k: 'bump'; a: number; b: number }
   | { k: 'done' };
 
 export interface Pilot {
-  think(m: BomMatch, id: number, dt: number): { x: number; z: number; pass: boolean };
+  think(m: BomMatch, id: number, dt: number): { x: number; z: number; pass: boolean; dash: boolean };
 }
 
 export interface MatchOptions {
@@ -111,6 +204,8 @@ export interface MatchOptions {
   rounds: number;
   seed: number;
   aspect?: number;
+  /** Difficulty (default Seru). */
+  level?: Level;
 }
 
 const newStats = (): RunnerStats => ({
@@ -121,12 +216,17 @@ const newStats = (): RunnerStats => ({
   booms: 0,
   distance: 0,
   outRound: 0,
+  dashes: 0,
+  escapes: 0,
+  streak: 0,
+  bestStreak: 0,
 });
 
 export class BomMatch {
   readonly runners: Runner[];
   readonly arena: Arena;
   readonly rounds: number;
+  readonly cfg: BomConfig;
   readonly sim: KotakSim;
   readonly camera: GroupCamera;
   roundNo = 0;
@@ -136,6 +236,9 @@ export class BomMatch {
   alpha = 0;
   /** Who exploded this round (scoreboard). */
   lastBoom: number[] = [];
+  /** Bombs this round and what is new about it (round card). */
+  roundBombs = 1;
+  roundNote: RoundNote = 'first';
   private readonly rnd: () => number;
   private readonly pilots = new Map<number, Pilot>();
   private readonly sticks = new Map<number, { x: number; z: number }>();
@@ -147,8 +250,9 @@ export class BomMatch {
     this.rnd = rng(opts.seed);
     this.arena = buildArena(opts.arena);
     this.rounds = Math.max(1, Math.min(9, Math.floor(opts.rounds)));
+    this.cfg = bomConfig(opts.level ?? LEVEL_DEFAULT);
     this.sim = new KotakSim({
-      speed: RULES.baseSpeed * RULES.holderBoost,
+      speed: this.topSpeed() * RULES.baseSpeed,
       killY: -20,
       crowd: 1,
       sweepPush: 9,
@@ -177,7 +281,21 @@ export class BomMatch {
   }
 
   private make(r: RunnerInfo): Runner {
-    return { ...r, lives: RULES.lives, out: false, immuneUntil: 0, stats: newStats() };
+    return {
+      ...r,
+      lives: this.cfg.lives,
+      out: false,
+      immuneUntil: 0,
+      dashUntil: 0,
+      dashReadyAt: 0,
+      passLockUntil: 0,
+      stats: newStats(),
+    };
+  }
+
+  /** Fastest speed factor anyone can reach (a dashing holder). */
+  private topSpeed(): number {
+    return RULES.holderBoost * (this.cfg.dash?.boost ?? 1);
   }
 
   runner(id: number): Runner | undefined {
@@ -227,6 +345,33 @@ export class BomMatch {
     return Math.max(0, Math.min(1, (this.sim.t - b.litAt) / b.fuse));
   }
 
+  /** Secret fuse seconds left (paused while the smoke of the other bomb clears). */
+  private fuseLeft(b: Bomb): number {
+    const now = this.phase === 'boom' ? this.boomAt : this.sim.t;
+    return b.fuse - (now - b.litAt);
+  }
+
+  /** Gila only: a rough hint of the fuse left, for the holder's phone and nobody else. */
+  fuseBand(b: Bomb): FuseBand | null {
+    if (!this.cfg.fuseHint || b.exploded || (this.phase !== 'play' && this.phase !== 'boom')) return null;
+    const left = this.fuseLeft(b);
+    return left > RULES.hintLong ? 'long' : left > RULES.hintShort ? 'mid' : 'short';
+  }
+
+  /** Secret fuse range of round `no` (s): it slides from the first round's to the final's. */
+  fuseRange(no: number): [number, number] {
+    const t = this.rounds > 1 ? Math.max(0, Math.min(1, no / (this.rounds - 1))) : 1;
+    const { fuseFirst: a, fuseLast: b } = this.cfg;
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  }
+
+  /** Bombs in round `no` with the runners still in: two in the final, and from `twoFrom` in big groups. */
+  bombsFor(no: number): number {
+    const alive = this.alive().length;
+    if (alive >= 3 && no === this.rounds - 1) return 2;
+    return alive >= Math.max(3, this.cfg.twoMin) && no >= this.cfg.twoFrom ? 2 : 1;
+  }
+
   /* ------------------------------------------------------------------ lineup */
 
   addRunner(info: RunnerInfo): void {
@@ -234,7 +379,7 @@ export class BomMatch {
     const r = this.make(info);
     // A late joiner gets as many lives as the weakest runner still in, at least one.
     const left = this.alive().map((o) => o.lives);
-    r.lives = Math.max(1, left.length > 0 ? Math.min(...left) : RULES.lives);
+    r.lives = Math.max(1, left.length > 0 ? Math.min(...left) : this.cfg.lives);
     this.runners.push(r);
     const sp = this.arena.spawns[(this.runners.length - 1) % this.arena.spawns.length]!;
     this.sim.addBody({ id: r.id, pos: v3(sp.x, 0.02, sp.z) });
@@ -267,6 +412,34 @@ export class BomMatch {
 
   /* ------------------------------------------------------------------ input */
 
+  /** NGEBUT: a short burst of speed, then a cooldown. False when not allowed right now. */
+  dash(id: number): boolean {
+    const rule = this.cfg.dash;
+    if (!rule || this.phase !== 'play') return false;
+    const r = this.runner(id);
+    const body = this.sim.body(id);
+    if (!r || r.out || !body?.active || body.frozenLeft > 0 || this.sim.t < r.dashReadyAt) return false;
+    r.dashUntil = this.sim.t + rule.time;
+    r.dashReadyAt = this.sim.t + rule.cooldown;
+    r.stats.dashes++;
+    this.events.push({ k: 'dash', id });
+    return true;
+  }
+
+  /** Seconds until NGEBUT is ready again (0 = ready). */
+  dashLeft(r: Runner): number {
+    return Math.max(0, r.dashReadyAt - this.sim.t);
+  }
+
+  dashing(r: Runner): boolean {
+    return this.sim.t < r.dashUntil;
+  }
+
+  /** Seconds OPER stays locked after a miss (0 = free). */
+  passLocked(r: Runner): number {
+    return Math.max(0, r.passLockUntil - this.sim.t);
+  }
+
   steer(id: number, x: number, z: number): void {
     if (this.pilots.has(id)) return;
     this.sticks.set(id, { x: Number.isFinite(x) ? x : 0, z: Number.isFinite(z) ? z : 0 });
@@ -277,14 +450,17 @@ export class BomMatch {
     if (this.phase !== 'play') return false;
     const b = this.bombOf(id);
     if (!b || b.flight || this.sim.t - b.heldSince < RULES.holdMin) return false;
+    const from = this.runner(id)!;
+    if (this.sim.t < from.passLockUntil) return false;
     const target = this.passTarget(id);
     if (!target) {
-      this.events.push({ k: 'refused', id });
+      // A miss costs time on Seru and Gila: OPER rests while the fuse keeps burning.
+      if (this.cfg.whiffLock > 0) from.passLockUntil = this.sim.t + this.cfg.whiffLock;
+      this.events.push({ k: 'refused', id, lock: this.cfg.whiffLock });
       return false;
     }
-    const left = b.fuse - (this.sim.t - b.litAt);
+    const left = this.fuseLeft(b);
     const near = left < RULES.nearMiss;
-    const from = this.runner(id)!;
     from.stats.passes++;
     if (near) from.stats.nearMisses++;
     from.immuneUntil = this.sim.t + RULES.immune;
@@ -331,15 +507,28 @@ export class BomMatch {
     this.phaseT = 0;
     this.bombs = [];
     this.lastBoom = [];
-    for (const r of this.runners) r.immuneUntil = 0;
-    const alive = this.alive();
-    const n = this.finalRound && alive.length >= 3 ? 2 : 1;
-    this.events.push({ k: 'round', no, bombs: n });
+    for (const r of this.runners) {
+      r.immuneUntil = 0;
+      r.dashUntil = 0;
+      r.dashReadyAt = 0;
+      r.passLockUntil = 0;
+    }
+    const before = this.roundBombs;
+    this.roundBombs = this.bombsFor(no);
+    this.roundNote =
+      no === this.rounds - 1
+        ? 'final'
+        : this.roundBombs === 2 && (before === 1 || no === 0)
+          ? 'two'
+          : no === 0
+            ? 'first'
+            : 'shorter';
+    this.events.push({ k: 'round', no, bombs: this.roundBombs, note: this.roundNote });
   }
 
   private dropBombs(): void {
     const alive = this.alive();
-    const n = this.finalRound && alive.length >= 3 ? 2 : 1;
+    const n = Math.min(this.roundBombs, Math.max(1, alive.length - 1));
     // Random holders, avoiding the last victim when there is a choice.
     const pool = alive.length > n ? alive.filter((r) => r.id !== this.lastVictim) : alive;
     const picks: Runner[] = [];
@@ -348,12 +537,15 @@ export class BomMatch {
       const k = Math.floor(this.rnd() * left.length);
       picks.push(left.splice(k, 1)[0]!);
     }
+    const range = this.fuseRange(this.roundNo);
     this.bombs = picks.map((r, i) => {
-      const range = n === 2 ? RULES.finalFuse[i]! : RULES.fuse;
+      const k = picks.length === 2 ? RULES.twinFuse[i]! : 1;
+      const lo = Math.max(RULES.minFuse, range[0] * k);
+      const hi = Math.max(lo, range[1] * k);
       return {
         index: i,
         holder: r.id,
-        fuse: range[0] + this.rnd() * (range[1] - range[0]),
+        fuse: lo + this.rnd() * (hi - lo),
         litAt: 0,
         heldSince: 0,
         flight: null,
@@ -408,6 +600,7 @@ export class BomMatch {
           } else {
             this.phase = 'score';
             this.phaseT = 0;
+            this.countStreaks();
             this.events.push({ k: 'back' }, { k: 'score' });
           }
         }
@@ -421,6 +614,18 @@ export class BomMatch {
         break;
     }
     this.camera.update(this.framePoints(), dt);
+  }
+
+  /** Rounds in a row without a BUM, counted when a round is scored. */
+  private countStreaks(): void {
+    const hit = new Set(this.lastBoom);
+    for (const r of this.runners) {
+      if (hit.has(r.id)) r.stats.streak = 0;
+      else if (!r.out) {
+        r.stats.streak++;
+        r.stats.bestStreak = Math.max(r.stats.bestStreak, r.stats.streak);
+      }
+    }
   }
 
   /** Bodies stand still (cards on screen). */
@@ -445,15 +650,25 @@ export class BomMatch {
         const out = pilot.think(this, r.id, dt);
         x = out.x;
         z = out.z;
+        if (out.dash && live) this.dash(r.id);
         if (out.pass && live) this.pass(r.id);
       } else {
         const s = this.sticks.get(r.id);
         x = s?.x ?? 0;
         z = s?.z ?? 0;
       }
-      // Only the holder gets the top speed.
-      const k = this.bombOf(r.id) ? 1 : 1 / RULES.holderBoost;
-      this.sim.setMove(r.id, x * k, z * k);
+      const dashing = live && this.dashing(r);
+      if (dashing && Math.hypot(x, z) < 0.2) {
+        // NGEBUT with the stick at rest bursts the way the runner faces.
+        x = Math.sin(body.yaw);
+        z = Math.cos(body.yaw);
+      }
+      // The holder runs a little faster; a dash is faster still. Factors of the top speed.
+      const boost = this.cfg.dash && dashing ? this.cfg.dash.boost : 1;
+      const k = ((this.bombOf(r.id) ? RULES.holderBoost : 1) * boost) / this.topSpeed();
+      const len = Math.hypot(x, z);
+      const unit = len > 1 ? 1 / len : 1;
+      this.sim.setMove(r.id, x * unit * k, z * unit * k);
     }
     const before = new Map(this.runners.map((r) => [r.id, this.sim.body(r.id)?.pos]));
     const from = new Map<number, { x: number; z: number }>();
@@ -514,6 +729,16 @@ export class BomMatch {
     this.phase = 'boom';
     this.phaseT = 0;
     this.events.push({ k: 'boom', id: b.holder, bomb: b.index, out: !!r?.out, at });
+    const close: number[] = [];
+    for (const o of this.alive()) {
+      if (o.id === b.holder) continue;
+      const ob = this.sim.body(o.id);
+      if (ob && Math.hypot(ob.pos.x - at.x, ob.pos.z - at.z) <= RULES.passRange) {
+        o.stats.escapes++;
+        close.push(o.id);
+      }
+    }
+    if (close.length > 0) this.events.push({ k: 'escape', ids: close });
     // The other bomb's holder may just have been knocked out: hand it on.
     for (const o of this.bombs) {
       if (o.exploded || o === b) continue;

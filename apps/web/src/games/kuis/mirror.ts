@@ -5,7 +5,12 @@
  */
 
 import { type PlayerInfo, parseLook } from '@hoorah/protocol';
+import { isLevel, type Level } from '../common/level';
 import {
+  BANNERS,
+  type Banner,
+  type Bet,
+  isBet,
   type KuisScene,
   type Phase,
   type RankEntry,
@@ -17,7 +22,7 @@ import {
 } from './logic';
 import type { SeatInfo } from './tv';
 
-const PHASES: readonly Phase[] = ['start', 'intro', 'question', 'reveal', 'final', 'ended'];
+const PHASES: readonly Phase[] = ['start', 'intro', 'bet', 'question', 'reveal', 'final', 'ended'];
 /** Upper bounds that keep a hostile or broken state from blowing up the page. */
 const MAX_PLAYERS = 32;
 const MAX_ROUNDS = 200;
@@ -42,7 +47,15 @@ export interface KuisMirror {
   aa: boolean;
   part: number[];
   ans: number[];
-  oc: { p: number; o: number | null; t: number | null; c: boolean; s: number; d: boolean }[];
+  /** Players who locked a bet (bet phase only; the bets stay secret until the reveal). */
+  bl: number[];
+  /** Level, answer window of this round (ms), first bet round, act banner. */
+  lv: Level;
+  lim: number;
+  bf: number;
+  bn: Banner | null;
+  /** Outcomes: player, option, time, correct, points (negative = lost), bet. */
+  oc: { p: number; o: number | null; t: number | null; c: boolean; s: number; b: Bet }[];
   fc: number | null;
   /** Roster: id, connected, joinedRound, score, prevScore, correct, asked. */
   ro: [number, boolean, number, number, number, number, number][];
@@ -92,6 +105,11 @@ export function toMirror(scene: KuisScene, now: number, held: boolean, extras: M
     aa: scene.allAnsweredAt !== null,
     part: roster.filter((r) => scene.isParticipant(r.id)).map((r) => r.id),
     ans: scene.phase === 'question' ? roster.filter((r) => scene.answers.has(r.id)).map((r) => r.id) : [],
+    bl: scene.phase === 'bet' ? roster.filter((r) => scene.betLocked.has(r.id)).map((r) => r.id) : [],
+    lv: scene.level,
+    lim: scene.limit,
+    bf: scene.betFrom,
+    bn: scene.banner,
     oc:
       scene.phase === 'reveal'
         ? scene.outcomes.map((o) => ({
@@ -100,7 +118,7 @@ export function toMirror(scene: KuisScene, now: number, held: boolean, extras: M
             t: o.timeMs,
             c: o.score.correct,
             s: o.score.total,
-            d: o.score.doubled,
+            b: o.score.bet,
           }))
         : [],
     fc: scene.fastestCorrect,
@@ -145,8 +163,8 @@ function parseQuestion(v: unknown): KuisMirror['q'] | null {
 function parseOutcome(v: unknown): KuisMirror['oc'][number] | null {
   if (!isObj(v)) return null;
   if (!isId(v.p) || !isNullableInt(v.o) || !isNullableInt(v.t)) return null;
-  if (!isBool(v.c) || !isInt(v.s) || !isBool(v.d)) return null;
-  return { p: v.p, o: v.o, t: v.t, c: v.c, s: v.s, d: v.d };
+  if (!isBool(v.c) || !isInt(v.s) || !isBet(v.b)) return null;
+  return { p: v.p, o: v.o, t: v.t, c: v.c, s: v.s, b: v.b };
 }
 
 function parseRosterRow(v: unknown): KuisMirror['ro'][number] | null {
@@ -191,14 +209,19 @@ export function applyMirror(json: unknown): KuisMirror | null {
   if (!isBool(json.solo) || !isBool(json.held) || !isBool(json.aa) || !isBool(json.wait)) return null;
   if (!isNum(json.end) || !isNum(json.left) || json.left < 0) return null;
   if (!isNullableInt(json.fc) || !isNullableInt(json.rb)) return null;
+  if (!isLevel(json.lv) || !isInt(json.lim) || json.lim < 1000 || json.lim > 60_000) return null;
+  if (!isInt(json.bf) || json.bf < 0 || json.bf > json.n) return null;
+  const bn = json.bn;
+  if (bn !== null && !(typeof bn === 'string' && (BANNERS as readonly string[]).includes(bn))) return null;
   const q = parseQuestion(json.q);
   const part = idList(json.part);
   const ans = idList(json.ans);
+  const bl = idList(json.bl);
   const oc = parseList(json.oc, parseOutcome);
   const ro = parseList(json.ro, parseRosterRow);
   const pl = parseList(json.pl, parsePlayer);
   const rec = parseRecord(json.rec);
-  if (!q || !part || !ans || !oc || !ro || !pl || rec === undefined) return null;
+  if (!q || !part || !ans || !bl || !oc || !ro || !pl || rec === undefined) return null;
   return {
     v: 1,
     ph: ph as Phase,
@@ -212,6 +235,11 @@ export function applyMirror(json: unknown): KuisMirror | null {
     aa: json.aa,
     part,
     ans,
+    bl,
+    lv: json.lv,
+    lim: json.lim,
+    bf: json.bf,
+    bn: bn as Banner | null,
     oc,
     fc: json.fc,
     ro,
@@ -314,7 +342,7 @@ export class MirrorScene implements KuisScene {
       playerId: o.p,
       option: o.o,
       timeMs: o.t,
-      score: { correct: o.c, total: o.s, doubled: o.d },
+      score: { correct: o.c, total: o.s, bet: o.b },
     }));
   }
 
@@ -329,6 +357,27 @@ export class MirrorScene implements KuisScene {
   get answers(): { has(id: number): boolean } {
     const set = new Set(this.state.ans);
     return { has: (id: number) => set.has(id) };
+  }
+
+  get betLocked(): { has(id: number): boolean } {
+    const set = new Set(this.state.bl);
+    return { has: (id: number) => set.has(id) };
+  }
+
+  get level(): Level {
+    return this.state.lv;
+  }
+
+  get limit(): number {
+    return this.state.lim;
+  }
+
+  get betFrom(): number {
+    return this.state.bf;
+  }
+
+  get banner(): Banner | null {
+    return this.state.bn;
   }
 
   timeLeft(now: number): number {

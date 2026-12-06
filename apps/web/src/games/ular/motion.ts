@@ -68,15 +68,31 @@ export function planPose(board: Board, plan: MotionPlan, now: number): Pose {
   };
 }
 
-/** Dice in the turn panel: blank while someone may roll, tumbling until the hops start. */
-export function dieAt(
-  rolling: boolean,
-  dice: { hopStart: number; face: number | null } | null,
+/** The dice of the last throw: when they settle, their faces, and the one walked with (two dice). */
+export interface DiceShow {
+  settle: number;
+  faces: readonly number[];
+  pick: number | null;
+}
+
+/**
+ * Dice in the turn panel: blank while someone may roll (or plays a card first), tumbling until
+ * they settle, then the faces; with two dice the one not walked with fades once it is picked.
+ */
+export function diceAt(
+  count: number,
+  blank: boolean,
+  dice: DiceShow | null,
   now: number,
-): { face: number; rolling: boolean } {
-  if (rolling || !dice) return { face: 0, rolling: false };
-  if (now < dice.hopStart) return { face: 1 + ((Math.floor(now / 85) * 5 + 3) % 6), rolling: true };
-  return { face: dice.face ?? 0, rolling: false };
+): { faces: number[]; rolling: boolean; pick: number | null } {
+  if (blank || !dice) return { faces: Array.from({ length: count }, () => 0), rolling: false, pick: null };
+  if (now < dice.settle)
+    return {
+      faces: dice.faces.map((_, i) => 1 + ((Math.floor(now / 85) * 5 + 3 + i * 2) % 6)),
+      rolling: true,
+      pick: null,
+    };
+  return { faces: [...dice.faces], rolling: false, pick: dice.pick };
 }
 
 export type DuelStage = 'intro' | 'live' | 'result';

@@ -87,6 +87,11 @@ html[data-game="ludo"] .answer .letter {
   background: #ffffff;
   color: #1e1f24 !important;
   box-shadow: inset 0 0 0 3px #1e1f24;
+  /* Seru and Gila: "pawn·die" (e.g. 2·5) needs a pill rather than a disc. */
+  width: auto;
+  min-width: clamp(36px, calc(var(--vh) * 6.6), 46px);
+  padding: 0 8px;
+  border-radius: 999px;
 }
 
 html[data-game="ludo"] .prompt {

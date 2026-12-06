@@ -2,7 +2,7 @@ import { type Fruit, type Look, lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import type { TickerLine } from './commentary';
 import { type BoardRow, type HudState, type Overlay, type Plate, plateBox } from './hud';
-import { DEFAULT_TUNING, type Phase } from './logic';
+import { BEAT_MS, DEFAULT_TUNING, type Phase } from './logic';
 import {
   applyMirror,
   type KarungMirror,
@@ -99,10 +99,11 @@ function hud(o: Opts, t: number): HudState {
   const grace = o.grace ?? null;
   return {
     live: true,
-    raceLabel: STR.raceOf(2, 3),
+    raceLabel: (o.phase ?? 'race') === 'race' ? STR.raceTempo(2, 3, 98) : STR.raceOf(2, 3),
     timer: formatClock(elapsed),
     grace: grace === null ? null : STR.graceLeft(Math.ceil(grace / 1000)),
     prompt: true,
+    rest: false,
     hint: t < 0,
     plates: plates(o.n ?? 4),
     overlay: o.overlay ?? { kind: 'none' },
@@ -111,7 +112,8 @@ function hud(o: Opts, t: number): HudState {
 
 const ANCHOR = 990_000;
 /** The go beat: three countdown steps of `countBeats` beats after beat 0. */
-const COUNT_STEP = DEFAULT_TUNING.countBeats * DEFAULT_TUNING.beatMs;
+const COUNT_STEP = DEFAULT_TUNING.countBeats * BEAT_MS;
+const STUMBLE_MS = 1_600;
 const GO_AT = ANCHOR + 3 * COUNT_STEP;
 
 function source(o: Opts = {}): MirrorSource {
@@ -123,11 +125,12 @@ function source(o: Opts = {}): MirrorSource {
     elapsed: o.elapsed ?? 12_345,
     grace: o.grace ?? null,
     anchor: ANCHOR,
-    beatMs: DEFAULT_TUNING.beatMs,
+    beatMs: BEAT_MS,
+    holes: [],
     startAt: GO_AT,
     trackLength: DEFAULT_TUNING.trackLength,
     hopMs: DEFAULT_TUNING.hopMs,
-    stumbleMs: DEFAULT_TUNING.stumbleMs,
+    stumbleMs: STUMBLE_MS,
     hud: hud(o, 0),
     dist: (id) => id * 3.25,
     marks: o.marks ?? new MirrorMarks(),
@@ -203,7 +206,10 @@ describe('toMirror / applyMirror', () => {
       { ...json, rc: [[...row.slice(0, 2), { c: 'nobody' }, ...row.slice(3)]] },
       { ...json, rc: [[...row.slice(0, 3), 'red', ...row.slice(4)]] },
       { ...json, rc: [[...row.slice(0, 5), 5000, ...row.slice(6)]] },
-      { ...json, rc: [[...row.slice(0, 7), 3, ...row.slice(8)]] },
+      { ...json, rc: [[...row.slice(0, 7), 4, ...row.slice(8)]] },
+      { ...json, ho: [-1] },
+      { ...json, ho: 'holes' },
+      { ...json, rs: 1 },
       { ...json, rc: [[row[0], 'x'.repeat(41), ...row.slice(2)]] },
       { ...json, ov: ['x'] },
       { ...json, ov: ['c', 3] },
@@ -237,7 +243,7 @@ describe('MirrorMarks / MarkReader', () => {
       { type: 'hop', id: 1, kind: 'short', to: 3.25, color: colorOf(1) },
       { type: 'finish', id: 1, place: 1 },
       { type: 'hop', id: 2, kind: 'super', to: 6.5, color: colorOf(2) },
-      { type: 'stumble', id: 3, durMs: DEFAULT_TUNING.stumbleMs },
+      { type: 'stumble', id: 3, durMs: STUMBLE_MS },
       { type: 'flash' },
     ]);
     // Nothing new: nothing to play.
@@ -320,10 +326,19 @@ describe('mirrorClocks (server time)', () => {
     expect(mirrorClocks(at({ phase: 'standings' }), 2_000_000).overlay).toBeNull();
   });
 
-  it('rejects a go beat before beat 0', () => {
-    const raw = wire(source()) as Record<string, unknown>;
+  it('rejects a go beat before beat 0 in the countdown, and lets the grid move with the tempo in a race', () => {
+    const raw = wire(source({ phase: 'countdown' })) as Record<string, unknown>;
     expect(applyMirror({ ...raw, gs: ANCHOR - 1 })).toBeNull();
     expect(applyMirror({ ...raw, gs: 'x' })).toBeNull();
+    const race = wire(source()) as Record<string, unknown>;
+    expect(applyMirror({ ...race, an: GO_AT + 5_000 })).not.toBeNull();
+  });
+
+  it('carries holes and the rest cue, and reads an older Host without them', () => {
+    const raw = wire(source()) as Record<string, unknown>;
+    expect(applyMirror({ ...raw, ho: [18, 36], rs: true })).toMatchObject({ ho: [18, 36], rs: true });
+    const { ho: _h, rs: _r, ...old } = raw;
+    expect(applyMirror(old)).toMatchObject({ ho: [], rs: false });
   });
 });
 

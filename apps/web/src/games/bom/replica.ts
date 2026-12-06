@@ -236,6 +236,7 @@ export class BomReplica {
         : null,
     );
     this.put('brand', h.brand, s.br);
+    this.put('maxLives', h.maxLives, s.ml);
     this.put('banner', h.banner, s.bn);
     this.put('intro', h.intro, s.ic);
     this.put('score', h.score, this.scoreCard(s));

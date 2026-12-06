@@ -4,6 +4,9 @@
  * ghost whose phone dropped), sounds, adaptive music by how close the ghost is, phone views
  * (throttled and deduplicated; the ghost's carries the secret map), the result, and in
  * long-distance play the display state far-away main screens draw (mirror.ts).
+ *
+ * Demo (`?demo=N`, offline, no shell or phones): the place and fright are fixed, the reveal is
+ * short, the computer haunts and computer residents (ResidentBrain) play, so the hunt plays itself.
  */
 import { lookOfFruit, type PlayerInfo, type RelayedInput } from '@hoorah/protocol';
 import type { GameResult, HoorahGame, MusicIntensity } from '@hoorah/sdk';
@@ -11,17 +14,18 @@ import type * as Phaser from 'phaser';
 import { celebrate } from '../../shared/confetti';
 import { cpuSkill, makeCpuPlayers, reportSoloResult } from '../common/cpu';
 import { loadJson, saveJson } from '../common/store';
-import { GhostBrain } from './brain';
+import { GhostBrain, ResidentBrain } from './brain';
 import { GameClock } from './clock';
 import type { EndRow, Hud, HudState, Overlay, Who } from './hud';
 import { type StickCommand, StickInputs } from './input';
 import { HauntMatch, type MatchEvent } from './logic';
+import type { MapId } from './maps';
 import { FxLog, goalHud, HURRY_S, MIRROR_IDLE_MS, MIRROR_LIVE_MS, toMirror } from './mirror';
 import { buildResult, standings } from './results';
 import type { HantuScene, ResidentLook } from './scene';
 import { FRIGHT_NAME, MAP_NAME, SKIN_NAME, STR } from './strings';
 import { resultView, type ViewContext, viewFor } from './views';
-import type { HauntEvent } from './world';
+import type { Fright, HauntEvent, HauntWorld } from './world';
 
 const HUD_MS = 100;
 const VIEW_MS = 280;
@@ -29,6 +33,20 @@ const FEED_MS = 6000;
 const CALLOUT_MS = 2000;
 const TAKEOVER_SKILL = 0.5;
 const OFFSET_KEY = 'hantu.next';
+/**
+ * Demo: no role reveal, the hunt fast-forwarded a few seconds (so it opens with everyone spread
+ * out and the ghost already prowling) in steps of DEMO_STEP_S, and the computer ghost's skill.
+ */
+const DEMO_REVEAL_S = 0;
+const DEMO_WARMUP_S = 7;
+const DEMO_STEP_S = 1 / 30;
+const DEMO_SKILL = 0.6;
+
+/** Offline demo: what the Host would have picked. */
+export interface DemoSetup {
+  map: MapId;
+  fright: Fright;
+}
 
 export class Driver {
   readonly match: HauntMatch;
@@ -41,6 +59,8 @@ export class Driver {
   private readonly solo: boolean;
   private readonly skill: number;
   private brain: GhostBrain | null = null;
+  /** Demo only: one computer brain per resident of the current round. */
+  private readonly residentBrains = new Map<number, ResidentBrain>();
   private attached: unknown = null;
   private result: GameResult | null = null;
   private ended = false;
@@ -71,15 +91,17 @@ export class Driver {
     private readonly hud: Hud,
     private readonly phaser: Phaser.Game,
     rounds: number,
+    private readonly demo: DemoSetup | null = null,
   ) {
     this.cpu = makeCpuPlayers(game.players, 1)[0]!;
     this.solo = game.players.length <= 1;
-    this.skill = cpuSkill(game.gameId);
+    this.skill = demo ? DEMO_SKILL : cpuSkill(game.gameId);
     const offset = loadJson<number>(OFFSET_KEY, 0);
     this.match = new HauntMatch({
       rounds,
       offset: typeof offset === 'number' && Number.isFinite(offset) ? offset : 0,
       cpuId: this.cpu.id,
+      ...(demo ? { revealS: DEMO_REVEAL_S, cpuGhost: true } : {}),
     });
     this.match.cpuSpeed = new GhostBrain(this.skill).speed();
     this.onPlayers();
@@ -100,7 +122,42 @@ export class Driver {
     this.game.musicIntensity(0);
     this.lastT = this.clock.now();
     this.scene.onFrame = () => this.frame();
+    if (this.demo) this.startDemo(this.demo);
     this.sendViews();
+  }
+
+  /** Demo: make the Host's picks and start at once. */
+  private startDemo(d: DemoSetup): void {
+    const m = this.match;
+    m.pick(d.map);
+    m.next();
+    m.pick(d.fright);
+    m.start();
+    m.update(0);
+    this.drain();
+    for (let t = 0; t < DEMO_WARMUP_S && m.phase === 'hunt'; t += DEMO_STEP_S) {
+      const w = m.world;
+      if (!w) break;
+      this.steer(w, DEMO_STEP_S);
+      m.update(DEMO_STEP_S);
+    }
+    this.drain();
+  }
+
+  /** Demo: computer residents steer like phones would. */
+  private driveResidents(dt: number): void {
+    const w = this.match.world;
+    if (!w) return;
+    w.residents.forEach((r, i) => {
+      let b = this.residentBrains.get(r.id);
+      if (!b) {
+        b = new ResidentBrain(r.id, i);
+        this.residentBrains.set(r.id, b);
+      }
+      const s = b.update(w, dt);
+      w.setStick(r.id, s.x, s.y);
+      w.setRun(r.id, s.run);
+    });
   }
 
   /* ------------------------------------------------------------------ SDK events */
@@ -208,14 +265,7 @@ export class Driver {
     const m = this.match;
     const w = m.world;
     if (w && m.phase === 'hunt') {
-      if (m.ghostIsCpu || this.ghostCovered()) {
-        if (!this.brain) this.brain = new GhostBrain(m.ghostIsCpu ? this.skill : TAKEOVER_SKILL);
-        const s = this.brain.update(w, dt);
-        w.setStick(w.ghost.id, s.x, s.y);
-      } else if (this.brain) {
-        this.brain = null;
-        w.setStick(w.ghost.id, 0, 0);
-      }
+      this.steer(w, dt);
       // A soft tick about once a second while someone charges the fuse.
       if (!w.fuseOn && w.fuse > this.lastFuseProgress && t - this.lastFuseTick > 900) {
         this.lastFuseTick = t;
@@ -239,11 +289,26 @@ export class Driver {
     this.publishMirror(t, false);
   }
 
+  /** Computer players for this frame: the ghost (alone or covering) and, in the demo, residents. */
+  private steer(w: HauntWorld, dt: number): void {
+    const m = this.match;
+    if (m.ghostIsCpu || this.ghostCovered()) {
+      if (!this.brain) this.brain = new GhostBrain(m.ghostIsCpu ? this.skill : TAKEOVER_SKILL);
+      const s = this.brain.update(w, dt);
+      w.setStick(w.ghost.id, s.x, s.y);
+    } else if (this.brain) {
+      this.brain = null;
+      w.setStick(w.ghost.id, 0, 0);
+    }
+    if (this.demo) this.driveResidents(dt);
+  }
+
   private drain(): void {
     const m = this.match;
     if (m.world && m.world !== this.attached) {
       this.attached = m.world;
       this.brain = null;
+      this.residentBrains.clear();
       this.lastFuseProgress = 0;
       this.scene.attach(m.world, (id) => this.look(id));
     }
@@ -383,7 +448,7 @@ export class Driver {
       celebrate();
     } else this.sfx(this.scary() ? 'stinger-fall' : 'boo');
     // Alone against the computer: one adaptive nudge per session, from the first round.
-    if (this.solo && !this.reported) {
+    if (this.solo && !this.reported && !this.demo) {
       this.reported = true;
       reportSoloResult(this.game.gameId, res.winner === 'penghuni' ? 'win' : 'lose');
     }
@@ -392,7 +457,7 @@ export class Driver {
   private finish(): void {
     if (this.ended) return;
     this.ended = true;
-    saveJson(OFFSET_KEY, this.match.nextOffset());
+    if (!this.demo) saveJson(OFFSET_KEY, this.match.nextOffset());
     const ids = this.participants();
     this.result = buildResult(this.match, ids, (id) => this.nameOf(id));
     const withCpu = ids.includes(this.cpu.id) ? { ...this.result, cpuPlayers: [this.cpu] } : this.result;

@@ -3,12 +3,16 @@
  * players, their skill adapts silently). With the bomb they chase the nearest runner who can take
  * it and tap OPER after a human-like moment; without it they flee from the holder, slide along
  * fences instead of hiding in corners, steer round obstacles and stroll when the bomb is far.
+ * Where the level has NGEBUT they dash to close the last metres with the bomb, or to break away
+ * when the holder is right behind them, after a human-like moment and only when it is ready.
  */
 import { bySkill } from '../common/cpu';
-import type { BomMatch, Pilot } from './logic';
+import { type BomMatch, type Pilot, RULES } from './logic';
 
 export class BomBrain implements Pilot {
   private react = 0;
+  /** Time the current dash chance has been seen (s). */
+  private dashSeen = 0;
   private wanderX = 0;
   private wanderZ = 0;
   private wanderT = 0;
@@ -22,13 +26,15 @@ export class BomBrain implements Pilot {
     this.side = rnd() < 0.5 ? 1 : -1;
   }
 
-  think(m: BomMatch, id: number, dt: number): { x: number; z: number; pass: boolean } {
+  think(m: BomMatch, id: number, dt: number): { x: number; z: number; pass: boolean; dash: boolean } {
     const me = m.sim.body(id);
     const r = m.runner(id);
-    if (!me || !r || r.out) return { x: 0, z: 0, pass: false };
+    if (!me || !r || r.out) return { x: 0, z: 0, pass: false, dash: false };
     let x = 0;
     let z = 0;
     let pass = false;
+    /** A moment worth a dash (close the gap with the bomb, or break away from the holder). */
+    let chance = false;
     if (m.bombOf(id)) {
       let best: { x: number; z: number; d: number } | null = null;
       for (const o of m.alive()) {
@@ -48,6 +54,7 @@ export class BomBrain implements Pilot {
       if (m.passTarget(id)) this.react += dt;
       else this.react = 0;
       pass = this.react >= bySkill(this.skill, 0.55, 0.12);
+      chance = !!best && best.d > RULES.passRange * 0.9 && best.d < RULES.passRange + 2.4;
       const a = this.avoid(m, me.pos.x, me.pos.z, 1.2);
       x += a.x * 0.6;
       z += a.z * 0.6;
@@ -62,6 +69,9 @@ export class BomBrain implements Pilot {
         const dz = me.pos.z - h.pos.z;
         const d = Math.max(0.4, Math.hypot(dx, dz));
         threat = Math.min(threat, d);
+        // Coming closer fast: the holder runs at this runner.
+        const closing = (h.vel.x * dx + h.vel.z * dz) / d > 3;
+        if (d < RULES.passRange + 1 && closing && m.canReceive(r)) chance = true;
         const w = (d < 9 ? 1 : 0.25) / (d * d);
         x += (dx / d) * w * 9;
         z += (dz / d) * w * 9;
@@ -113,7 +123,13 @@ export class BomBrain implements Pilot {
       x /= len;
       z /= len;
     }
-    return { x, z, pass };
+    let dash = false;
+    if (chance && m.cfg.dash && m.dashLeft(r) === 0) {
+      this.dashSeen += dt;
+      dash = this.dashSeen >= bySkill(this.skill, 0.6, 0.12);
+      if (dash) this.dashSeen = 0;
+    } else this.dashSeen = 0;
+    return { x, z, pass, dash };
   }
 
   /** Push away from obstacles closer than `reach` (fences are handled separately). */

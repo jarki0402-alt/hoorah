@@ -17,6 +17,7 @@ import { paperUrl, RULE_GAP } from './backdrop';
 import type { KataScene, SceneAttempt, SceneLink, SceneSeat, StartKind } from './logic';
 import { TIMING } from './logic';
 import { formatSeconds, STR } from './strings';
+import { MIN_WORD } from './words';
 
 /* ------------------------------------------------------------------ plumbing */
 
@@ -147,6 +148,7 @@ function Header({ m }: { m: KataScene }) {
         {STR.livesChip(m.lives)}
       </div>
       {live && m.round > 0 && <div class="sk-chip">{STR.timeChip(Math.round(m.turnMs / 1000))}</div>}
+      {live && m.minLetters > MIN_WORD && <div class="sk-chip is-ink">{STR.minChip(m.minLetters)}</div>}
       {m.chainLength > 0 && <div class="sk-chip is-marker">{STR.chainChip(m.chainLength)}</div>}
     </div>
   );
@@ -361,8 +363,14 @@ function TurnCard({ model }: { model: ScreenModel }) {
             <Hearts left={seat.lives} total={m.lives} size={22} broke={a && !a.ok ? seat.lives : -1} />
           </div>
         </div>
-        <div class={`sk-note${m.startKind === 'stuck' && !a ? ' is-stuck' : ''}`}>
-          {a ? (a.ok ? STR.acceptedNote : STR.reason(a.reason ?? 'unknown', a.prefix)) : startNote(m)}
+        <div class={`sk-note${(m.startKind === 'stuck' || m.trap) && !a ? ' is-stuck' : ''}`}>
+          {a
+            ? a.ok
+              ? STR.acceptedNote
+              : STR.reason(a.reason ?? 'unknown', a.prefix)
+            : m.trap
+              ? STR.trapNote(m.trap.options)
+              : startNote(m)}
         </div>
         <div class="sk-tilebox">{tiles}</div>
         {a?.ok && (
@@ -378,6 +386,7 @@ function TurnCard({ model }: { model: ScreenModel }) {
               <span>
                 {m.next.kind === 'stuck' && m.next.stuckFrom ? `${STR.stuckShort(m.next.stuckFrom)} ` : ''}
                 {STR.nextUp(nextName)} · <b>{m.next.prefix.toUpperCase()}</b>
+                {m.trap && <b class="sk-trap-tag">{STR.trapNext}</b>}
               </span>
             ) : null
           ) : (
@@ -440,6 +449,7 @@ function Players({ model }: { model: ScreenModel }) {
                 <Hearts left={s.lives} total={m.lives} size={many ? 14 : 17} broke={broke} />
               )}
             </div>
+            {!out && s.streak >= 2 && <div class="sk-streak">{STR.streakTag(s.streak)}</div>}
             <div class="sk-count">{s.words}</div>
           </div>
         );
@@ -484,6 +494,7 @@ function IntroCard({ m }: { m: KataScene }) {
           </li>
         ))}
       </ol>
+      <div class="sk-intro-level">{STR.introLevel[m.level]}</div>
       <div class="sk-intro-foot">
         <span>
           <Icon name="heart" size={18} color="#E0453B" /> {STR.introLives(m.lives)}

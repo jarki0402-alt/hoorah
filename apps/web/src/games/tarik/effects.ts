@@ -58,6 +58,19 @@ export class StageEffects {
     }
   }
 
+  /** A small callout over a team: HAMPIR! for a near-miss super, LEMAS! for someone out of breath. */
+  callout(team: Team, text: string, color: string): void {
+    const a = this.scene.headAnchor(team, this.anchor);
+    const side = team === 'red' ? -1 : 1;
+    this.hud.float(text, a.x - side * 40, a.y - 180, {
+      kind: 'plus',
+      size: 30,
+      color,
+      rotate: -side * 5,
+      rise: 34,
+    });
+  }
+
   /** A super pull: the world lurches, the ring flashes and SUPER! (plus the combo) pops up. */
   superPull(team: Team, combo: number): void {
     this.scene.superPull(team);

@@ -295,6 +295,49 @@
 .lr-tag[data-state="out"] {
   opacity: 0 !important;
 }
+.lr-tag-note {
+  position: absolute;
+  bottom: 100%;
+  margin-bottom: 2px;
+  font-size: 22px;
+  color: var(--yellow);
+  -webkit-text-stroke: 6px var(--ink);
+  paint-order: stroke fill;
+  white-space: nowrap;
+  visibility: hidden;
+}
+.lr-tag[data-state="close"] .lr-tag-note {
+  visibility: visible;
+  animation: lr-callout 0.8s var(--ease-out) both;
+}
+.lr-row-mult {
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--yellow);
+  color: var(--ink);
+  font-size: 12px;
+}
+.lr-brand-level {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(17, 18, 20, 0.55);
+  color: #fff;
+}
+.lr-brand-level.is-gila {
+  background: var(--yellow);
+  color: var(--ink);
+}
+.lr-finish-note {
+  margin-top: 4px;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--yellow);
+}
 
 /* ---------------------------------------------------------------- intro */
 

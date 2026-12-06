@@ -7,7 +7,7 @@
 import type { ControllerView } from '@hoorah/protocol';
 import type { KataMatch } from './logic';
 import { STR } from './strings';
-import { MAX_WORD } from './words';
+import { MAX_WORD, MIN_WORD } from './words';
 
 export interface ViewContext {
   name: (id: number) => string;
@@ -92,7 +92,11 @@ export function viewFor(m: KataMatch, id: number, ctx: ViewContext): ControllerV
         eyebrow,
         title: STR.phoneYourTurn,
         prefix: m.prefix,
-        hint: STR.phoneStartHint(m.prefix),
+        hint: m.trap
+          ? STR.phoneTrapHint(m.prefix, m.trap.options)
+          : m.minLetters > MIN_WORD
+            ? STR.phoneStartHintMin(m.prefix, m.minLetters)
+            : STR.phoneStartHint(m.prefix),
         deadline: Math.round(ctx.toServer(m.deadline)),
       };
     }

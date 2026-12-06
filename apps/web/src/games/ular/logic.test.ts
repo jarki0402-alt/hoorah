@@ -1,25 +1,32 @@
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import { type BoardSize, cellCenter, crowdOffset, makeBoard, snakePoint, squareCell } from './board';
 import {
   CARD_MS,
   CARDS,
-  type CardId,
+  CHOOSE_MS,
   DECK,
   DICE_MS,
   DUEL_BACK,
   DUEL_INTRO_MS,
   DUEL_MS,
   DUEL_RESULT_MS,
+  type EventCardId,
   FINALE_MS,
   GameClock,
+  HAND_MAX,
+  HAND_ROLL_MS,
   HOP_MS,
   INTRO_MS,
   jumpMs,
   LAND_MS,
   MAX_TAP_RATE,
   maxRoundsFor,
+  PLAY_MS,
   ROLL_MS,
+  rulesFor,
   SKIP_MS,
+  TARGET_MS,
   type UlarEvent,
   UlarLogic,
 } from './logic';
@@ -38,9 +45,9 @@ function dice(...faces: number[]): () => number {
   };
 }
 
-function game(players: number, size: BoardSize = 50, rng?: () => number) {
+function game(players: number, size: BoardSize = 50, rng?: () => number, level?: Level) {
   const roster = Array.from({ length: players }, (_, i) => ({ id: i + 1, connected: true }));
-  const L = new UlarLogic({ size, roster, now: T0, seed: 42, rng });
+  const L = new UlarLogic({ size, roster, now: T0, seed: 42, rng, level });
   const log: UlarEvent[] = [];
   let t = T0;
   const pump = () => log.push(...L.drain());
@@ -255,7 +262,7 @@ describe('turns and moves', () => {
 
 describe('kotak kejutan', () => {
   /** Player 1 lands on surprise square 6 with a 5 and draws `card`. */
-  function drawn(card: CardId, ...more: number[]) {
+  function drawn(card: EventCardId, ...more: number[]) {
     const g = game(2, 50, dice(5, ...more));
     g.L.stackDeck([card]);
     g.run(INTRO_MS);
@@ -531,5 +538,196 @@ describe('clock', () => {
     expect(c.now()).toBe(1500);
     expect(c.toServer(1500)).toBe(5500);
     expect(c.toGame(5500)).toBe(1500);
+  });
+});
+
+describe('levels: two dice and kartu rahasia', () => {
+  /** A Seru/Gila game with empty hands (tests deal the cards they need). */
+  function leveled(level: Level, players: number, ...faces: number[]) {
+    const g = game(players, 50, dice(...faces), level);
+    for (const p of g.L.players.values()) p.hand = [];
+    g.run(INTRO_MS);
+    return g;
+  }
+  const act = (g: ReturnType<typeof game>, f: (L: UlarLogic, t: number) => boolean) => {
+    const ok = f(g.L, g.now());
+    g.log.push(...g.L.drain());
+    return ok;
+  };
+
+  it('maps levels: Santai classic, Seru and Gila two dice and a hand, Tukar only on Gila', () => {
+    expect(rulesFor('santai')).toMatchObject({ twoDice: false, hand: false });
+    expect(rulesFor('seru')).toMatchObject({ twoDice: true, hand: true });
+    expect(rulesFor('seru').bag).not.toContain('tukar');
+    expect(rulesFor('gila').bag).toContain('tukar');
+    const s = game(2);
+    expect(s.L.level).toBe('santai');
+    expect([...s.L.players.values()].every((p) => p.hand.length === 0)).toBe(true);
+    // The first roll is plain: no cards before the second turn.
+    const g = game(3, 50, undefined, 'seru');
+    expect([...g.L.players.values()].every((p) => p.hand.length === 0)).toBe(true);
+  });
+
+  it('throws two dice and walks with the one the roller picks', () => {
+    const g = leveled('seru', 2, 2, 5);
+    expect(g.L.window).toBe(ROLL_MS);
+    g.roll();
+    expect(g.L.phase).toBe('choose');
+    expect(g.L.pair).toEqual([2, 5]);
+    expect(act(g, (L, t) => L.choose(1, 4, t))).toBe(false);
+    expect(act(g, (L, t) => L.choose(1, 2, t))).toBe(true);
+    // 1 + 2 = 3: the ladder to 23. The hops wait for the dice to settle.
+    expect(g.L.player(1)!.pos).toBe(23);
+    expect(g.L.plan!.hopStart).toBeGreaterThanOrEqual(g.L.pairAt + DICE_MS);
+  });
+
+  it('picks the die that ends furthest ahead when time runs out', () => {
+    const g = leveled('seru', 2, 2, 5);
+    g.roll();
+    g.run(DICE_MS + CHOOSE_MS + 50);
+    expect(g.L.player(1)!.pos).toBe(23);
+    expect(g.log.some((e) => e.type === 'move' && e.auto)).toBe(true);
+  });
+
+  it('walks straight away on doubles', () => {
+    const g = leveled('seru', 2, 3, 3);
+    g.roll();
+    expect(g.L.phase).toBe('move');
+    expect(g.L.player(1)!.pos).toBe(4);
+  });
+
+  it('Maju 3 moves before the roll, then the same player still rolls (one card per roll)', () => {
+    const g = leveled('seru', 2);
+    g.L.player(1)!.hand = ['maju', 'perisai'];
+    expect(act(g, (L, t) => L.playCard(1, 0, t))).toBe(true);
+    expect(g.L.phase).toBe('play');
+    expect(g.log.some((e) => e.type === 'play' && e.card === 'maju')).toBe(true);
+    g.until('roll');
+    expect(g.L.player(1)!.pos).toBe(4);
+    expect(g.L.current).toBe(1);
+    expect(g.log.some((e) => e.type === 'resume' && e.playerId === 1)).toBe(true);
+    expect(g.L.player(1)!.hand).toEqual(['perisai']);
+    expect(g.L.playable(1)).toEqual([]);
+    expect(act(g, (L, t) => L.playCard(1, 0, t))).toBe(false);
+    expect(g.L.player(1)!.stats.played).toBe(1);
+  });
+
+  it('Dorong pushes the only opponent back 3, straight onto a snake', () => {
+    const g = leveled('seru', 2);
+    g.L.player(1)!.hand = ['dorong'];
+    g.L.player(2)!.pos = 19;
+    act(g, (L, t) => L.playCard(1, 0, t));
+    expect(g.log.some((e) => e.type === 'play' && e.target === 2)).toBe(true);
+    g.until('roll');
+    // 19 - 3 = 16: the snake to 5.
+    expect(g.L.player(2)!.pos).toBe(5);
+    expect(g.L.current).toBe(1);
+  });
+
+  it('asks for a target with two opponents; cancel keeps the card, a pick plays it', () => {
+    const g = leveled('seru', 3);
+    g.L.player(1)!.hand = ['dorong'];
+    g.L.player(2)!.pos = 12;
+    g.L.player(3)!.pos = 30;
+    act(g, (L, t) => L.playCard(1, 0, t));
+    expect(g.L.phase).toBe('target');
+    expect(g.L.aiming?.targets).toEqual([3, 2]);
+    expect(act(g, (L, t) => L.cancelTarget(1, t))).toBe(true);
+    expect(g.L.phase).toBe('roll');
+    expect(g.L.player(1)!.hand).toEqual(['dorong']);
+    act(g, (L, t) => L.playCard(1, 0, t));
+    expect(act(g, (L, t) => L.pickTarget(1, 2, t))).toBe(true);
+    g.until('roll');
+    expect(g.L.player(2)!.pos).toBe(9 + 20); // 12 - 3 = 9: the ladder to 29
+  });
+
+  it('a target pick that times out hits the player furthest ahead', () => {
+    const g = leveled('seru', 3);
+    g.L.player(1)!.hand = ['dorong'];
+    g.L.player(2)!.pos = 12;
+    g.L.player(3)!.pos = 31;
+    act(g, (L, t) => L.playCard(1, 0, t));
+    g.run(TARGET_MS + PLAY_MS + 3000);
+    expect(g.L.player(3)!.pos).toBe(28);
+  });
+
+  it('Perisai shields the next snake, Lempar lagi gives another turn', () => {
+    const g = leveled('seru', 2, 1, 2);
+    g.L.player(1)!.hand = ['perisai'];
+    act(g, (L, t) => L.playCard(1, 0, t));
+    g.until('roll');
+    expect(g.L.player(1)!.shield).toBe(true);
+
+    const h = leveled('seru', 2, 1, 2, 1, 2);
+    h.L.player(1)!.hand = ['ulang'];
+    act(h, (L, t) => L.playCard(1, 0, t));
+    h.until('roll');
+    h.roll();
+    act(h, (L, t) => L.choose(1, 1, t));
+    h.until('roll');
+    expect(h.L.current).toBe(1);
+    expect(h.log.some((e) => e.type === 'turn' && e.playerId === 1 && e.extra)).toBe(true);
+  });
+
+  it('Tukar posisi (Gila) swaps two tokens', () => {
+    const g = leveled('gila', 2);
+    g.L.player(1)!.hand = ['tukar'];
+    g.L.player(1)!.pos = 4;
+    g.L.player(2)!.pos = 41;
+    act(g, (L, t) => L.playCard(1, 0, t));
+    g.until('roll');
+    expect(g.L.player(1)!.pos).toBe(41);
+    expect(g.L.player(2)!.pos).toBe(4);
+    const moves = g.log.filter((e) => e.type === 'move');
+    expect(moves).toHaveLength(2);
+    for (const m of moves) if (m.type === 'move') expect(m.plan.path.length).toBeLessThanOrEqual(6);
+  });
+
+  it('a kotak kejutan gives a kartu rahasia while the hand has room, an event card when full', () => {
+    const g = leveled('seru', 2, 5, 5);
+    g.L.stackBag(['ulang']);
+    g.roll(); // doubles 5: square 6 (kejutan)
+    g.until('roll');
+    expect(g.L.player(1)!.hand).toEqual(['ulang']);
+    expect(g.log.some((e) => e.type === 'draw' && e.from === 'square')).toBe(true);
+
+    const h = leveled('seru', 2, 5, 5);
+    h.L.player(1)!.hand = ['maju', 'maju'];
+    h.L.stackDeck(['hujan']);
+    h.roll();
+    h.until('card');
+    expect(h.L.card).toEqual({ playerId: 1, id: 'hujan' });
+    expect(h.L.player(1)!.hand).toHaveLength(HAND_MAX);
+  });
+
+  it('deals a free card from the second own turn on (Seru: turns 2, 5, 8...)', () => {
+    const g = game(2, 50, dice(1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2), 'seru');
+    for (const p of g.L.players.values()) p.hand = [];
+    g.run(INTRO_MS);
+    for (let k = 0; k < 6; k++) {
+      g.until('roll');
+      g.roll();
+      act(g, (L, t) => L.choose(L.current!, 1, t));
+      g.until('roll');
+    }
+    const turnDraws = g.log.filter((e) => e.type === 'draw' && e.from === 'turn');
+    expect(turnDraws.map((e) => e.type === 'draw' && e.playerId)).toEqual([1, 2]);
+    expect(g.L.player(1)!.turns).toBe(4);
+  });
+
+  it('gives a longer roll window while holding cards', () => {
+    const g = leveled('seru', 2, 1, 2, 1, 2);
+    expect(g.L.window).toBe(ROLL_MS);
+    g.roll();
+    act(g, (L, t) => L.choose(1, 1, t));
+    g.until('roll');
+    g.L.player(2)!.hand = ['maju'];
+    g.roll();
+    act(g, (L, t) => L.choose(2, 1, t));
+    // Player 1's second turn: a free card, and more time to think.
+    g.until('roll');
+    expect(g.L.current).toBe(1);
+    expect(g.L.player(1)!.hand).toHaveLength(1);
+    expect(g.L.window).toBe(HAND_ROLL_MS);
   });
 });

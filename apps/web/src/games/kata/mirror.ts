@@ -5,6 +5,7 @@
  */
 
 import { parseLook } from '@hoorah/protocol';
+import { isLevel, type Level } from '../common/level';
 import type {
   KataScene,
   NextTurn,
@@ -14,6 +15,7 @@ import type {
   SceneLink,
   SceneSeat,
   StartKind,
+  Trap,
 } from './logic';
 import type { Banner, LogEntry, SeatInfo, ThenStart } from './screen';
 
@@ -29,9 +31,13 @@ const MAX_WORD = 40;
 export interface KataMirror {
   v: 1;
   ph: Phase;
+  lvl: Level;
   rd: number;
   lv: number;
   tm: number;
+  /** Fewest letters a word needs this round. */
+  ml: number;
+  tp: Trap | null;
   tn: number;
   cur: number;
   px: string;
@@ -47,8 +53,8 @@ export interface KataMirror {
   ll: SceneLink | null;
   at: SceneAttempt | null;
   nx: NextTurn | null;
-  /** Seats in order: id, lives, words. */
-  se: [number, number, number][];
+  /** Seats in order: id, lives, words, streak. */
+  se: [number, number, number, number][];
   log: LogEntry[];
   bn: Banner | null;
   pl: SeatInfo[];
@@ -109,9 +115,12 @@ export function toMirror(x: MirrorInput): KataMirror {
   return {
     v: 1,
     ph: m.phase,
+    lvl: m.level,
     rd: m.round,
     lv: m.lives,
     tm: m.turnMs,
+    ml: m.minLetters,
+    tp: m.trap ? { by: m.trap.by, prefix: m.trap.prefix, options: m.trap.options } : null,
     tn: m.turnNo,
     cur: m.current,
     px: m.prefix,
@@ -125,7 +134,7 @@ export function toMirror(x: MirrorInput): KataMirror {
     ll: m.lastLink ? linkOf(m.lastLink) : null,
     at: m.attempt ? attemptOf(m.attempt) : null,
     nx: m.next ? { ...m.next } : null,
-    se: m.seats.map((s) => [s.id, s.lives, s.words]),
+    se: m.seats.map((s) => [s.id, s.lives, s.words, s.streak]),
     log: x.log.slice(-MIRROR_LOG).map(entryOf),
     bn: x.banner ? { key: x.banner.key, text: x.banner.text } : null,
     pl,
@@ -198,10 +207,15 @@ function parseEntry(v: unknown): LogEntry | null {
   }
 }
 
-function parseSeat(v: unknown): [number, number, number] | null {
-  if (!Array.isArray(v) || v.length !== 3) return null;
-  const [id, lives, words] = v as unknown[];
-  return isInt(id) && isNat(lives) && isNat(words) ? [id, lives, words] : null;
+function parseSeat(v: unknown): [number, number, number, number] | null {
+  if (!Array.isArray(v) || v.length !== 4) return null;
+  const [id, lives, words, streak] = v as unknown[];
+  return isInt(id) && isNat(lives) && isNat(words) && isNat(streak) ? [id, lives, words, streak] : null;
+}
+
+function parseTrap(v: unknown): Trap | null {
+  if (!isObj(v) || !isInt(v.by) || !isWord(v.prefix) || !isNat(v.options)) return null;
+  return { by: v.by, prefix: v.prefix, options: v.options };
 }
 
 function parsePlayer(v: unknown): SeatInfo | null {
@@ -237,27 +251,33 @@ function nullable<T>(v: unknown, parse: (x: unknown) => T | null): T | null | un
 export function applyMirror(json: unknown): KataMirror | null {
   if (!isObj(json) || json.v !== 1) return null;
   const j = json;
-  if (!oneOf(PHASES, j.ph) || !oneOf(STARTS, j.sk)) return null;
+  if (!oneOf(PHASES, j.ph) || !oneOf(STARTS, j.sk) || !isLevel(j.lvl)) return null;
   if (!isNat(j.rd) || !isNat(j.lv) || !isNat(j.tm) || !isNat(j.tn) || !isInt(j.cur) || !isNat(j.ch))
     return null;
+  if (!isNat(j.ml)) return null;
   if (!isWord(j.px) || !isNullableWord(j.sf)) return null;
   if (j.win !== null && !isInt(j.win)) return null;
   if (!isNum(j.end) || !isNum(j.left) || j.left < 0 || !isBool(j.held) || !isBool(j.wait)) return null;
   const ll = nullable(j.ll, parseLink);
   const at = nullable(j.at, parseAttempt);
   const nx = nullable(j.nx, parseNext);
+  const tp = nullable(j.tp, parseTrap);
   const bn = parseBanner(j.bn);
   const se = parseList(j.se, MAX_SEATS, parseSeat);
   const log = parseList(j.log, MIRROR_LOG, parseEntry);
   const pl = parseList(j.pl, MAX_SEATS, parsePlayer);
   if (ll === undefined || at === undefined || nx === undefined || bn === undefined) return null;
+  if (tp === undefined) return null;
   if (!se || !log || !pl) return null;
   return {
     v: 1,
     ph: j.ph,
+    lvl: j.lvl,
     rd: j.rd,
     lv: j.lv,
     tm: j.tm,
+    ml: j.ml,
+    tp,
     tn: j.tn,
     cur: j.cur,
     px: j.px,
@@ -335,8 +355,17 @@ export class MirrorScene implements KataScene {
   get phase(): Phase {
     return this.state.ph;
   }
+  get level(): Level {
+    return this.state.lvl;
+  }
   get round(): number {
     return this.state.rd;
+  }
+  get minLetters(): number {
+    return this.state.ml;
+  }
+  get trap(): Trap | null {
+    return this.state.tp;
   }
   get lives(): number {
     return this.state.lv;
@@ -375,7 +404,7 @@ export class MirrorScene implements KataScene {
     return this.state.nx;
   }
   get seats(): SceneSeat[] {
-    return this.state.se.map(([id, lives, words], index) => ({ id, index, lives, words }));
+    return this.state.se.map(([id, lives, words, streak], index) => ({ id, index, lives, words, streak }));
   }
   get currentSeat(): SceneSeat | undefined {
     return this.seats[this.state.cur];

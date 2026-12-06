@@ -1,6 +1,6 @@
 /** Phone controller views for Makan Kerupuk. Pure builders; the driver decides who gets what. */
 import type { ControllerView, ViewAction } from '@hoorah/protocol';
-import { BITES, type Placement, type PlayerStats, type RoundEndInfo, soloScore } from './logic';
+import { type NearMiss, type Placement, type PlayerStats, type RoundEndInfo, soloScore } from './logic';
 import type { Standing } from './results';
 import { STR } from './strings';
 
@@ -11,7 +11,13 @@ export interface BiteViewInput {
   round: number;
   rounds: number;
   bites: number;
+  /** Bites that finish this round's kerupuk. */
+  need: number;
   last: 'perfect' | 'bite' | null;
+  /** PAS bites in a row. */
+  combo: number;
+  /** A rival's PAS is shaking this kerupuk. */
+  wobbly: boolean;
   /** Server time (ms) when the swing phase was 0, and its period. */
   start: number;
   period: number;
@@ -23,9 +29,9 @@ export function biteView(v: BiteViewInput): ControllerView {
   return {
     kind: 'button',
     eyebrow: STR.phoneEyebrow(v.round, v.rounds),
-    title: STR.phoneBiteTitle(v.bites, BITES, v.last),
+    title: STR.phoneBiteTitle(v.bites, v.need, v.last, v.combo),
     label: STR.phoneBiteLabel,
-    hint: STR.phoneBiteHint,
+    hint: v.wobbly ? STR.phoneWobbleHint : STR.phoneBiteHint,
     swing: {
       start: Math.round(v.start),
       period: Math.round(v.period * 100) / 100,
@@ -45,14 +51,14 @@ export function introView(id: number, round: number, rounds: number): Controller
   };
 }
 
-export function chokeView(bites: number): ControllerView {
+export function chokeView(bites: number, need: number, near: NearMiss | null = null): ControllerView {
   return {
     kind: 'result',
     tone: 'bad',
     title: STR.phoneChokeTitle,
     big: STR.phoneChokeBig,
-    subtitle: STR.phoneChokeSub,
-    chips: [STR.phoneProgressChip(bites, BITES)],
+    subtitle: near ? STR.phoneChokeNear(near.ms, near.early) : STR.phoneChokeSub,
+    chips: [STR.phoneProgressChip(bites, need)],
   };
 }
 
@@ -89,7 +95,7 @@ export function roundEndView(
     title: won ? STR.phoneRoundWin : STR.phoneRoundRank(p.rank),
     big: STR.placePoints(p.points),
     subtitle,
-    chips: [STR.phoneProgressChip(p.bites, BITES)],
+    chips: [STR.phoneProgressChip(p.bites, info.need)],
     stats: ownStats(s),
   };
 }
@@ -132,8 +138,8 @@ export function soloRoundEndView(
     tone: finished ? 'win' : p.bites > 0 ? 'good' : 'neutral',
     title: finished ? STR.phoneRoundSoloWin : STR.phoneRoundSoloTime,
     big: STR.soloGain(gain),
-    subtitle: finished ? STR.phoneRoundWinSub(info.time ?? 0) : STR.phoneRoundSoloTimeSub(p.bites, BITES),
-    chips: [STR.phoneProgressChip(p.bites, BITES)],
+    subtitle: finished ? STR.phoneRoundWinSub(info.time ?? 0) : STR.phoneRoundSoloTimeSub(p.bites, info.need),
+    chips: [STR.phoneProgressChip(p.bites, info.need)],
     stats: soloStats(s),
   };
 }

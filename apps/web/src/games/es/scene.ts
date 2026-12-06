@@ -4,6 +4,8 @@
  * aim line (faded while the thumb is still searching, solid once locked) and a power arc around
  * the feet. The rim that breaks after this shot is tinted and cracked; when it breaks, sector
  * chunks drift away and sink while the floe shrinks. Splashes leave ripples on the water.
+ * The round's layout adds snow-capped rocks, a dark hole in the middle, or wind streaks blowing
+ * across the ice. On Gila (hidden aims) no aim line, power arc or facing gives an aim away.
  */
 import { sameLook } from '@hoorah/protocol';
 import * as THREE from 'three';
@@ -12,7 +14,7 @@ import { KotakFx } from '../../shared/kotak/render/fx';
 import { KotakStage, type ShadowTier, type StageLook } from '../../shared/kotak/render/stage';
 import { faceYaw } from '../../shared/kotak/sim';
 import type { GfxTier } from '../common/gfx';
-import { type EsMatch, PHYS, REACH, type Skater, type Vec } from './logic';
+import { type EsMatch, type Layout, PHYS, REACH, type Skater, type Vec } from './logic';
 
 const LOOK: StageLook = {
   sky: '#0B2C3D',
@@ -28,6 +30,11 @@ const SEA = '#1C5468';
 const SLAB = 0.7;
 const DOTS = 18;
 const DOT_GAP = 0.48;
+const ROCK = '#6F8794';
+const HOLE = '#0F3F52';
+/** Wind streaks drawn across the floe, and how fast they drift per m/s² of wind. */
+const STREAKS = 22;
+const STREAK_SPEED = 2.2;
 const TILT = (57 * Math.PI) / 180;
 
 /** Jagged rim: a fixed wobble of the radius by angle (the same on every floe size). */
@@ -218,6 +225,13 @@ export class EsScene {
   private readonly c = new THREE.Color();
   private readonly tmp = new THREE.Vector3();
   private shownEdge: number;
+  private readonly rockGroup = new THREE.Group();
+  private readonly rockMat: THREE.Material;
+  private readonly snowMat: THREE.Material;
+  private readonly hole: THREE.Group;
+  private readonly streaks: THREE.InstancedMesh;
+  private shownLayout: Layout | null = null;
+  private layoutKey = '';
   private warnFor = -1;
   private camR = 8;
   private shake = 0;
@@ -287,6 +301,35 @@ export class EsScene {
     this.cracks = new THREE.Mesh(new THREE.BufferGeometry(), this.crackMat);
     this.cracks.position.y = 0.015;
     this.world.add(this.cracks);
+
+    // Layout props: rocks (rebuilt per round), the hole, wind streaks.
+    this.rockMat = this.stage.material(ROCK, { rough: 0.8 });
+    this.snowMat = this.stage.material('#F4FBFE', { rough: 0.6 });
+    this.world.add(this.rockGroup);
+    this.hole = new THREE.Group();
+    const water = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 40).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: HOLE }),
+    );
+    water.position.y = 0.012;
+    const lip = new THREE.Mesh(
+      new THREE.RingGeometry(1, 1.14, 40).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: ICE_SIDE }),
+    );
+    lip.position.y = 0.014;
+    this.hole.add(water, lip);
+    this.hole.visible = false;
+    this.world.add(this.hole);
+    this.streaks = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(1.5, 0.07).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.5, depthWrite: false }),
+      STREAKS,
+    );
+    this.streaks.frustumCulled = false;
+    this.streaks.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.streaks.count = 0;
+    this.streaks.position.y = 0.06;
+    this.world.add(this.streaks);
 
     // Aim dots (solid = locked, faded = still aiming) and the end ring of a locked aim.
     const dot = new THREE.CircleGeometry(0.11, 12);
@@ -529,6 +572,67 @@ export class EsScene {
     }
   }
 
+  /** Rocks and the hole of this round's floe (rebuilt only when they change). */
+  private syncLayout(): void {
+    const L = this.m.layout;
+    this.shownLayout = L;
+    const key = JSON.stringify([L.rocks, L.hole]);
+    if (key === this.layoutKey) return;
+    this.layoutKey = key;
+    for (const c of [...this.rockGroup.children]) {
+      this.rockGroup.remove(c);
+      if (c instanceof THREE.Mesh) c.geometry.dispose();
+    }
+    for (const r of L.rocks) {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(r.r * 0.82, r.r, 1.1, 7), this.rockMat);
+      body.position.set(r.x, 0.12, r.y);
+      body.rotation.y = r.x * 3.1 + r.y;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(r.r * 0.7, r.r * 0.84, 0.16, 7), this.snowMat);
+      cap.position.set(r.x, 0.74, r.y);
+      cap.rotation.y = body.rotation.y;
+      this.rockGroup.add(body, cap);
+    }
+    const h = L.hole;
+    this.hole.visible = !!h;
+    if (h) {
+      this.hole.position.set(h.x, 0, h.y);
+      this.hole.scale.set(h.r, 1, h.r);
+    }
+  }
+
+  /** Streaks drifting downwind across the floe (none when calm). */
+  private updateStreaks(): void {
+    const w = this.m.layout.wind;
+    const k = Math.hypot(w.x, w.y);
+    if (k < 1e-3) {
+      this.streaks.count = 0;
+      return;
+    }
+    const ux = w.x / k;
+    const uy = w.y / k;
+    const span = (Math.max(this.m.edge, 3) + 2) * 2;
+    const yaw = Math.atan2(-uy, ux);
+    this.q.setFromAxisAngle(this.v.set(0, 1, 0), yaw);
+    for (let i = 0; i < STREAKS; i++) {
+      const lane = ((i * 0.618) % 1) - 0.5;
+      const along = ((this.t * STREAK_SPEED * k + i * 1.37 * span) % span) - span / 2;
+      const side = lane * span;
+      this.v.set(ux * along - uy * side, 0, uy * along + ux * side);
+      this.s.set(0.6 + ((i * 0.37) % 0.8), 1, 1);
+      this.m4.compose(this.v, this.q, this.s);
+      this.streaks.setMatrixAt(i, this.m4);
+    }
+    this.streaks.count = STREAKS;
+    this.streaks.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Gila while aiming: aims stay secret on the main screen too. */
+  private aimOf(p: Skater) {
+    return this.m.cfg.hideAims && this.m.phase === 'aim' ? null : (p.aim ?? p.live);
+  }
+
   private placeSkater(l: Look, p: Skater, dt: number): void {
     const m = this.m;
     const visible = p.inRound && !p.out;
@@ -545,7 +649,7 @@ export class EsScene {
       ground = null;
     }
     const speed = Math.hypot(p.vel.x, p.vel.y);
-    const aim = p.aim ?? p.live;
+    const aim = this.aimOf(p);
     let yaw: number;
     if (speed > 0.3) yaw = faceYaw(p.vel.x, p.vel.y);
     else if (aim) yaw = faceYaw(aim.x, aim.y);
@@ -588,7 +692,7 @@ export class EsScene {
     let ends = 0;
     if (m.phase === 'aim') {
       for (const p of m.standing()) {
-        const aim = p.aim ?? p.live;
+        const aim = this.aimOf(p);
         if (!aim) continue;
         const pow = Math.min(1, Math.hypot(aim.x, aim.y));
         if (pow <= 0) continue;
@@ -667,6 +771,8 @@ export class EsScene {
       this.floe.scale.set(m.edge, 1, m.edge);
     }
     for (const f of this.floes) f.mesh.position.y = -0.36 + Math.sin(this.t * 0.9 + f.phase) * 0.05;
+    if (m.layout !== this.shownLayout) this.syncLayout();
+    this.updateStreaks();
     this.updateWarning();
     this.updateChunks(dt);
     for (const l of this.looks.values()) {

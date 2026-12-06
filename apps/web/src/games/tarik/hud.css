@@ -179,6 +179,22 @@
   color: #ff8a84;
 }
 
+/* Licin moment: the label grows and pulses so the whole room notices every tap counts double. */
+.tk-round.slick {
+  font-size: 15px;
+  color: #ffc928;
+  animation: tk-slick 0.5s ease-in-out infinite alternate;
+}
+
+@keyframes tk-slick {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.12);
+  }
+}
+
 .tk-timer {
   font-family: var(--font-display);
   font-weight: 800;

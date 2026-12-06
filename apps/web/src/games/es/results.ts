@@ -19,6 +19,8 @@ const ICONS: Record<AwardKey, GameIcon> = {
   skater: 'star',
   brave: 'heart',
   calm: 'heart',
+  banker: 'target',
+  streak: 'crown',
 };
 
 function awardFor(key: AwardKey, p: Skater): GameAward {
@@ -33,6 +35,8 @@ function awardFor(key: AwardKey, p: Skater): GameAward {
     skater: a.skater.desc(Math.round(s.distance)),
     brave: a.brave.desc(s.falls),
     calm: a.calm.desc(),
+    banker: a.banker.desc(s.banks),
+    streak: a.streak.desc(s.bestWinStreak),
   };
   return { playerId: p.id, title: a[key].title, desc: desc[key], icon: ICONS[key] };
 }
@@ -41,10 +45,12 @@ export function pickAwards(players: readonly Skater[]): GameAward[] {
   const by = new Map(players.map((p) => [p.id, p.stats]));
   const st = (id: number) => by.get(id)!;
   const rules: TitleRule<AwardKey>[] = [
+    { key: 'streak', score: (id) => (st(id).bestWinStreak >= 2 ? st(id).bestWinStreak : null) },
     { key: 'king', score: (id) => (st(id).wins > 0 ? st(id).wins : null) },
     { key: 'bumper', score: (id) => (st(id).knockouts > 0 ? st(id).knockouts : null) },
     { key: 'slick', score: (id) => (st(id).nearMisses > 0 ? st(id).nearMisses : null) },
     { key: 'thunder', score: (id) => (st(id).biggestHit >= 3 ? st(id).biggestHit : null) },
+    { key: 'banker', score: (id) => (st(id).banks >= 2 ? st(id).banks : null) },
     { key: 'bold', score: (id) => (st(id).bold >= 2 ? st(id).bold : null) },
     { key: 'skater', score: (id) => (st(id).distance > 1 ? st(id).distance : null) },
     { key: 'brave', score: (id) => (st(id).falls >= 2 ? st(id).falls : null) },

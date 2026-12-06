@@ -24,6 +24,7 @@ import {
 } from '@hoorah/protocol';
 import type { GameAward, GameResult, HoorahGame, MusicIntensity } from '@hoorah/sdk';
 import { cpuSkill, isCpu, reportSoloResult, soloOpponents } from '../common/cpu';
+import { byLevel, type Level } from '../common/level';
 import { GameClock } from '../dapur/clock';
 import { boardOf, type Chip as HudChip, type HudStore } from './hud';
 import type { EsEvent, EsMatch, PlayerInfo as Seat } from './logic';
@@ -120,8 +121,10 @@ export class Director {
     };
   }
 
-  static skill(game: Pick<GameLike, 'gameId'>): number {
-    return cpuSkill(game.gameId);
+  /** The adaptive solo skill, nudged by the level (sharper on Gila, gentler on Santai). */
+  static skill(game: Pick<GameLike, 'gameId'>, level: Level): number {
+    const k = cpuSkill(game.gameId) + byLevel(level, { santai: -0.1, seru: 0, gila: 0.2 });
+    return Math.max(0, Math.min(1, k));
   }
 
   start(): void {
@@ -311,8 +314,14 @@ export class Director {
         this.hud.center.value = null;
         this.hud.intro.value = {
           of: STR.roundCard(e.no, m.roundCount),
-          name: STR.roundName(m.isFinal),
-          desc: STR.roundDesc(m.isFinal),
+          name: m.isFinal ? STR.roundName(true) : e.no === 0 ? STR.roundName(false) : STR.arenaName[e.kind],
+          desc: [
+            m.isFinal ? STR.finalDesc(e.kind) : STR.arenaDesc[e.kind],
+            e.no > 0 && m.roundEdge(e.no) < m.roundEdge(e.no - 1) - 0.05 ? STR.smaller : '',
+            m.cfg.hideAims && e.no === 0 ? STR.blindLine : '',
+          ]
+            .filter((x) => x)
+            .join(' '),
           double: m.isFinal,
         };
         this.scene.resetRound();
@@ -364,11 +373,17 @@ export class Director {
       }
       case 'fall': {
         if (!m.player(e.id)) return;
-        this.show({ k: 'fall', id: e.id, by: e.by, crack: e.crack, at: e.at });
+        this.show({ k: 'fall', id: e.id, by: e.by, crack: e.crack, hole: e.hole, at: e.at });
         window.setTimeout(() => this.game.sfx('splash'), 450);
         this.game.sfx('stinger-fall');
         this.buzz(e.id, [160, 60, 80]);
         this.sendView(e.id, true);
+        return;
+      }
+      case 'bank': {
+        this.show({ k: 'hit', at: e.at, speed: e.speed });
+        this.game.sfx('hit');
+        this.buzz(e.id, 40);
         return;
       }
       case 'nearMiss': {
@@ -393,7 +408,11 @@ export class Director {
           this.buzz(winner.id, [40, 30, 40, 30, 80]);
         } else this.game.sfx('boo');
         this.hud.end.value = {
-          title: winner ? STR.winnerRound(winner.name) : STR.nobodyRound,
+          title: winner
+            ? winner.stats.winStreak >= 2
+              ? STR.winnerStreak(winner.name, winner.stats.winStreak)
+              : STR.winnerRound(winner.name)
+            : STR.nobodyRound,
           rows: m
             .contestants()
             .map((p) => ({ ...this.chip(p.id)!, points: e.points.get(p.id) ?? 0, winner: p.id === e.winner }))

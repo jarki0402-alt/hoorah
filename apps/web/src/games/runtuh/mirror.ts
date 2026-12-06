@@ -18,7 +18,7 @@ import { type Fruit, isFruit, type Look, parseLook } from '@hoorah/protocol';
 import type { SolidState } from '../../shared/kotak/solids';
 import { COLOR_IDS, SYMBOL_IDS, TILES, type TileFace } from './arena';
 import type { EndRow, FinalRow, IntroCard, RuleCard, ScoreRow } from './hud';
-import { type Phase, RULES, type Rule, type RuntuhMatch } from './logic';
+import { MAX_ROUNDS, type Phase, RULES, type Rule, type RuntuhMatch } from './logic';
 import { PlayoutClock, sinceStamp } from './playout';
 import type { ShowEvent } from './show';
 
@@ -147,6 +147,7 @@ const bit = (on: boolean): 0 | 1 => (on ? 1 : 0);
 function roundEvent(e: ShowEvent): ShowEvent {
   if (e.k === 'fall') return { ...e, at: { x: r2(e.at.x), y: r2(e.at.y), z: r2(e.at.z) } };
   if (e.k === 'near') return { ...e, gap: r3(e.gap) };
+  if (e.k === 'almost') return { ...e, late: r3(e.late) };
   return e;
 }
 
@@ -403,14 +404,14 @@ function parseEnd(v: unknown): RuntuhMirror['en'] | undefined {
 function parseFinalRow(v: unknown): FinalWire | null {
   if (!Array.isArray(v) || v.length !== 4) return null;
   const [id, rounds, total, rank] = v as unknown[];
-  const list = parseList(rounds, (x) => (isPoints(x) ? x : null), RULES.length);
+  const list = parseList(rounds, (x) => (isPoints(x) ? x : null), MAX_ROUNDS);
   if (!isId(id) || !list || !isPoints(total) || !isNat(rank) || rank > MAX_PLAYERS) return null;
   return [id, list, total, rank];
 }
 
 function parseFinal(v: unknown): RuntuhMirror['fi'] | undefined {
   if (v === null) return null;
-  if (!isObj(v) || !isNat(v.c) || v.c < 1 || v.c > RULES.length) return undefined;
+  if (!isObj(v) || !isNat(v.c) || v.c < 1 || v.c > MAX_ROUNDS) return undefined;
   const r = parseList(v.r, parseFinalRow, MAX_PLAYERS);
   return r ? { c: v.c, r } : undefined;
 }
@@ -421,13 +422,14 @@ function parseShow(v: unknown): ShowEvent | null {
     case 'go':
     case 'drop':
     case 'reveal':
+    case 'lastCall':
     case 'win':
       return { k: v.k };
     case 'fall': {
       const at = v.at;
       if (!isObj(at) || !isCoord(at.x) || !isCoord(at.y) || !isCoord(at.z)) return null;
       if (!isId(v.id) || !(v.by === null || isId(v.by))) return null;
-      if (!(v.next === null || (isNat(v.next) && v.next < RULES.length))) return null;
+      if (!(v.next === null || (isNat(v.next) && v.next < MAX_ROUNDS))) return null;
       return { k: 'fall', id: v.id, at: { x: at.x, y: at.y, z: at.z }, by: v.by, next: v.next };
     }
     case 'push':
@@ -437,6 +439,10 @@ function parseShow(v: unknown): ShowEvent | null {
     case 'near':
       return isId(v.id) && isNum(v.gap) && v.gap >= 0 && v.gap < 10
         ? { k: 'near', id: v.id, gap: v.gap }
+        : null;
+    case 'almost':
+      return isId(v.id) && isNum(v.late) && v.late > 0 && v.late < 10
+        ? { k: 'almost', id: v.id, late: v.late }
         : null;
     default:
       return null;
@@ -455,7 +461,7 @@ export function applyMirror(json: unknown): RuntuhMirror | null {
   const j = json;
   if (!isNum(j.at) || !isNum(j.st) || j.st < 0 || !isBool(j.pz) || !isBool(j.dk) || !isBool(j.hp))
     return null;
-  const rl = parseList(j.rl, (x) => (oneOf(RULES, x) ? x : null), RULES.length);
+  const rl = parseList(j.rl, (x) => (oneOf(RULES, x) ? x : null), MAX_ROUNDS);
   if (!rl || rl.length === 0 || !isNat(j.ro) || j.ro >= rl.length || !oneOf(PHASES, j.ph)) return null;
   if (!isText(j.fc, TILES * 3) || !isText(j.hr, 60) || !isText(j.ha, 60)) return null;
   if (!decodeFaces(j.fc)) return null;

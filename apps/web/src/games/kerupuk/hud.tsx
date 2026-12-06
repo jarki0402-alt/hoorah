@@ -9,7 +9,6 @@ import { render } from 'preact';
 import { memo } from 'preact/compat';
 import { Avatar } from '../../shared/ui';
 import type { Line } from './commentary';
-import { BITES } from './logic';
 import { num, STR } from './strings';
 
 export interface PlateModel {
@@ -18,6 +17,8 @@ export interface PlateModel {
   look: Look;
   color: string;
   bites: number;
+  /** Bites that finish this round's kerupuk. */
+  need: number;
   score: number;
   connected: boolean;
   choking: boolean;
@@ -120,13 +121,18 @@ export class Hud {
   }
 }
 
-function Pips({ bites, finished }: { bites: number; finished: boolean }) {
+function Pips({ bites, need, finished }: { bites: number; need: number; finished: boolean }) {
   const items = [];
-  for (let i = 0; i < BITES; i++) {
+  for (let i = 0; i < need; i++) {
     items.push(<span key={i} class={`kp-pip ${i < bites || finished ? 'eaten' : ''}`} />);
   }
   return (
-    <div class="kp-pips" role="img" aria-label={STR.biteAria(bites, BITES)}>
+    <div
+      class="kp-pips"
+      role="img"
+      aria-label={STR.biteAria(bites, need)}
+      style={{ gridTemplateColumns: `repeat(${need}, minmax(0, 1fr))` }}
+    >
       {items}
     </div>
   );
@@ -142,7 +148,7 @@ function Plate({ p, w }: { p: PlateModel; w: number }) {
         <span class="kp-plate-name">{p.connected ? p.name : `${p.name} · ${STR.offline}`}</span>
         <span class="kp-plate-score">{num(p.score)}</span>
       </div>
-      <Pips bites={p.bites} finished={p.finished} />
+      <Pips bites={p.bites} need={p.need} finished={p.finished} />
       {p.gain !== null && <div class="kp-gain">{STR.placePoints(p.gain)}</div>}
     </div>
   );

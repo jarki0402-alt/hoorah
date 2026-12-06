@@ -17,7 +17,7 @@ import { formatClock, STR } from './strings';
 
 const PHASES: readonly Phase[] = ['waiting', 'countdown', 'race', 'raceEnd', 'standings', 'matchEnd', 'done'];
 /** Hop kinds on the wire: index = code. */
-export const HOP_KINDS = ['long', 'short', 'super'] as const;
+export const HOP_KINDS = ['long', 'short', 'super', 'leap'] as const;
 export type MirrorHop = (typeof HOP_KINDS)[number];
 
 const MAX_RACERS = 16;
@@ -26,6 +26,7 @@ const MAX_RACES = 64;
 const NAME_MAX = 40;
 const TEXT_MAX = 200;
 const MAX_DIST = 1000;
+const MAX_HOLES = 12;
 const COLOR = /^#[0-9a-fA-F]{3,8}$/;
 
 /* ------------------------------------------------------------------ Host side counters */
@@ -104,9 +105,14 @@ export interface MirrorSource {
   /** Race clock ms and ms left of the finish grace (null when nobody finished). */
   elapsed: number;
   grace: number | null;
-  /** Beat 0 of the current race (server ms) and the beat length. */
+  /**
+   * The beat grid right now: a beat time (server ms) and the beat length. Beat 0 of the race
+   * during the countdown, the current tempo step during the race.
+   */
   anchor: number;
   beatMs: number;
+  /** Hole distances of the current race (metres). */
+  holes: readonly number[];
   /** The go beat of the current race (server ms): the countdown ends and taps count from here. */
   startAt: number;
   trackLength: number;
@@ -172,9 +178,13 @@ export interface KarungMirror {
   /** Race clock ms, finish grace ms left or null. */
   el: number;
   gr: number | null;
-  /** Beat 0 (server ms) and beat length. */
+  /** Beat grid now: a beat (server ms) and beat length; beat 0 during the countdown. */
   an: number;
   bm: number;
+  /** Hole distances (m). */
+  ho: number[];
+  /** TAHAN! cue on the prompt. */
+  rs: boolean;
   /** Go beat (server ms). */
   gs: number;
   /** Track length (m), hop ms, stumble ms. */
@@ -262,6 +272,8 @@ export function toMirror(src: MirrorSource): KarungMirror {
     gr: src.grace === null ? null : Math.round(src.grace),
     an: Math.round(src.anchor),
     bm: roundTo(src.beatMs, 3),
+    ho: src.holes.map((h) => roundTo(h, 2)),
+    rs: h.rest,
     gs: Math.round(src.startAt),
     tl: src.trackLength,
     hm: src.hopMs,
@@ -380,6 +392,7 @@ function parseTicker(v: unknown): KarungMirror['tk'] | undefined {
 }
 
 const idOrNull = (x: unknown): number | null => (isInt(x) ? x : null);
+const holeOrNull = (x: unknown): number | null => (isNum(x) && x > 0 && x < MAX_DIST ? x : null);
 
 /** Validates a published state from the network; null if anything is off. */
 export function applyMirror(json: unknown): KarungMirror | null {
@@ -389,7 +402,13 @@ export function applyMirror(json: unknown): KarungMirror | null {
   const ph = j.ph as Phase;
   if (!isInt(j.n) || j.n < 1 || j.n > MAX_RACES || !isInt(j.r) || j.r < 1 || j.r > MAX_RACES) return null;
   if (!isNat(j.el) || (j.gr !== null && !isNat(j.gr))) return null;
-  if (!isNum(j.an) || !isNum(j.bm) || j.bm <= 0 || !isNum(j.gs) || j.gs < j.an) return null;
+  if (!isNum(j.an) || !isNum(j.bm) || j.bm <= 0 || !isNum(j.gs)) return null;
+  // The countdown is read off beat 0 and the go beat; in a race the grid moves with the tempo.
+  if (ph === 'countdown' && j.gs < j.an) return null;
+  // Holes and the rest cue: a Host on an older build sends none.
+  const ho = j.ho === undefined ? [] : parseList(j.ho, holeOrNull, MAX_HOLES);
+  const rs = j.rs === undefined ? false : j.rs;
+  if (!ho || !isBool(rs)) return null;
   if (!isNum(j.tl) || j.tl <= 0 || j.tl > MAX_DIST || !isNat(j.hm) || !isNat(j.sm) || !isNat(j.fl))
     return null;
   if (!isBool(j.lv) || !isBool(j.pr) || !isBool(j.hn) || !isBool(j.hold)) return null;
@@ -408,6 +427,8 @@ export function applyMirror(json: unknown): KarungMirror | null {
     gr: j.gr,
     an: j.an,
     bm: j.bm,
+    ho,
+    rs,
     gs: j.gs,
     tl: j.tl,
     hm: j.hm,
@@ -514,7 +535,8 @@ export function mirrorHud(
 ): HudState {
   return {
     live: s.lv,
-    raceLabel: STR.raceOf(s.r, s.n),
+    raceLabel: s.ph === 'race' ? STR.raceTempo(s.r, s.n, Math.round(60_000 / s.bm)) : STR.raceOf(s.r, s.n),
+    rest: s.rs,
     timer: formatClock(clocks.elapsed),
     grace: clocks.grace === null ? null : STR.graceLeft(Math.ceil(clocks.grace / 1000)),
     prompt: s.pr,

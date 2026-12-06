@@ -62,7 +62,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'choice', options: OPTIONS, pick: 0 },
     },
     {
-      text: 'Jawabanmu sama dengan kebanyakan orang? Kamu dapat poin!',
+      text: 'Sama dengan kebanyakan? Poin! Di ronde Beda Sendiri, yang paling sedikit menang.',
       scene: () =>
         scene(
           BG,

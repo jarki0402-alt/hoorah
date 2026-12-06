@@ -5,7 +5,6 @@ import {
   box,
   bubble,
   fruit,
-  hop,
   label,
   mark,
   pulse,
@@ -78,7 +77,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'type', text: 'kuda' },
     },
     {
-      text: 'Kata salah, sudah dipakai, atau waktu habis: nyawa berkurang.',
+      text: 'Salah, dipakai, atau waktu habis: nyawa berkurang. Bertahan terakhir, juara!',
       scene: () =>
         scene(
           PAPER,
@@ -87,13 +86,13 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'look', text: 'Sudah dipakai' },
     },
     {
-      text: 'Pemain terakhir yang masih punya nyawa jadi juara!',
+      text: 'Seru dan Gila: sisakan lawan suku kata langka. Jebakan kena, nyawamu kembali!',
       scene: () =>
         scene(
           PAPER,
-          `${paper()}${fruit('jeruk', 140, 260, 70, 'sad')}${hearts(100, 320, 0)}${hop(fruit('semangka', 320, 240, 110), 30, 1)}${hearts(280, 330, 1)}${fruit('mangga', 500, 260, 70, 'sad')}${hearts(460, 320, 0)}${label('Juara!', 320, 90, { size: 40, color: ORANGE })}`,
+          `${paper()}${label('JEBAKAN!', 320, 80, { size: 40, color: ORANGE })}${word(['NA', 'NAS'], 120, 150, false, true)}${appear(mark(false, 420, 182, 24), 0.6, 2.4)}${fruit('mangga', 500, 190, 70, 'sad')}${hearts(110, 290, 2)}${appear(pulse(heart(190, 290, RED), 190, 290, 1), 1, 2.6)}${appear(label('+1 NYAWA', 330, 300, { size: 26, color: RED }), 1, 2.6)}`,
         ),
-      phone: { kind: 'look', text: 'Kamu juara!' },
+      phone: { kind: 'look', text: 'Jebakan kena!' },
     },
   ],
 };

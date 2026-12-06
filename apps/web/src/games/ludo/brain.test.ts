@@ -2,8 +2,9 @@ import type { PlayerInfo } from '@hoorah/protocol';
 import { lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import { isCpu } from '../common/cpu';
-import { actDelay, choosePawn, ludoOpponents, rankOptions, threatened } from './brain';
-import { absOf, BASE, boardFor, LudoLogic, type MoveOption, rng } from './logic';
+import type { Level } from '../common/level';
+import { actDelay, chooseMove, choosePawn, ludoOpponents, rankMoves, rankOptions, threatened } from './brain';
+import { absOf, BASE, boardFor, LudoLogic, type MoveOption, movesForDice, powerSquares, rng } from './logic';
 
 const HOME = boardFor(2).home;
 
@@ -158,7 +159,7 @@ describe('timing', () => {
 
 describe('whole games', () => {
   /** Plays one game; colour 0 picks randomly, colour 1 uses the brain. Returns the winner. */
-  function play(seed: number, skill: number): number {
+  function play(seed: number, skill: number, level: Level = 'santai', stats?: { rolls: number }): number {
     const L = new LudoLogic({
       pawns: 4,
       roster: [
@@ -167,19 +168,22 @@ describe('whole games', () => {
       ],
       now: 0,
       seed,
+      level,
     });
     const r = rng(seed * 31 + 1);
     let t = 0;
     for (let k = 0; k < 20_000; k++) {
       L.drain();
       if (L.phase === 'ended') break;
-      if (L.phase === 'roll') L.roll(L.roller, t);
-      else if (L.phase === 'pick') {
-        const pawn =
+      if (L.phase === 'roll') {
+        L.roll(L.roller, t);
+        if (stats) stats.rolls++;
+      } else if (L.phase === 'pick') {
+        const o =
           L.roller < 0
-            ? choosePawn(L.board, L.options, L.seat, L.seats, skill, r)
-            : L.options[Math.floor(r() * L.options.length)]!.pawn;
-        L.pick(L.roller, pawn + 1, t);
+            ? chooseMove(L.ctx, L.options, L.seat, L.rules.both ? L.left : [], skill, r)
+            : L.options[Math.floor(r() * L.options.length)]!;
+        L.pick(L.roller, o.pawn + 1, t, o.die);
       } else {
         t = Math.max(t + 1, L.deadline);
         L.tick(t);
@@ -194,5 +198,50 @@ describe('whole games', () => {
     const games = 80;
     for (let s = 1; s <= games; s++) if (play(s, 0.95) === 1) wins++;
     expect(wins / games).toBeGreaterThan(0.6);
+  });
+
+  it('Seru and Gila games finish, the brain still beats random moves, and they stay short', () => {
+    for (const level of ['seru', 'gila'] as const) {
+      let wins = 0;
+      const games = 60;
+      const stats = { rolls: 0 };
+      for (let s = 1; s <= games; s++) if (play(s, 0.95, level, stats) === 1) wins++;
+      expect(wins / games).toBeGreaterThan(0.6);
+      const classic = { rolls: 0 };
+      for (let s = 1; s <= games; s++) play(s, 0.95, 'santai', classic);
+      // Two dice never make a game longer than the classic one.
+      expect(stats.rolls).toBeLessThan(classic.rolls);
+    }
+  });
+});
+
+describe('two dice', () => {
+  it('Gila plans both dice together: a follow-up capture beats a greedy first step', () => {
+    const { L, me, them } = board([10, 30], [(17 - 26 + 52) % 52, BASE]);
+    // No kotak kekuatan, so only the two dice matter: 3 then 4 from square 10 reaches 17.
+    const ctx = { board: L.board, powers: new Map(), seats: L.seats };
+    const opts = movesForDice(ctx, me, [3, 4]);
+    // Alone, the safe square 34 (star) for the far pawn looks best...
+    expect(rankOptions(L.board, opts, me, L.seats)[0]!.pawn).toBe(1);
+    // ...but planned with the second die, moving the near pawn sets up the capture.
+    expect(rankMoves(ctx, opts, me, [3, 4])[0]!.pawn).toBe(0);
+    expect(them.pawns[0]).not.toBe(BASE);
+  });
+
+  it('prefers the bigger die for the same pawn on Seru', () => {
+    const { L, me } = board([20, BASE], [BASE, BASE]);
+    const ctx = { board: L.board, powers: new Map(), seats: L.seats };
+    const opts = movesForDice(ctx, me, [2, 5]);
+    expect(opts.map((o) => o.to)).toEqual([22, 25]);
+    expect(rankMoves(ctx, opts, me, [])[0]!.die).toBe(5);
+  });
+
+  it('a sharp brain takes the perisai over a square an opponent can hit', () => {
+    // Kuning's pawn on loop square 8 can reach 9..14 next turn.
+    const { L, me } = board([6, BASE], [(8 - 26 + 52) % 52, BASE]);
+    const ctx = { board: L.board, powers: powerSquares(L.board), seats: L.seats };
+    const opts = movesForDice(ctx, me, [5, 3]);
+    expect(opts.map((o) => o.to).sort()).toEqual([11, 9].sort());
+    expect(chooseMove(ctx, opts, me, [], 1, () => 0).shield).toBe(true);
   });
 });

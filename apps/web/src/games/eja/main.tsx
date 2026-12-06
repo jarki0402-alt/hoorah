@@ -8,7 +8,8 @@ import { connect, type HoorahGame, type MusicIntensity } from '@hoorah/sdk';
 import { effect, signal } from '@preact/signals';
 import { render } from 'preact';
 import { celebrate } from '../../shared/confetti';
-import { submitRecord } from '../common/records';
+import { type Level, levelFrom } from '../common/level';
+import { readRecord, submitRecord } from '../common/records';
 import { fontsReady, mountStage } from '../common/stage';
 import { loadJson, saveJson } from '../common/store';
 import { DEFAULT_WORDS, type EjaEvent, EjaMatch, type Phase } from './logic';
@@ -32,6 +33,14 @@ const SECOND_READ_MS = 4_500;
 /** When the letters have flipped and the verdict sounds play. */
 const VERDICT_MS = 1_300;
 
+/**
+ * Solo records per language and level. Santai keeps the old key (it plays like the game before
+ * levels existed), so earlier records stay with it.
+ */
+function recordVariant(lang: string, level: Level): string {
+  return level === 'santai' ? lang : `${lang}-${level}`;
+}
+
 function wordsFrom(settings: HoorahGame['settings']): number {
   const raw = Number(settings.rounds);
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_WORDS;
@@ -53,6 +62,7 @@ class EjaDriver implements ScreenModel {
   readonly hint = signal(false);
   readonly speaking = signal(false);
   readonly record = signal<FinalRecord | null>(null);
+  readonly best = signal<number | null>(null);
   /** Times the word was read aloud: far-away screens read it with their own voice too. */
   readonly reads = signal(0);
   private readonly sent = new Map<number, string>();
@@ -162,7 +172,7 @@ class EjaDriver implements ScreenModel {
     if (this.speaking.value) return 0;
     switch (phase) {
       case 'spell':
-        return this.match.tier as MusicIntensity;
+        return this.match.maut ? 3 : (this.match.tier as MusicIntensity);
       case 'intro':
       case 'reveal':
       case 'final':
@@ -201,7 +211,11 @@ class EjaDriver implements ScreenModel {
     switch (phase) {
       case 'intro':
         this.hint.value = !this.speaker.hasVoice(m.lang);
-        this.game.sfx(m.multiplier > 1 && m.index > 0 && m.tier === 3 ? 'round' : 'select');
+        if (m.index === 0 && m.solo) this.best.value = readRecord('eja', recordVariant(m.lang, m.level));
+        if (m.maut) {
+          this.game.sfx('gong');
+          this.later(() => this.game.sfx('tension'), 700);
+        } else this.game.sfx(m.announce ? 'round' : 'select');
         this.lastReplay = performance.now();
         this.later(() => this.read(), 500);
         break;
@@ -240,7 +254,9 @@ class EjaDriver implements ScreenModel {
         this.later(celebrate, 300);
         if (m.solo) {
           const me = m.roster[0];
-          if (me) this.record.value = submitRecord('eja', m.lang, me.stats.bestStreak);
+          if (me) {
+            this.record.value = submitRecord('eja', recordVariant(m.lang, m.level), me.stats.bestStreak);
+          }
         }
         break;
       }
@@ -363,6 +379,7 @@ async function boot(): Promise<void> {
     now: game.now(),
     players: presence(game),
     recent: new Set(recent),
+    level: levelFrom(game.settings),
   });
   const driver = new EjaDriver(game, match);
   let saved = 0;
@@ -393,6 +410,7 @@ function publishMirror(game: HoorahGame, driver: EjaDriver): void {
         reads: driver.reads.peek(),
         hostId: driver.hostId(),
         record: driver.record.peek(),
+        best: driver.best.peek(),
         info: driver.info,
       }),
     );
@@ -401,6 +419,7 @@ function publishMirror(game: HoorahGame, driver: EjaDriver): void {
     void driver.version.value;
     void driver.reads.value;
     void driver.record.value;
+    void driver.best.value;
     send();
   });
   game.on('mirrors', (on) => {
@@ -418,11 +437,13 @@ class MirrorModel implements ScreenModel {
   readonly hint = signal(false);
   readonly speaking = signal(false);
   readonly record = signal<FinalRecord | null>(null);
+  readonly best = signal<number | null>(null);
   private readonly speaker = new Speaker();
   private readId = 0;
 
   constructor(readonly match: MirrorScene) {
     this.record.value = match.mirror.rec;
+    this.best.value = match.mirror.bst;
     this.hint.value = this.needsHint();
   }
 
@@ -470,6 +491,7 @@ class MirrorModel implements ScreenModel {
     const prev = this.match.mirror;
     this.match.set(next);
     this.record.value = next.rec;
+    this.best.value = next.bst;
     const newWord = prev.i !== next.i || prev.ph !== next.ph;
     if (newWord && next.ph === 'intro') this.hint.value = this.needsHint();
     if (prev.ph !== next.ph) this.onPhase(next);

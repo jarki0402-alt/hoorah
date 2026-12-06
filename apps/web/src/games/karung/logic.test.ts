@@ -1,6 +1,7 @@
 import type { Fruit, PlayerInfo } from '@hoorah/protocol';
 import { lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import { GameClock } from './clock';
 import { Commentator, HOLD_MS } from './commentary';
 import {
@@ -14,8 +15,10 @@ import {
   pointsFor,
   type Tuning,
 } from './logic';
+import { actOf, isRestBeat, type LevelRules, rulesFor } from './rules';
 import { formatClock, formatRate, formatTime } from './strings';
-import { tapView, viewFor } from './views';
+import { TempoMap } from './tempo';
+import { raceDoneView, tapView, viewFor } from './views';
 
 /** Server clock runs far from game time so the two can never be confused in tests. */
 const OFFSET = 1_000_000;
@@ -45,8 +48,16 @@ interface Run {
   events: MatchEvent[];
 }
 
-function newRun(n = 2, opts: { rounds?: number; tuning?: Partial<Tuning> } = {}): Run {
-  const m = new KarungMatch({ rounds: 3, ...opts });
+interface RunOpts {
+  rounds?: number;
+  level?: Level;
+  rules?: Partial<LevelRules>;
+  tuning?: Partial<Tuning>;
+}
+
+/** Classic rules (Santai: the song's tempo, no rests, no holes) unless a test asks for a level. */
+function newRun(n = 2, opts: RunOpts = {}): Run {
+  const m = new KarungMatch({ rounds: 3, level: 'santai', ...opts });
   m.setPlayers(players(n));
   return { m, t: 0, counters: new Map(), events: [...m.drainEvents()] };
 }
@@ -66,7 +77,7 @@ function advanceTo(run: Run, t: number): void {
 }
 
 /** Server time of beat `n` of the current race. */
-const beatAt = (run: Run, n: number) => run.m.anchor + n * run.m.tuning.beatMs;
+const beatAt = (run: Run, n: number) => run.m.tempo.timeOf(n);
 /** First beat a racer can hop on. */
 const goBeat = (run: Run) => 3 * run.m.tuning.countBeats;
 
@@ -111,7 +122,6 @@ describe('helpers', () => {
 
   it('keeps the beat at the song tempo', () => {
     expect(BEAT_MS).toBeCloseTo(60_000 / BPM);
-    expect(DEFAULT_TUNING.beatMs).toBe(BEAT_MS);
   });
 });
 
@@ -183,12 +193,13 @@ describe('beat judgement', () => {
     const run = newRun(2);
     startRace(run);
     const b = goBeat(run);
-    expect(tapAt(run, 1, beatAt(run, b + 1) - 109).kind).toBe('long');
-    expect(tapAt(run, 1, beatAt(run, b + 2) + 109).kind).toBe('long');
+    // Santai: ±120 ms.
+    expect(tapAt(run, 1, beatAt(run, b + 1) - 119).kind).toBe('long');
+    expect(tapAt(run, 1, beatAt(run, b + 2) + 119).kind).toBe('long');
     const off = tapAt(run, 1, beatAt(run, b + 3) + 250);
     expect(off.kind).toBe('short');
     expect(off.to - off.from).toBeCloseTo(DEFAULT_TUNING.shortHop);
-    expect(tapAt(run, 2, beatAt(run, b + 1) + 112).kind).toBe('short');
+    expect(tapAt(run, 2, beatAt(run, b + 1) + 122).kind).toBe('short');
   });
 
   it('distrusts timestamps far from the arrival time and treats them as off the beat', () => {
@@ -232,7 +243,7 @@ describe('mashing', () => {
     expect(tapAt(run, 1, first + 200 + 1_000).kind).toBe('none');
     // Back up after the tumble: a tap on a beat hops again.
     const up = beatAt(run, b + 6);
-    expect(up).toBeGreaterThan(first + 200 + DEFAULT_TUNING.stumbleMs);
+    expect(up).toBeGreaterThan(first + 200 + run.m.rules.stumbleMs);
     expect(tapAt(run, 1, up).kind).toBe('long');
     expect(run.m.racer(1)!.raceStumbles).toBe(1);
   });
@@ -607,5 +618,224 @@ describe('clock', () => {
     clock.release('hidden');
     now += 100;
     expect(clock.now()).toBe(600);
+  });
+});
+
+/* ------------------------------------------------------------------ levels, tempo, rests, holes */
+
+describe('levels', () => {
+  it('narrows the beat window per level, never below 80 ms', () => {
+    expect(rulesFor('santai').beatWindowMs).toBe(120);
+    expect(rulesFor('seru').beatWindowMs).toBe(100);
+    expect(rulesFor('gila').beatWindowMs).toBe(85);
+  });
+
+  it('starts every race faster than the last, up to about 140 bpm on Gila', () => {
+    for (const level of ['seru', 'gila'] as const) {
+      const [a, b, c] = rulesFor(level).races;
+      expect(b.startBpm).toBeGreaterThan(a.startBpm);
+      expect(c.startBpm).toBeGreaterThan(b.startBpm);
+    }
+    expect(rulesFor('gila').races[2].endBpm).toBe(140);
+    // Santai stays on the song the whole match.
+    expect(rulesFor('santai').races.every((r) => r.startBpm === BPM && r.endBpm === BPM)).toBe(true);
+  });
+
+  it('maps races to acts: first, middle, final', () => {
+    expect(actOf(1, 3)).toBe(1);
+    expect(actOf(2, 3)).toBe(2);
+    expect(actOf(3, 3)).toBe(3);
+    expect(actOf(1, 1)).toBe(3);
+  });
+
+  it('defaults a match to Seru', () => {
+    expect(new KarungMatch().level).toBe('seru');
+  });
+});
+
+describe('tempo map', () => {
+  const plan = { startBpm: 100, endBpm: 112, stepBpm: 4, stepBeats: 8, rests: 'none' as const };
+
+  it('holds the start tempo through the countdown and 8 beats, then steps up to the end tempo', () => {
+    const map = new TempoMap(0, 6, plan);
+    expect(map.beatMsAt(0)).toBeCloseTo(600);
+    expect(map.beatMsAt(13)).toBeCloseTo(600);
+    expect(map.beatMsAt(14)).toBeCloseTo(60_000 / 104);
+    expect(map.beatMsAt(22)).toBeCloseTo(60_000 / 108);
+    expect(map.beatMsAt(30)).toBeCloseTo(60_000 / 112);
+    expect(map.beatMsAt(200)).toBeCloseTo(60_000 / 112);
+    expect(map.startAt).toBeCloseTo(6 * 600);
+  });
+
+  it('converts between beats and time both ways', () => {
+    const map = new TempoMap(5_000, 6, plan);
+    for (const b of [0, 6, 13, 14, 15.5, 22, 40]) expect(map.beatAt(map.timeOf(b))).toBeCloseTo(b);
+    expect(map.bpmAt(map.timeOf(20))).toBe(104);
+    expect(map.ringAt(map.timeOf(25))).toEqual({ start: Math.round(map.timeOf(22)), period: 60_000 / 108 });
+  });
+
+  it('places rests: none early, light every 4th bar, heavy more often', () => {
+    expect(isRestBeat('light', 3)).toBe(false);
+    expect(isRestBeat('light', 15)).toBe(true);
+    expect(isRestBeat('light', 14)).toBe(false);
+    expect(isRestBeat('heavy', 15)).toBe(true);
+    expect(isRestBeat('heavy', 14)).toBe(true);
+    expect(isRestBeat('heavy', 23)).toBe(true);
+    expect(isRestBeat('none', 15)).toBe(false);
+    const map = new TempoMap(0, 6, { ...plan, rests: 'heavy' });
+    expect(map.prevNote(6 + 16)).toBe(6 + 13);
+    expect(map.nextNote(6 + 13)).toBe(6 + 16);
+  });
+});
+
+describe('tempo in a match', () => {
+  it('starts each race faster on Seru: 98, 104, 112 bpm', () => {
+    const run = newRun(2, { level: 'seru', tuning: { trackLength: 2 } });
+    const starts: number[] = [];
+    for (let race = 1; race <= 3; race++) {
+      runUntil(run, (m) => m.phase === 'countdown' && m.race === race);
+      starts.push(run.m.bpmAt(run.m.raceStartServer));
+      runUntil(run, (m) => m.phase === 'standings' || m.phase === 'matchEnd');
+    }
+    expect(starts).toEqual([98, 104, 112]);
+  });
+
+  it('speeds up during a race, announces it and judges taps on the faster grid', () => {
+    const run = newRun(2, { level: 'seru', rounds: 3, tuning: { trackLength: 400 } });
+    runUntil(run, (m) => m.phase === 'countdown' && m.race === 2);
+    startRace(run);
+    const b = goBeat(run);
+    expect(run.m.bpmAt(beatAt(run, b + 1))).toBe(104);
+    advanceTo(run, beatAt(run, b + 9) - OFFSET);
+    expect(run.events.some((e) => e.type === 'faster' && e.bpm === 108)).toBe(true);
+    // A tap right on a stepped beat is on the beat; the old grid would be far off.
+    const at = beatAt(run, b + 20);
+    expect(Math.abs(at - (run.m.anchor + (b + 20) * (60_000 / 104)))).toBeGreaterThan(200);
+    expect(tapAt(run, 1, at).kind).toBe('long');
+  });
+});
+
+describe('rests', () => {
+  /** Seru race 2 has light rests: the last beat of every 4th bar after the first two. */
+  function seruRace2(): Run {
+    const run = newRun(2, { level: 'seru', rounds: 3, tuning: { trackLength: 400 } });
+    runUntil(run, (m) => m.phase === 'countdown' && m.race === 2);
+    startRace(run);
+    return run;
+  }
+
+  it('trips a racer who taps on a rest beat', () => {
+    const run = seruRace2();
+    const rest = goBeat(run) + 15;
+    expect(run.m.tempo.isRest(rest)).toBe(true);
+    const r = tapAt(run, 1, beatAt(run, rest));
+    expect(r.kind).toBe('stumble');
+    expect(r.reason).toBe('rest');
+    expect(run.m.racer(1)?.raceRestHits).toBe(1);
+  });
+
+  it('keeps the streak going for a racer who holds still through the rest', () => {
+    const run = seruRace2();
+    const b = goBeat(run);
+    for (let k = 12; k <= 14; k++) tapAt(run, 1, beatAt(run, b + k));
+    const before = run.m.racer(1)!.streak;
+    expect(tapAt(run, 1, beatAt(run, b + 16)).kind).not.toBe('short');
+    expect(run.m.racer(1)!.streak).toBe(before + 1);
+  });
+
+  it('cues TAHAN! on the phone ahead of a rest', () => {
+    const run = seruRace2();
+    const rest = goBeat(run) + 15;
+    advanceTo(run, beatAt(run, rest - 2) - OFFSET);
+    const view = tapView(run.m, run.m.racer(1)!, beatAt(run, rest - 2));
+    expect(view).toMatchObject({ kind: 'tap', label: 'TAHAN!' });
+  });
+});
+
+describe('holes', () => {
+  /** Seru race 1: one hole at 30 m. Puts racer 1 at `dist` and returns the run in the race. */
+  function atHole(dist: number): Run {
+    const run = newRun(2, { level: 'seru', rounds: 3 });
+    startRace(run);
+    expect(run.m.holes).toEqual([30]);
+    run.m.racer(1)!.dist = dist;
+    return run;
+  }
+
+  it('clears a hole with a double hop: on the beat, then on the half beat', () => {
+    const run = atHole(29.4);
+    const b = goBeat(run) + 2;
+    const first = tapAt(run, 1, beatAt(run, b));
+    expect(first.kind).toBe('none');
+    const half = beatAt(run, b) + run.m.tempo.beatMsAt(b) / 2;
+    expect(first.leapDue).toBeCloseTo(half);
+    const second = tapAt(run, 1, half + 20);
+    expect(second.kind).toBe('leap');
+    expect(run.m.racer(1)!.dist).toBeCloseTo(31.2);
+    expect(run.m.racer(1)!.raceLeaps).toBe(1);
+    // The next beat is a normal hop, not "two taps on one beat".
+    expect(tapAt(run, 1, beatAt(run, b + 1)).kind).toBe('long');
+  });
+
+  it('drops a racer who forgets the second tap into the hole', () => {
+    const run = atHole(29.4);
+    const b = goBeat(run) + 2;
+    tapAt(run, 1, beatAt(run, b));
+    advanceTo(run, beatAt(run, b) - OFFSET + run.m.tempo.beatMsAt(b) / 2 + 100 + 450);
+    expect(run.events).toContainEqual({ type: 'fall', id: 1 });
+    expect(run.m.stumbling(1, run.t + OFFSET)).toBe(true);
+    expect(run.m.racer(1)!.dist).toBeCloseTo(29.4);
+    expect(run.m.racer(1)!.raceFalls).toBe(1);
+  });
+
+  it('drops a racer who reaches the edge off the beat', () => {
+    const run = atHole(29.4);
+    const r = tapAt(run, 1, beatAt(run, goBeat(run) + 2) + 250);
+    expect(r.kind).toBe('stumble');
+    expect(r.reason).toBe('hole');
+  });
+
+  it('never lets a hop jump a hole: it lands on the edge', () => {
+    const run = atHole(28.6);
+    const racer = run.m.racer(1)!;
+    const b = goBeat(run) + 3;
+    racer.streak = 2;
+    racer.lastBeat = b - 1;
+    const r = tapAt(run, 1, beatAt(run, b));
+    expect(r.kind).toBe('super');
+    expect(racer.dist).toBeCloseTo(29.5);
+    expect(run.m.holeAhead(racer)).toBe(30);
+    expect(tapView(run.m, racer, run.t + OFFSET)).toMatchObject({ label: 'LUBANG! 2x' });
+  });
+
+  it('has no holes on Santai', () => {
+    const run = newRun(2);
+    startRace(run);
+    expect(run.m.holes).toEqual([]);
+  });
+});
+
+describe('near miss and feedback', () => {
+  it('calls a tap just past the window HAMPIR!, still a short hop', () => {
+    const run = newRun(2, { level: 'seru' });
+    startRace(run);
+    const b = goBeat(run);
+    const r = tapAt(run, 1, beatAt(run, b + 1) + 130);
+    expect(r.kind).toBe('short');
+    expect(r.near).toBe(true);
+    expect(tapView(run.m, run.m.racer(1)!, beatAt(run, b + 1) + 200)).toMatchObject({ label: 'HAMPIR!' });
+    expect(tapAt(run, 1, beatAt(run, b + 2) + 290).near).toBe(false);
+  });
+
+  it('tells a racer who lost why', () => {
+    const run = newRun(2, { level: 'seru', rounds: 3 });
+    startRace(run);
+    const racer = run.m.racer(1)!;
+    racer.raceFalls = 2;
+    racer.place = 2;
+    const view = raceDoneView(run.m, racer);
+    if (view.kind !== 'message') throw new Error('expected message view');
+    expect(view.subtitle).toContain('Masuk lubang 2 kali');
+    expect(view.stats?.map((st) => st.label)).toContain('Lubang lolos');
   });
 });

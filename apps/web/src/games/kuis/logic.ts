@@ -10,22 +10,30 @@
  */
 
 import type { GameAward, GameResult } from '@hoorah/sdk';
+import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import type { RecordResult } from '../common/records';
-import { type PreparedQuestion, prepareQuestions, type Question } from './questions';
+import { type PreparedQuestion, prepareQuestions, type Question, type Slot } from './questions';
 import { formatSeconds, STR } from './strings';
 
 export const TIMING = {
   /** Title card before the first question. */
   startMs: 2400,
-  /** Category flash before each question. */
+  /** Category flash before each question (longer when it announces a new act). */
   introMs: 1200,
-  /** Answer window. */
+  bannerIntroMs: 2400,
+  /** Longest answer window (Santai, and the warm-up of Seru). Each level shrinks it: `RULES`. */
   questionMs: 15_000,
+  /** Bet rounds: how long the phones offer the secret bet before the question appears. */
+  betMs: 6000,
+  /** Short beat after the last bet locks in, before the question. */
+  betSettleMs: 600,
   /** After the deadline the phase stays open this long so in-flight answers can still land. */
   closeGraceMs: 500,
   /** Short beat after the last lock-in before the reveal, so the lock-in animation reads. */
   allAnsweredMs: 700,
   revealMs: 4500,
+  /** Bet rounds reveal the bets too, so the reveal stays up a little longer. */
+  betRevealMs: 5500,
   finalMs: 3000,
   /** Answers stamped earlier than question start minus this are rejected. */
   earlyToleranceMs: 200,
@@ -40,11 +48,89 @@ export const SCORING = {
   speedMax: 500,
   streakStep: 100,
   streakCap: 300,
-  /** A streak of at least this many before a question doubles that question's points. */
-  doubleFrom: 3,
+  /** The streak (correct answers in a row) at which the streak bonus reaches its cap. */
+  streakFull: 4,
 } as const;
 
+/** Secret bet of a bet round: Aman ×1, Yakin ×2, Nekat ×3. Everyone else plays ×1. */
+export type Bet = 1 | 2 | 3;
+export const BETS: readonly Bet[] = [1, 2, 3];
+
+export function isBet(v: unknown): v is Bet {
+  return v === 1 || v === 2 || v === 3;
+}
+
+/** What a level changes (PRD 6.6). Santai is the forgiving feel; Gila punishes every slip. */
+export interface KuisRules {
+  readonly level: Level;
+  /** Answer window of the warm-up questions, shrinking linearly to `timeEndMs` at the last one. */
+  readonly timeStartMs: number;
+  readonly timeEndMs: number;
+  /**
+   * Points lost on a wrong answer by bet (index 0 = ×1, the only bet outside bet rounds). A missed
+   * answer costs nothing on ×1 but still loses a ×2 or ×3 bet.
+   */
+  readonly loss: readonly [number, number, number];
+  /** How the match uses the hard questions: never, only in the bet rounds, or also in the ramp. */
+  readonly hard: 'never' | 'climax' | 'often';
+}
+
+export const RULES: Readonly<Record<Level, KuisRules>> = {
+  santai: { level: 'santai', timeStartMs: 15_000, timeEndMs: 15_000, loss: [0, 500, 1000], hard: 'never' },
+  seru: { level: 'seru', timeStartMs: 15_000, timeEndMs: 10_000, loss: [250, 1000, 1500], hard: 'climax' },
+  gila: { level: 'gila', timeStartMs: 12_000, timeEndMs: 7000, loss: [400, 1200, 2000], hard: 'often' },
+};
+
+export function rulesFor(level: Level): KuisRules {
+  return byLevel(level, RULES);
+}
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/* ------------------------------------------------------------------ Match curve */
+
+/** Warm-up questions at the full answer window: about the first 20% of the match. */
+export function warmUpCount(total: number): number {
+  return Math.max(1, Math.round(total * 0.2));
+}
+
+/** First round index of the bet rounds: the last third of the match, at least the final question. */
+export function betFromFor(total: number): number {
+  return Math.max(0, total - Math.max(1, Math.round(total / 3)));
+}
+
+/** Answer window of a round: full during the warm-up, then shrinking to the level's minimum. */
+export function answerWindowMs(rules: KuisRules, round: number, total: number): number {
+  const warm = warmUpCount(total);
+  const span = total - warm;
+  if (round < warm || span <= 0) return rules.timeStartMs;
+  const k = Math.min(1, (round - warm + 1) / span);
+  const ms = rules.timeStartMs + (rules.timeEndMs - rules.timeStartMs) * k;
+  return Math.round(ms / 500) * 500;
+}
+
+/** Act changes the main screen announces on the intro card of a round. */
+export type Banner = 'faster' | 'bets' | 'final';
+export const BANNERS: readonly Banner[] = ['faster', 'bets', 'final'];
+
+export function bannerFor(rules: KuisRules, round: number, total: number): Banner | null {
+  if (total > 1 && round === total - 1) return 'final';
+  if (round > 0 && round === betFromFor(total)) return 'bets';
+  if (rules.timeEndMs < rules.timeStartMs && round === warmUpCount(total) && round < total) return 'faster';
+  return null;
+}
+
+/** Which pool each question slot draws from (bank/hard.ts): the climax gets the hard ones. */
+export function slotPlan(rules: KuisRules, total: number): Slot[] {
+  const warm = warmUpCount(total);
+  const betFrom = betFromFor(total);
+  return Array.from({ length: total }, (_, i): Slot => {
+    if (rules.hard === 'never') return 'easy';
+    if (i >= betFrom) return 'hard';
+    if (i < warm) return rules.hard === 'often' ? 'any' : 'easy';
+    return rules.hard === 'often' && (i - warm) % 2 === 1 ? 'hard' : 'any';
+  });
+}
 
 /* ------------------------------------------------------------------ Scoring */
 
@@ -53,42 +139,51 @@ export interface ScoreBreakdown {
   base: number;
   speed: number;
   streakBonus: number;
-  doubled: boolean;
+  bet: Bet;
+  /** Points the rules take away (wrong answer or lost bet), as a positive number. */
+  penalty: number;
+  /** Points gained (or lost, negative) this question. */
   total: number;
   streakAfter: number;
 }
 
-const ZERO_SCORE: ScoreBreakdown = {
-  correct: false,
-  base: 0,
-  speed: 0,
-  streakBonus: 0,
-  doubled: false,
-  total: 0,
-  streakAfter: 0,
-};
+const NO_LOSS: readonly [number, number, number] = [0, 0, 0];
 
 /**
- * Points for one question. Correct: 500 + speed bonus (up to 500, linear in remaining time)
- * + streak bonus (+100 per consecutive correct after the first, capped at +300). If the streak
- * was already 3 or more before this question, the whole thing is doubled. Wrong or missing
- * answers score nothing and reset the streak.
+ * Points for one question. Correct: (500 + speed bonus up to 500, linear in remaining time
+ * + streak bonus +100 per consecutive correct after the first, capped at +300) × bet. Wrong:
+ * minus `loss[bet - 1]`. Missed: nothing on ×1, minus the loss on ×2 and ×3. Both reset the
+ * streak. The caller keeps the running total from going below zero.
  */
 export function scoreAnswer(
   correct: boolean,
   timeMs: number | null,
   streakBefore: number,
   limitMs: number = TIMING.questionMs,
+  bet: Bet = 1,
+  loss: readonly number[] = NO_LOSS,
 ): ScoreBreakdown {
-  if (!correct || timeMs === null) return { ...ZERO_SCORE };
+  if (!correct || timeMs === null) {
+    const missed = timeMs === null;
+    const penalty = missed && bet === 1 ? 0 : Math.max(0, loss[bet - 1] ?? 0);
+    return {
+      correct: false,
+      base: 0,
+      speed: 0,
+      streakBonus: 0,
+      bet,
+      penalty,
+      total: penalty > 0 ? -penalty : 0,
+      streakAfter: 0,
+    };
+  }
   const t = clamp(timeMs, 0, limitMs);
   const base = SCORING.base;
   const speed = Math.round((SCORING.speedMax * (limitMs - t)) / limitMs);
   const streakAfter = streakBefore + 1;
   const streakBonus = Math.min(SCORING.streakCap, SCORING.streakStep * (streakAfter - 1));
-  const doubled = streakBefore >= SCORING.doubleFrom;
-  const total = (base + speed + streakBonus) * (doubled ? 2 : 1);
-  return { correct: true, base, speed, streakBonus, doubled, total, streakAfter };
+  const total = (base + speed + streakBonus) * bet;
+  return { correct: true, base, speed, streakBonus, bet, penalty: 0, total, streakAfter };
 }
 
 /**
@@ -142,7 +237,7 @@ export class PauseClock {
 
 /* ------------------------------------------------------------------ Match */
 
-export type Phase = 'start' | 'intro' | 'question' | 'reveal' | 'final' | 'ended';
+export type Phase = 'start' | 'intro' | 'bet' | 'question' | 'reveal' | 'final' | 'ended';
 
 export interface PlayerPresence {
   id: number;
@@ -168,6 +263,9 @@ export interface PlayerRecord {
   answered: number;
   /** Sum of answer times over correct answers. */
   correctTimeMs: number;
+  /** Bets of ×2 or ×3 won and lost. */
+  betsWon: number;
+  betsLost: number;
 }
 
 export interface Answer {
@@ -191,6 +289,7 @@ export interface RankEntry {
 export type KuisEvent =
   | { type: 'phase'; phase: Phase; round: number }
   | { type: 'locked'; playerId: number }
+  | { type: 'betLocked'; playerId: number }
   | { type: 'cue'; secondsLeft: number }
   | { type: 'reveal'; outcomes: RoundOutcome[]; fastestCorrect: number | null };
 
@@ -203,6 +302,8 @@ export interface MatchOptions {
   bank?: readonly Question[];
   /** Question ids asked in earlier sessions on this screen: used only after the fresh ones. */
   recent?: ReadonlySet<string>;
+  /** Level rules; Seru when left out. */
+  rules?: KuisRules;
 }
 
 /** Ties share a rank (1, 1, 3). Input order breaks ties for display (join order). */
@@ -242,7 +343,7 @@ export interface SceneOutcome {
   readonly playerId: number;
   readonly option: number | null;
   readonly timeMs: number | null;
-  readonly score: Pick<ScoreBreakdown, 'correct' | 'total' | 'doubled'>;
+  readonly score: Pick<ScoreBreakdown, 'correct' | 'total' | 'bet'>;
 }
 
 /**
@@ -261,6 +362,15 @@ export interface KuisScene {
   readonly fastestCorrect: number | null;
   readonly allAnsweredAt: number | null;
   readonly answers: { has(id: number): boolean };
+  readonly level: Level;
+  /** Answer window of the current round (ms). */
+  readonly limit: number;
+  /** First round index of the bet rounds. */
+  readonly betFrom: number;
+  /** Act change announced on the current round's intro card. */
+  readonly banner: Banner | null;
+  /** Players who locked a bet in the current bet phase (the bet itself stays secret). */
+  readonly betLocked: { has(id: number): boolean };
   timeLeft(now: number): number;
   isParticipant(id: number): boolean;
   ranking(): RankEntry[];
@@ -269,6 +379,8 @@ export interface KuisScene {
 export class KuisMatch implements KuisScene {
   readonly questions: PreparedQuestion[];
   readonly clock: PauseClock;
+  readonly rules: KuisRules;
+  readonly betFrom: number;
   phase: Phase = 'start';
   /** 0-based index of the current question. */
   round = 0;
@@ -286,17 +398,57 @@ export class KuisMatch implements KuisScene {
   fastestCorrect: number | null = null;
   /** Game ms when every connected participant had answered, if that happened. */
   allAnsweredAt: number | null = null;
+  /** Secret bets of the current bet round (players without one play ×1). */
+  readonly bets = new Map<number, Bet>();
+  /** Game ms when every connected participant had bet, if that happened. */
+  allBetAt: number | null = null;
   private lastCue = Number.POSITIVE_INFINITY;
 
   constructor(opts: MatchOptions) {
+    this.rules = opts.rules ?? RULES[LEVEL_DEFAULT];
+    const rounds = Math.max(1, Math.floor(opts.rounds));
     this.questions = prepareQuestions(
       opts.seed,
-      Math.max(1, Math.floor(opts.rounds)),
+      rounds,
       opts.bank,
       opts.recent,
+      slotPlan(this.rules, rounds),
     );
+    this.betFrom = betFromFor(this.questions.length);
     this.clock = new PauseClock(opts.now);
     this.syncPlayers(opts.players, opts.now);
+  }
+
+  get level(): Level {
+    return this.rules.level;
+  }
+
+  /** Answer window of the current round. */
+  get limit(): number {
+    return answerWindowMs(this.rules, this.round, this.total);
+  }
+
+  get banner(): Banner | null {
+    return bannerFor(this.rules, this.round, this.total);
+  }
+
+  /** The current round is a bet round (the last third). */
+  get betRound(): boolean {
+    return this.round >= this.betFrom;
+  }
+
+  /** The current round is the last one: "Soal Penentu". */
+  get finalRound(): boolean {
+    return this.total > 1 && this.round === this.total - 1;
+  }
+
+  get betLocked(): { has(id: number): boolean } {
+    return this.bets;
+  }
+
+  /** The bet a player plays this round with (×1 outside bet rounds or without a pick). */
+  betOf(id: number): Bet {
+    return this.betRound ? (this.bets.get(id) ?? 1) : 1;
   }
 
   get total(): number {
@@ -318,7 +470,7 @@ export class KuisMatch implements KuisScene {
 
   /** Game ms of the answer deadline for the current question. */
   get deadline(): number {
-    return this.phaseStart + TIMING.questionMs;
+    return this.phaseStart + this.limit;
   }
 
   /** Server ms of the answer deadline, for phone countdowns. Stable while not held. */
@@ -349,6 +501,11 @@ export class KuisMatch implements KuisScene {
   /** Connected participants who have not answered yet. */
   waitingFor(): number[] {
     return this.participants.filter((id) => this.records.get(id)?.connected && !this.answers.has(id));
+  }
+
+  /** Connected participants who have not bet yet (bet phase). */
+  waitingForBets(): number[] {
+    return this.participants.filter((id) => this.records.get(id)?.connected && !this.bets.has(id));
   }
 
   /** Participant with the quickest answer so far (correctness unknown until the reveal). */
@@ -412,6 +569,16 @@ export class KuisMatch implements KuisScene {
       }
     }
     this.checkAllAnswered(this.time(now));
+    this.checkAllBet(this.time(now));
+  }
+
+  /** A player's secret bet for the coming question. Only the first valid bet counts. */
+  placeBet(playerId: number, bet: Bet, now: number): KuisEvent[] {
+    if (this.phase !== 'bet' || this.held || !isBet(bet)) return [];
+    if (!this.isParticipant(playerId) || this.bets.has(playerId)) return [];
+    this.bets.set(playerId, bet);
+    this.checkAllBet(this.time(now));
+    return [{ type: 'betLocked', playerId }];
   }
 
   /**
@@ -422,7 +589,7 @@ export class KuisMatch implements KuisScene {
     if (this.phase !== 'question' || this.held) return [];
     if (!Number.isInteger(option) || option < 0 || option >= this.question.options.length) return [];
     if (!this.isParticipant(playerId) || this.answers.has(playerId)) return [];
-    const timeMs = measureAnswerTime(this.time(at) - this.phaseStart);
+    const timeMs = measureAnswerTime(this.time(at) - this.phaseStart, this.limit);
     if (timeMs === null) return [];
     this.answers.set(playerId, { option, timeMs });
     this.checkAllAnswered(this.time(now));
@@ -439,7 +606,13 @@ export class KuisMatch implements KuisScene {
         if (t >= this.phaseEnd) this.beginIntro(t, events);
         break;
       case 'intro':
-        if (t >= this.phaseEnd) this.beginQuestion(t, events);
+        if (t >= this.phaseEnd) {
+          if (this.betRound) this.beginBet(t, events);
+          else this.beginQuestion(t, events);
+        }
+        break;
+      case 'bet':
+        if (t >= this.betEnd) this.beginQuestion(t, events);
         break;
       case 'question': {
         if (this.allAnsweredAt === null) {
@@ -480,6 +653,13 @@ export class KuisMatch implements KuisScene {
       : this.deadline + TIMING.closeGraceMs;
   }
 
+  /** Game ms the bet phase closes: early once everyone bet, else after the full bet time. */
+  get betEnd(): number {
+    return this.allBetAt !== null
+      ? Math.min(this.allBetAt + TIMING.betSettleMs, this.phaseEnd)
+      : this.phaseEnd;
+  }
+
   /* -------------------------------------------------------------- phases */
 
   private joinRoundForNewcomer(): number {
@@ -497,21 +677,43 @@ export class KuisMatch implements KuisScene {
     }
   }
 
+  private checkAllBet(t: number): void {
+    if (this.phase !== 'bet') return;
+    if (this.waitingForBets().length === 0) {
+      if (this.allBetAt === null) this.allBetAt = t;
+    } else {
+      this.allBetAt = null;
+    }
+  }
+
   private beginIntro(t: number, events: KuisEvent[]): void {
     this.phase = 'intro';
     this.phaseStart = t;
-    this.phaseEnd = t + TIMING.introMs;
+    this.phaseEnd = t + (this.banner ? TIMING.bannerIntroMs : TIMING.introMs);
     this.answers.clear();
+    this.bets.clear();
+    this.allBetAt = null;
     this.outcomes = [];
     this.fastestCorrect = null;
     for (const r of this.records.values()) r.prevScore = r.score;
     events.push({ type: 'phase', phase: 'intro', round: this.round });
   }
 
+  private beginBet(t: number, events: KuisEvent[]): void {
+    this.phase = 'bet';
+    this.phaseStart = t;
+    this.phaseEnd = t + TIMING.betMs;
+    this.bets.clear();
+    this.allBetAt = null;
+    this.participants = this.roster.filter((r) => r.joinedRound <= this.round).map((r) => r.id);
+    events.push({ type: 'phase', phase: 'bet', round: this.round });
+    this.checkAllBet(t);
+  }
+
   private beginQuestion(t: number, events: KuisEvent[]): void {
     this.phase = 'question';
     this.phaseStart = t;
-    this.phaseEnd = t + TIMING.questionMs + TIMING.closeGraceMs;
+    this.phaseEnd = t + this.limit + TIMING.closeGraceMs;
     this.answers.clear();
     this.allAnsweredAt = null;
     this.lastCue = Number.POSITIVE_INFINITY;
@@ -523,7 +725,7 @@ export class KuisMatch implements KuisScene {
   private beginReveal(t: number, events: KuisEvent[]): void {
     this.phase = 'reveal';
     this.phaseStart = t;
-    this.phaseEnd = t + TIMING.revealMs;
+    this.phaseEnd = t + (this.betRound ? TIMING.betRevealMs : TIMING.revealMs);
     const q = this.question;
     for (const r of this.records.values()) r.prevScore = r.score;
     const outcomes: RoundOutcome[] = [];
@@ -532,8 +734,14 @@ export class KuisMatch implements KuisScene {
       if (!rec) continue;
       const a = this.answers.get(id);
       const correct = a !== undefined && a.option === q.answer;
-      const score = scoreAnswer(correct, a?.timeMs ?? null, rec.streak);
-      rec.score += score.total;
+      const bet = this.betOf(id);
+      const rule = scoreAnswer(correct, a?.timeMs ?? null, rec.streak, this.limit, bet, this.rules.loss);
+      // The running total never drops below zero; the outcome shows what really changed.
+      const next = Math.max(0, rec.score + rule.total);
+      const score: ScoreBreakdown = { ...rule, total: next - rec.score };
+      rec.score = next;
+      if (bet > 1 && correct) rec.betsWon++;
+      else if (bet > 1 && rule.penalty > 0) rec.betsLost++;
       rec.streak = score.streakAfter;
       rec.bestStreak = Math.max(rec.bestStreak, rec.streak);
       rec.asked++;
@@ -579,6 +787,8 @@ function newRecord(id: number, joinedRound: number): PlayerRecord {
     asked: 0,
     answered: 0,
     correctTimeMs: 0,
+    betsWon: 0,
+    betsLost: 0,
   };
 }
 

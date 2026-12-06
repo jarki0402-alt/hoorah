@@ -9,10 +9,22 @@ import type { GameResult } from '@hoorah/sdk';
 import type { Sfx } from '../../shared/audio';
 import { celebrate } from '../../shared/confetti';
 import { CONTROL_TUNING } from '../../shared/controls';
-import { cpuSkill, reportSoloResult, soloOpponents } from '../common/cpu';
+import { cpuSkill, isCpu, reportSoloResult, SKILL_MAX, soloOpponents } from '../common/cpu';
+import { type Level, levelFrom } from '../common/level';
+import { submitRecord } from '../common/records';
 import { fieldSkills, RunnerBrain, TAKEOVER_SKILL } from './brain';
 import type { BoardRow, HudStore, NetRow } from './hud';
-import { type LariEvent, LariRun, type Mode, parseMode, type Runner, type Tuning } from './logic';
+import {
+  comboMult,
+  type LariEvent,
+  LariRun,
+  LEVEL_RULES,
+  livesFor,
+  type Mode,
+  parseMode,
+  type Runner,
+  type Tuning,
+} from './logic';
 import { buildResult, finalRows, soloOutcome } from './results';
 import type { CamMode, LariScene, TagPos } from './scene';
 import { formatClock, formatElapsed, formatInt, STR } from './strings';
@@ -73,6 +85,8 @@ export interface DriverOptions {
   seed?: number;
   /** Mode override (demo). */
   mode?: Mode;
+  /** Level override (demo); otherwise `game.settings.level`. */
+  level?: Level;
   /** Rule overrides (demo: a short Sprint); laid over the Lab's runner settings. */
   tuning?: Partial<Tuning>;
   /**
@@ -85,6 +99,7 @@ export interface DriverOptions {
 export class LariDriver {
   readonly run: LariRun;
   readonly mode: Mode;
+  readonly level: Level;
   private beat: Beat = 'intro';
   private beatT = 0;
   private acc = 0;
@@ -103,6 +118,8 @@ export class LariDriver {
   private readonly colors = new Map<number, string>();
   private readonly tag: TagPos = { x: 0, y: 0, on: false };
   private readonly hurtUntil = new Map<number, number>();
+  /** "Nyaris!" on a runner's name tag until this time (performance.now ms). */
+  private readonly closeUntil = new Map<number, number>();
   private result: GameResult | null = null;
   private clockT = 0;
   /** Measured phone lag per player (ms, smoothed) for the `?diag=1` panel. */
@@ -123,6 +140,7 @@ export class LariDriver {
     private readonly opts: DriverOptions = {},
   ) {
     this.mode = opts.mode ?? parseMode(game.settings.rounds);
+    this.level = opts.level ?? levelFrom(game.settings);
     this.people = game.allPlayers.filter((p) => p.connected);
     if (this.people.length === 0) this.people = game.allPlayers.slice(0, 1);
     this.cpus = opts.autopilot ? [] : soloOpponents(this.people, SOLO_OPPONENTS);
@@ -134,11 +152,14 @@ export class LariDriver {
     const { laneTime, jumpV, gravity, fallMul, hang, lagCatch } = CONTROL_TUNING.runner;
     this.run = new LariRun({
       mode: this.mode,
+      level: this.level,
+      lives: livesFor(this.level, this.mode, this.people.length, this.cpus.length),
       runners: roster,
       seed: opts.seed ?? randomSeed(),
       tuning: { laneTime, jumpV, gravity, fallMul, hang, lagCatch, ...opts.tuning },
     });
-    const skills = fieldSkills(cpuSkill(GAME_ID), this.cpus.length);
+    const base = Math.min(SKILL_MAX, cpuSkill(GAME_ID) + LEVEL_RULES[this.level].cpuBoost);
+    const skills = fieldSkills(base, this.cpus.length);
     this.cpus.forEach((c, i) => {
       this.brains.set(c.id, new RunnerBrain(skills[i] ?? 0.5));
     });
@@ -153,6 +174,8 @@ export class LariDriver {
       this.colors.set(p.id, p.color);
     }
     hud.mode.value = this.mode;
+    hud.level.value = this.level;
+    hud.lives.value = this.livesLeft();
     hud.cards.value = [...this.people, ...this.cpus].map((p) => ({
       id: p.id,
       name: p.name,
@@ -373,11 +396,13 @@ export class LariDriver {
     const winner = rows[0];
     this.scene.setWinner(winner?.id ?? null);
     this.result = buildResult(this.run, (id) => this.names.get(id) ?? '', this.cpus);
+    const note = this.soloNote();
     this.hud.phase.value = 'finish';
     this.hud.callout.value = null;
     this.hud.help.value = false;
     this.hud.finish.value = {
       title: this.result.title,
+      note,
       rows: rows.map((r) => ({
         id: r.id,
         rank: r.place,
@@ -392,6 +417,29 @@ export class LariDriver {
     if (this.cpus.length > 0 && this.people.length === 1) {
       reportSoloResult(GAME_ID, soloOutcome(rows, this.people[0]!.id));
     }
+  }
+
+  /** Lives of the lone person (null without lives). */
+  private livesLeft(): number | null {
+    const id = this.people[0]?.id;
+    const r = id === undefined ? undefined : this.run.runner(id);
+    return this.people.length === 1 && r ? r.lives : null;
+  }
+
+  /**
+   * One person against the computer: their personal best for this mode and level ("Rekor
+   * baru!"), and why the run ended early when the lives ran out.
+   */
+  private soloNote(): string | null {
+    const p = this.people[0];
+    const r = p ? this.run.runner(p.id) : undefined;
+    if (!r || this.people.length !== 1 || this.cpus.length === 0) return null;
+    const value = this.mode === 'sprint' ? this.run.scoreOf(r) : Math.round(this.run.distOf(r));
+    const rec = submitRecord(GAME_ID, `${this.mode}.${this.level}`, value);
+    const spent = r.lives === 0 ? `${STR.livesSpent}. ` : '';
+    if (rec.isNew) return `${spent}${STR.newRecord(this.mode, value)}`;
+    if (rec.previous !== null) return `${spent}${STR.bestSoFar(this.mode, rec.best)}`;
+    return spent ? STR.livesSpent : null;
   }
 
   private end(): void {
@@ -449,7 +497,33 @@ export class LariDriver {
       }
       case 'faster':
         this.sfx('boost');
-        this.hud.say(STR.faster, 'info');
+        // Sprint: the last 30 seconds are the final act.
+        this.hud.say(
+          this.mode === 'sprint' && e.level >= 2 ? STR.finalStretch : STR.fasterLevel(e.level),
+          e.level >= 2 ? 'warn' : 'info',
+        );
+        break;
+      case 'close':
+        if (!isCpu(e.id)) {
+          this.closeUntil.set(e.id, performance.now() + 800);
+          this.sfx('select');
+        }
+        break;
+      case 'combo':
+        if (!isCpu(e.id)) {
+          this.hud.toast(STR.comboUp(this.names.get(e.id) ?? '', e.mult));
+          this.sfx('perfect');
+        }
+        break;
+      case 'comboLost':
+        if (!isCpu(e.id)) this.hud.toast(STR.comboLost(this.names.get(e.id) ?? '', e.mult));
+        break;
+      case 'life':
+        this.hud.lives.value = this.livesLeft();
+        if (e.left === 0) {
+          this.hud.say(STR.livesSpent, 'warn');
+          this.sfx('collapse');
+        } else this.hud.say(STR.livesLeft(e.left), 'warn');
         break;
       default:
         break;
@@ -516,7 +590,8 @@ export class LariDriver {
     for (let i = 0; i < list.length; i++) {
       const r = list[i]!;
       const hurt = (this.hurtUntil.get(r.id) ?? 0) > now;
-      const state = r.out ? 'out' : hurt ? 'hurt' : '';
+      const close = (this.closeUntil.get(r.id) ?? 0) > now;
+      const state = r.out ? 'out' : hurt ? 'hurt' : close ? 'close' : '';
       this.hud.placeTag(r.id, this.tagX[i]!, this.tagY[i]!, this.tagOn[i] === 1, state);
     }
   }
@@ -546,11 +621,12 @@ export class LariDriver {
       rank: i + 1,
       value: this.mode === 'sprint' ? formatInt(run.scoreOf(r)) : STR.distance(run.distOf(r)),
       coins: r.coins,
+      mult: comboMult(r.combo, run.tuning),
       out: r.out,
       offline: r.takeover,
       hurt: (this.hurtUntil.get(r.id) ?? 0) > now,
     }));
-    const sig = rows.map((r) => `${r.id}${r.rank}${r.value}${r.coins}${r.out}${r.hurt}`).join('|');
+    const sig = rows.map((r) => `${r.id}${r.rank}${r.value}${r.coins}${r.mult}${r.out}${r.hurt}`).join('|');
     if (sig !== this.boardSig) {
       this.boardSig = sig;
       h.board.value = rows;

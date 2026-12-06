@@ -2,7 +2,17 @@ import type { PlayerInfo } from '@hoorah/protocol';
 import { lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import { isCpu } from '../common/cpu';
-import { DuelTapper, duelRate, rollDelay, soloOutcome, ularOpponents } from './brain';
+import {
+  cardPlans,
+  chooseDie,
+  DuelTapper,
+  dieValue,
+  duelRate,
+  planCard,
+  rollDelay,
+  soloOutcome,
+  ularOpponents,
+} from './brain';
 import { DUEL_MS, INTRO_MS, MAX_TAP_RATE, makeRng, type Standing, UlarLogic } from './logic';
 
 const human = (id: number): PlayerInfo => ({
@@ -151,6 +161,7 @@ describe('solo outcome', () => {
       duelsWon: 0,
       duelsLost: 0,
       blocked: 0,
+      played: 0,
     },
   });
 
@@ -158,5 +169,99 @@ describe('solo outcome', () => {
     expect(soloOutcome([row(1, 1), row(-1, 2)], 1, 1)).toBe('win');
     expect(soloOutcome([row(-1, 1), row(1, 2)], -1, 1)).toBe('lose');
     expect(soloOutcome([row(1, 1), row(-1, 1)], null, 1)).toBe('draw');
+  });
+});
+
+describe('Seru and Gila decisions', () => {
+  function seru(level: 'seru' | 'gila' = 'seru', players = 2) {
+    const roster = Array.from({ length: players }, (_, i) => ({ id: i + 1, connected: true }));
+    const L = new UlarLogic({ size: 50, roster, now: 0, seed: 3, level });
+    for (const p of L.players.values()) p.hand = [];
+    L.tick(INTRO_MS);
+    L.drain();
+    return L;
+  }
+
+  it('picks the die that climbs a ladder over the one that meets a snake', () => {
+    const L = seru();
+    L.player(1)!.pos = 12;
+    L.pair = [4, 3]; // 16 is a snake (to 5), 15 is plain
+    expect(dieValue(L, 1, 3)).toBeGreaterThan(dieValue(L, 1, 4));
+    expect(chooseDie(L, 1, 1, () => 0)).toBe(3);
+    L.player(1)!.pos = 1;
+    L.pair = [2, 5]; // 3 climbs to 23
+    expect(chooseDie(L, 1, 1, () => 0)).toBe(2);
+  });
+
+  it('pushes the rival whose step back hits a snake, and keeps weak cards', () => {
+    const L = seru('seru', 3);
+    L.player(1)!.hand = ['dorong'];
+    L.player(2)!.pos = 19; // 16: snake to 5
+    L.player(3)!.pos = 31;
+    const plans = cardPlans(L, 1);
+    expect(plans[0]).toMatchObject({ target: 2 });
+    expect(planCard(L, 1, 1, () => 0)).toMatchObject({ slot: 0, target: 2 });
+    // A Maju that walks into a snake is held back.
+    L.player(1)!.hand = ['maju'];
+    L.player(1)!.pos = 13;
+    expect(planCard(L, 1, 1, () => 0)).toBeNull();
+  });
+
+  it('raises a shield with snakes ahead, and spends a card when the hand is full', () => {
+    const L = seru();
+    L.player(1)!.hand = ['perisai'];
+    L.player(1)!.pos = 36; // 38, 47, 49 ahead
+    expect(planCard(L, 1, 1, () => 0)).toMatchObject({ slot: 0 });
+    L.player(1)!.hand = ['maju', 'maju'];
+    L.player(1)!.pos = 30; // +3 = 33, a plain step: worth playing with a full hand
+    expect(planCard(L, 1, 1, () => 0)).not.toBeNull();
+  });
+
+  function playOut(seed: number, level: 'seru' | 'gila'): number | null {
+    const L = new UlarLogic({
+      size: 50,
+      roster: [
+        { id: 1, connected: true },
+        { id: 2, connected: true },
+      ],
+      now: 0,
+      seed,
+      level,
+    });
+    const r = makeRng(seed * 7 + 3);
+    let t = 0;
+    for (let k = 0; k < 50_000 && L.phase !== 'ended'; k++) {
+      L.drain();
+      const id = L.current;
+      if (id !== null && (L.phase === 'roll' || L.phase === 'choose' || L.phase === 'target')) {
+        // Player 1 thinks, player 2 rolls blindly and takes the first die.
+        if (id === 1) {
+          if (L.phase === 'choose') L.choose(1, chooseDie(L, 1, 0.95, r), t);
+          else if (L.phase === 'target') L.pickTarget(1, L.aiming!.targets[0]!, t);
+          else {
+            const plan = planCard(L, 1, 0.95, r);
+            if (plan && L.playCard(1, plan.slot, t)) {
+              if (L.aiming && plan.target !== null) L.pickTarget(1, plan.target, t);
+            } else L.roll(1, t);
+          }
+        } else if (L.phase === 'choose') L.choose(2, L.pair![0], t);
+        else if (L.phase === 'target') L.cancelTarget(2, t);
+        else L.roll(2, t);
+      }
+      t += 100;
+      L.tick(t);
+    }
+    expect(L.phase).toBe('ended');
+    return L.winner;
+  }
+
+  it('whole Seru and Gila games end, and playing the cards and dice well wins more often', () => {
+    for (const level of ['seru', 'gila'] as const) {
+      let wins = 0;
+      const games = 120;
+      for (let s = 1; s <= games; s++) if (playOut(s, level) === 1) wins++;
+      // Blind play wins about half the time on Santai; here thinking pays off clearly.
+      expect(wins / games).toBeGreaterThan(0.7);
+    }
   });
 });

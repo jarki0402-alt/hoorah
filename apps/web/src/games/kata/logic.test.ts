@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { Lexicon } from './lexicon';
 import {
   clampLives,
+  KATA_RULES,
+  type KataEvent,
   KataMatch,
   type KataOptions,
   MIN_CHAIN_OPTIONS,
+  minLettersFor,
   normalizeWord,
   standings,
   TIMING,
@@ -36,6 +39,8 @@ function makeMatch(over: Partial<KataOptions> = {}): KataMatch {
     lexicon: LEX,
     seed: 11,
     now: 0,
+    // The long-standing tests check the forgiving numbers; the level rules have their own tests.
+    level: 'santai',
     ...over,
   });
 }
@@ -73,10 +78,31 @@ describe('helpers', () => {
     expect(clampLives(0)).toBe(1);
     expect(clampLives(99)).toBe(5);
     expect(clampLives('x')).toBe(3);
-    expect(turnMsFor(1)).toBe(15_000);
-    expect(turnMsFor(2)).toBe(14_000);
-    expect(turnMsFor(9)).toBe(7000);
-    expect(turnMsFor(30)).toBe(7000);
+    expect(turnMsFor(1, KATA_RULES.santai)).toBe(15_000);
+    expect(turnMsFor(2, KATA_RULES.santai)).toBe(14_000);
+    expect(turnMsFor(9, KATA_RULES.santai)).toBe(9000);
+    expect(turnMsFor(30, KATA_RULES.santai)).toBe(9000);
+  });
+
+  it('tightens the clock floor and the word length by level', () => {
+    expect(turnMsFor(30, KATA_RULES.seru)).toBe(6000);
+    expect(turnMsFor(30, KATA_RULES.gila)).toBe(4000);
+    expect(turnMsFor(1, KATA_RULES.gila)).toBeLessThan(turnMsFor(1, KATA_RULES.seru));
+    expect(turnMsFor(1, KATA_RULES.seru)).toBeLessThan(turnMsFor(1, KATA_RULES.santai));
+    expect(minLettersFor(30, KATA_RULES.santai)).toBe(3);
+    expect(minLettersFor(4, KATA_RULES.seru)).toBe(3);
+    expect(minLettersFor(5, KATA_RULES.seru)).toBe(4);
+    expect(minLettersFor(2, KATA_RULES.gila)).toBe(3);
+    expect(minLettersFor(3, KATA_RULES.gila)).toBe(4);
+    expect(minLettersFor(4, KATA_RULES.gila)).toBe(5);
+    expect(KATA_RULES.santai.trapMax).toBe(0);
+    expect(KATA_RULES.santai.minOptions).toBe(MIN_CHAIN_OPTIONS);
+  });
+
+  it('plays Seru when no level is given', () => {
+    const m = new KataMatch({ seats: [{ id: 1, connected: true }], lives: 3, lexicon: LEX, seed: 1, now: 0 });
+    expect(m.level).toBe('seru');
+    expect(m.turnMs).toBe(KATA_RULES.seru.turnStartMs);
   });
 
   it('normalises typed words', () => {
@@ -309,6 +335,149 @@ describe('a match', () => {
   });
 });
 
+/** A free word for the current start leaving the next player between `lo` and `hi` answers. */
+function wordLeaving(m: KataMatch, lo: number, hi: number): string | undefined {
+  const min = minLettersFor(m.round + 1, m.rules);
+  return m.freeWords().find((w) => {
+    const n = LEX.countFree(lastSyllable(w), new Set([...m.used, w]), min);
+    return n >= lo && n <= hi;
+  });
+}
+
+/** Deal a start that has a word setting a trap; returns that word. */
+function dealTrapStart(m: KataMatch): string {
+  for (const s of LEX.byStart.keys()) {
+    m.prefix = s;
+    const w = wordLeaving(m, m.rules.minOptions, m.rules.trapMax);
+    if (w) return w;
+  }
+  throw new Error('no trap word in the list');
+}
+
+describe('levels: traps, length rule and streaks', () => {
+  const two = [
+    { id: 1, connected: true },
+    { id: 2, connected: true },
+  ];
+
+  it('keeps Santai free of traps: a rare syllable is swapped for a fresh start', () => {
+    const m = makeMatch({ level: 'santai' });
+    const t = start(m);
+    m.prefix = 'ka';
+    const word = wordLeaving(m, 1, MIN_CHAIN_OPTIONS - 1);
+    if (!word) throw new Error('no rare word');
+    m.submit(m.currentSeat!.id, word, t + 800);
+    expect(m.next?.kind).toBe('stuck');
+    expect(m.trap).toBeNull();
+  });
+
+  it('lets a Seru word leave a trap and announces it', () => {
+    const m = makeMatch({ level: 'seru' });
+    const t = start(m);
+    const word = dealTrapStart(m);
+    const by = m.currentSeat!.id;
+    m.submit(by, word, t + 800);
+    expect(m.next?.kind).toBe('chain');
+    expect(m.trap).toMatchObject({ by, prefix: lastSyllable(word) });
+    expect(m.trap!.options).toBeGreaterThanOrEqual(1);
+    expect(m.trap!.options).toBeLessThanOrEqual(KATA_RULES.seru.trapMax);
+    const accepted = m.drain().find((e) => e.type === 'accepted') as Extract<KataEvent, { type: 'accepted' }>;
+    expect(accepted.trap).toEqual(m.trap);
+    nextTurn(m, t + 800);
+    expect(m.trap?.by).toBe(by);
+    expect(m.freeWords().length).toBe(m.trap!.options);
+  });
+
+  it('still swaps a true dead end on Seru', () => {
+    const m = makeMatch({ level: 'seru' });
+    const t = start(m);
+    let word: string | undefined;
+    for (const s of LEX.byStart.keys()) {
+      m.prefix = s;
+      word = wordLeaving(m, 0, 0);
+      if (word) break;
+    }
+    if (!word) throw new Error('no dead end word');
+    m.submit(m.currentSeat!.id, word, t + 800);
+    expect(m.next?.kind).toBe('stuck');
+    expect(m.trap).toBeNull();
+  });
+
+  it('gives the trapper a life back when the trapped player misses', () => {
+    const m = makeMatch({ level: 'seru', seats: two });
+    let t = start(m);
+    const trapper = m.currentSeat!;
+    trapper.lives = 2;
+    m.submit(trapper.id, dealTrapStart(m), t + 800);
+    t = nextTurn(m, t + 800);
+    m.drain();
+    const victim = m.currentSeat!;
+    expect(victim.id).not.toBe(trapper.id);
+    m.tick(t + m.turnMs + TIMING.graceMs);
+    const events = m.drain();
+    expect(events).toContainEqual({ type: 'sprung', by: trapper.id, victim: victim.id, gained: true });
+    expect(trapper.lives).toBe(3);
+    expect(trapper.traps).toBe(1);
+    expect(victim.lives).toBe(2);
+    expect(m.trap).toBeNull();
+  });
+
+  it('never raises lives above the start when a trap springs', () => {
+    const m = makeMatch({ level: 'gila', seats: two });
+    let t = start(m);
+    const trapper = m.currentSeat!;
+    m.submit(trapper.id, dealTrapStart(m), t + 800);
+    t = nextTurn(m, t + 800);
+    m.drain();
+    m.submit(m.currentSeat!.id, 'qqqqq', t + 500);
+    expect(m.drain()).toContainEqual(expect.objectContaining({ type: 'sprung', gained: false }));
+    expect(trapper.lives).toBe(3);
+  });
+
+  it('cheers a player who gets out of a trap', () => {
+    const m = makeMatch({ level: 'seru', seats: two });
+    let t = start(m);
+    const trapper = m.currentSeat!;
+    m.submit(trapper.id, dealTrapStart(m), t + 800);
+    t = nextTurn(m, t + 800);
+    m.drain();
+    const victim = m.currentSeat!;
+    m.submit(victim.id, m.freeWords()[0]!, t + 500);
+    expect(m.drain()).toContainEqual({ type: 'escaped', id: victim.id, by: trapper.id });
+    expect(victim.escapes).toBe(1);
+  });
+
+  it('asks for longer words in later Gila rounds', () => {
+    const m = makeMatch({ level: 'gila', seats: two });
+    let t = start(m);
+    while (m.round < 4) {
+      m.submit(m.currentSeat!.id, goodWord(m), t + 300);
+      t = nextTurn(m, t + 300);
+    }
+    expect(m.minLetters).toBe(5);
+    expect(m.freeWords().every((w) => w.length >= 5)).toBe(true);
+    const short = LEX.withPrefix(m.prefix).find((w) => w.length < 5 && !m.used.has(w));
+    if (short) expect(m.judge(short)).toBe('short');
+    expect(m.judge(m.freeWords()[0]!)).toBeNull();
+  });
+
+  it('counts streaks and resets them on a miss', () => {
+    const m = makeMatch({ seats: two });
+    let t = start(m);
+    for (let i = 0; i < 4; i++) {
+      m.submit(m.currentSeat!.id, goodWord(m), t + 300);
+      t = nextTurn(m, t + 300);
+    }
+    const s = m.seats[0]!;
+    expect(s.streak).toBe(2);
+    expect(s.bestStreak).toBe(2);
+    const cur = m.currentSeat!;
+    m.submit(cur.id, 'qqq', t + 300);
+    expect(cur.streak).toBe(0);
+    expect(cur.bestStreak).toBe(2);
+  });
+});
+
 describe('standings and results', () => {
   function played(): KataMatch {
     const m = makeMatch({ lives: 1, seed: 5 });
@@ -384,6 +553,20 @@ describe('phone views', () => {
       locked: true,
       title: `Giliran ${ctx.name(me)}`,
       prefix: m.prefix,
+    });
+  });
+
+  it('warns a trapped player and names the length rule', () => {
+    const m = makeMatch({ level: 'seru' });
+    let t = start(m);
+    m.submit(m.currentSeat!.id, dealTrapStart(m), t + 800);
+    t = nextTurn(m, t + 800);
+    const trapped = viewFor(m, m.currentSeat!.id, ctx);
+    expect(trapped).toMatchObject({ kind: 'word', hint: expect.stringMatching(/^Jebakan! /) });
+    m.trap = null;
+    m.minLetters = 5;
+    expect(viewFor(m, m.currentSeat!.id, ctx)).toMatchObject({
+      hint: expect.stringContaining('minimal 5 huruf'),
     });
   });
 

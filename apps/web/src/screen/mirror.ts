@@ -6,8 +6,11 @@
  * before it touches its signals.
  */
 import type { GameResult, MusicIntensity } from '@hoorah/sdk';
+import { isLevel, type Level } from '../games/common/level';
 import { GAMES, type GameId } from '../shared/games';
 import { type HomeSection, isHomeSection } from '../shared/homeRows';
+import { AD_REEL_MAX } from './ads';
+import type { LevelPick } from './levels';
 import type { Party } from './party';
 import type { ActiveGame, OfferReason, Page, TutorialRun } from './store';
 
@@ -43,12 +46,12 @@ export interface ShellSnap {
   wheel: WheelSnap | null;
   inviting: boolean;
   game: ActiveGame | null;
-  result: { gameId: GameId; result: GameResult } | null;
+  result: ResultSnap | null;
   party: Party | null;
   partyRun: number;
   tutorial: TutorialRun | null;
   offer: OfferReason | null;
-  adBreak: { next: GameId } | null;
+  adBreak: AdBreakSnap | null;
   recent: GameId[];
   music: MusicSnap;
   /**
@@ -58,6 +61,16 @@ export interface ShellSnap {
   settings: RunSettings | null;
   /** The shell countdown running now (results, Mode Pesta, tutorial, ad break), in server time. */
   timer: ShellTimer | null;
+  /** The detail page's Tingkat picker on the Host's screen (null when the page shows none). */
+  pick: LevelPick | null;
+}
+
+/** The last game's result; `level` it was played on, `unlocked` when it just opened Gila. */
+export interface ResultSnap {
+  gameId: GameId;
+  result: GameResult;
+  level?: Level;
+  unlocked?: boolean;
 }
 
 /** Shell pages that count down by themselves on the Host's main screen. */
@@ -133,6 +146,19 @@ const isInt = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 const isGameId = (v: unknown): v is GameId => typeof v === 'string' && Object.hasOwn(GAMES, v);
 
+/** A promo break: the game it leads to and the clips it shows (in order). */
+export interface AdBreakSnap {
+  next: GameId;
+  reel: GameId[];
+}
+
+function parseAdBreak(x: unknown): AdBreakSnap | null {
+  if (!isObj(x) || !isGameId(x.next)) return null;
+  // Packets from before the clips: the break shows the logo and the Pass card only.
+  const reel = x.reel === undefined ? [] : gameList(x.reel, AD_REEL_MAX);
+  return reel ? { next: x.next, reel } : null;
+}
+
 function gameList(v: unknown, max: number): GameId[] | null {
   if (!Array.isArray(v) || v.length > max) return null;
   return v.every(isGameId) ? (v as GameId[]) : null;
@@ -189,7 +215,15 @@ function parseResult(v: unknown): ShellSnap['result'] {
   if (r.awards !== undefined && !Array.isArray(r.awards)) return null;
   if (r.cpuPlayers !== undefined && !Array.isArray(r.cpuPlayers)) return null;
   // The rest is drawn as text by the results page; it comes from the Host's own main screen.
-  return { gameId: v.gameId, result: r as unknown as GameResult };
+  const out: ResultSnap = { gameId: v.gameId, result: r as unknown as GameResult };
+  if (isLevel(v.level)) out.level = v.level;
+  if (v.unlocked === true) out.unlocked = true;
+  return out;
+}
+
+function parsePick(v: unknown): LevelPick | null {
+  if (!isObj(v) || !isLevel(v.level) || typeof v.gila !== 'boolean') return null;
+  return { level: v.level, gila: v.gila };
 }
 
 function parseParty(v: unknown): Party | null {
@@ -241,12 +275,14 @@ export function parseShellSnap(v: unknown): ShellSnap | null {
   const party = nullable(v.party, parseParty);
   const tutorial = nullable(v.tutorial, parseTutorial);
   const offer = nullable(v.offer, parseOffer);
-  const adBreak = nullable(v.adBreak, (x) => (isObj(x) && isGameId(x.next) ? { next: x.next } : null));
+  const adBreak = nullable(v.adBreak, parseAdBreak);
   const recent = gameList(v.recent, 8);
   const music = parseMusic(v.music);
   const settings = nullable(v.settings, parseRunSettings);
   // Missing in packets from before shell countdowns were shared: none running.
   const timer = v.timer === undefined ? null : nullable(v.timer, parseTimer);
+  // Missing in packets from before the Tingkat picker: none shown.
+  const pick = v.pick === undefined ? null : nullable(v.pick, parsePick);
   if (
     home === undefined ||
     wheel === undefined ||
@@ -258,6 +294,7 @@ export function parseShellSnap(v: unknown): ShellSnap | null {
     adBreak === undefined ||
     settings === undefined ||
     timer === undefined ||
+    pick === undefined ||
     !recent ||
     !music
   ) {
@@ -282,6 +319,7 @@ export function parseShellSnap(v: unknown): ShellSnap | null {
     music,
     settings,
     timer,
+    pick,
   };
 }
 

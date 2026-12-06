@@ -7,6 +7,8 @@
  */
 import { type Fruit, type Look, type PlayerInfo, sameLook, u16Delta } from '@hoorah/protocol';
 import type { GameAward, GameResult } from '@hoorah/sdk';
+import { LEVEL_DEFAULT, type Level } from '../common/level';
+import { type Act, actOf, type LevelRules, perAct, rulesFor, type SlickPhase, slickAt } from './rules';
 import { formatRate, STR } from './strings';
 
 export type Team = 'red' | 'blue';
@@ -31,8 +33,6 @@ export interface Tuning {
   roundEndMs: number;
   scoreboardMs: number;
   matchEndMs: number;
-  /** Rope speed per unit of tap-rate difference (rope units per second per tap/s). */
-  pullGain: number;
   /** Mild pull back toward the center, per second. Keeps evenly matched teams near 0. */
   damping: number;
   bucketMs: number;
@@ -41,11 +41,10 @@ export interface Tuning {
   maxTapsPerSecond: number;
   /** A counter jump larger than this is treated as a resync (phone reload), not as taps. */
   resyncDelta: number;
-  ringPeriodMs: number;
-  superWindowMs: number;
   /** A super must be a deliberate tap: no tap from that player in this span before the window. */
   superQuietMs: number;
-  superBonusTaps: number;
+  /** A deliberate tap this many ms past the super window still counts as a near miss ("Hampir!"). */
+  nearMissMs: number;
   /** How long after a cycle's window we wait for late frames before a combo counts as broken. */
   superGraceMs: number;
   /** Accepted gap between a tap's own timestamp and its arrival (clock skew + latency). */
@@ -54,9 +53,10 @@ export interface Tuning {
 }
 
 /**
- * pullGain/damping: with a steady 2.1 taps/s advantage (7 vs 9.1, i.e. 30 % stronger) the rope
- * approaches 2.3 and crosses 1 after ~15 s (12-20 s target). 10 % stronger never reaches the
- * line on its own (equilibrium 0.74), so the clock decides close rounds.
+ * Level-independent timing. Per-level numbers (super window, ring tempo, rope gain, napas, Licin)
+ * live in rules.ts. With Santai's gain 0.0422 and this damping a steady 2.1 taps/s advantage (7 vs
+ * 9.1, i.e. 30 % stronger) moves the rope toward 2.3 and crosses 1 after ~15 s; 10 % stronger never
+ * reaches the line on its own (equilibrium 0.74), so the clock decides close rounds.
  */
 export const DEFAULT_TUNING: Tuning = {
   stepMs: 10,
@@ -70,16 +70,13 @@ export const DEFAULT_TUNING: Tuning = {
   roundEndMs: 2_000,
   scoreboardMs: 3_000,
   matchEndMs: 3_500,
-  pullGain: 0.0422,
   damping: 0.04,
   bucketMs: 50,
   windowBuckets: 20,
   maxTapsPerSecond: 16,
   resyncDelta: 20,
-  ringPeriodMs: 1600,
-  superWindowMs: 90,
   superQuietMs: 200,
-  superBonusTaps: 6,
+  nearMissMs: 100,
   superGraceMs: 400,
   maxTapLagMs: 2_000,
   maxTapLeadMs: 300,
@@ -160,6 +157,16 @@ export interface Member {
   roundSupers: number;
   /** Best per-round average tap rate (taps/s). */
   bestRate: number;
+  /** Impulse added by this player's supers (combo extras included), for scoring. */
+  bonus: number;
+  /** Napas 0..1 (always 1 on levels without stamina). */
+  stamina: number;
+  /** Out of breath: taps pull weaker until napas recovers. */
+  winded: boolean;
+  windedCount: number;
+  roundWinded: number;
+  /** Server time of the latest near-miss super, -Infinity when none. */
+  nearAt: number;
 }
 
 export type MatchEvent =
@@ -170,6 +177,10 @@ export type MatchEvent =
   | { type: 'go'; round: number; ringStart: number }
   | { type: 'warning' }
   | { type: 'suddenDeath' }
+  | { type: 'winded'; id: number }
+  | { type: 'slickSoon' }
+  | { type: 'slick' }
+  | { type: 'slickEnd' }
   | { type: 'roundEnd'; round: number; winner: Team | null; reason: RoundReason }
   | { type: 'scoreboard'; round: number }
   | { type: 'matchEnd'; winner: Team }
@@ -182,6 +193,10 @@ export interface TapResult {
   counted: number;
   super: boolean;
   combo: number;
+  /** Deliberate tap that just missed the super window. */
+  near: boolean;
+  /** This tap used the last of the player's breath. */
+  winded: boolean;
 }
 
 const NO_EVENTS: readonly MatchEvent[] = [];
@@ -194,8 +209,14 @@ export function parseRounds(value: unknown): number {
 
 export class TarikMatch {
   readonly tuning: Tuning;
+  readonly level: Level;
+  readonly rules: LevelRules;
   readonly totalRounds: number;
   readonly winsNeeded: number;
+  /** Escalation act of the current round, fixed when its countdown starts. */
+  act: Act = 1;
+  /** Licin moment of the current pull. */
+  slick: SlickPhase = 'none';
 
   phase: Phase = 'waiting';
   phaseStart = 0;
@@ -228,10 +249,22 @@ export class TarikMatch {
   private readonly force: Record<Team, RateWindow>;
   private readonly real: Record<Team, RateWindow>;
   private events: MatchEvent[] = [];
-  private readonly result: TapResult = { playerId: 0, team: null, counted: 0, super: false, combo: 0 };
+  private readonly result: TapResult = {
+    playerId: 0,
+    team: null,
+    counted: 0,
+    super: false,
+    combo: 0,
+    near: false,
+    winded: false,
+  };
 
-  constructor(opts: { rounds?: number; tuning?: Partial<Tuning> } = {}) {
+  constructor(
+    opts: { rounds?: number; level?: Level; rules?: Partial<LevelRules>; tuning?: Partial<Tuning> } = {},
+  ) {
     this.tuning = { ...DEFAULT_TUNING, ...opts.tuning };
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    this.rules = { ...rulesFor(this.level), ...opts.rules };
     this.totalRounds = parseRounds(opts.rounds ?? 3);
     this.winsNeeded = Math.floor(this.totalRounds / 2) + 1;
     const w = () => new RateWindow(this.tuning.bucketMs, this.tuning.windowBuckets);
@@ -306,6 +339,12 @@ export class TarikMatch {
       roundTaps: 0,
       roundSupers: 0,
       bestRate: 0,
+      bonus: 0,
+      stamina: 1,
+      winded: false,
+      windedCount: 0,
+      roundWinded: 0,
+      nearAt: Number.NEGATIVE_INFINITY,
     };
   }
 
@@ -450,6 +489,8 @@ export class TarikMatch {
     this.setPhase('countdown', now);
     this.p = 0;
     this.suddenDeath = false;
+    this.slick = 'none';
+    this.act = actOf(this.round, this.totalRounds, this.isDecider());
     this.countValue = 3;
     for (const team of TEAMS) {
       this.force[team].reset();
@@ -461,6 +502,10 @@ export class TarikMatch {
       m.combo = 0;
       m.lastSuperCycle = -10;
       m.rate.reset();
+      m.stamina = 1;
+      m.winded = false;
+      m.roundWinded = 0;
+      m.nearAt = Number.NEGATIVE_INFINITY;
     }
     this.emit({ type: 'countdown', round: this.round });
     this.emit({ type: 'count', value: 3 });
@@ -477,15 +522,18 @@ export class TarikMatch {
 
   private physics(now: number): void {
     const tu = this.tuning;
+    const elapsed = now - this.pullStart;
+    this.updateSlick(elapsed);
+    this.recover(tu.stepMs / 1000);
     const red = this.force.red.sum(now) / this.teamSize('red');
     const blue = this.force.blue.sum(now) / this.teamSize('blue');
-    this.p += (tu.pullGain * (blue - red) - tu.damping * this.p) * (tu.stepMs / 1000);
+    const damping = this.slick === 'on' ? 0 : tu.damping;
+    this.p += (this.pullGain * (blue - red) - damping * this.p) * (tu.stepMs / 1000);
     if (this.p <= -1 || this.p >= 1) {
       this.p = this.p < 0 ? -1 : 1;
       this.endRound(this.p < 0 ? 'red' : 'blue', 'line', now);
       return;
     }
-    const elapsed = now - this.pullStart;
     if (!this.warned && elapsed >= tu.warningMs) {
       this.warned = true;
       this.emit({ type: 'warning' });
@@ -514,8 +562,31 @@ export class TarikMatch {
     }
   }
 
+  /** Licin moments follow the pull clock; announce each change. */
+  private updateSlick(elapsed: number): void {
+    const next = slickAt(this.rules.slick, this.act, elapsed).phase;
+    if (next === this.slick) return;
+    const was = this.slick;
+    this.slick = next;
+    if (next === 'soon') this.emit({ type: 'slickSoon' });
+    else if (next === 'on') this.emit({ type: 'slick' });
+    else if (was === 'on') this.emit({ type: 'slickEnd' });
+  }
+
+  /** Breath comes back all the time; out of breath ends once napas is back at `recoverTo`. */
+  private recover(dt: number): void {
+    const st = this.rules.stamina;
+    if (!st) return;
+    for (const m of this.members.values()) {
+      if (m.stamina >= 1) continue;
+      m.stamina = Math.min(1, m.stamina + st.recoverPerSec * dt);
+      if (m.winded && m.stamina >= st.recoverTo) m.winded = false;
+    }
+  }
+
   private endRound(winner: Team | null, reason: RoundReason, now: number): void {
     this.setPhase('roundEnd', now);
+    this.slick = 'none';
     this.frozenLeft = this.clockLeft(now);
     const seconds = Math.max(1, (now - this.pullStart) / 1000);
     for (const m of this.members.values()) {
@@ -562,6 +633,8 @@ export class TarikMatch {
     r.counted = 0;
     r.super = false;
     r.combo = 0;
+    r.near = false;
+    r.winded = false;
     const m = this.members.get(id);
     if (!m || m.gone) return r;
     const counter = taps & 0xffff;
@@ -580,40 +653,97 @@ export class TarikMatch {
     r.counted = counted;
     if (counted > 0) {
       m.rate.add(now, counted);
-      this.force[team].add(now, counted);
+      this.force[team].add(now, counted * this.tapWeight(m));
       this.real[team].add(now, counted);
       m.taps += counted;
       m.roundTaps += counted;
+      r.winded = this.spendBreath(m, counted);
     }
     if (delta === 1 && counted === 1) {
-      const cycle = this.superCycle(m, atMs, server);
+      const cycle = this.judgeSuper(m, atMs, server);
       if (cycle > 0) {
         m.combo = m.lastSuperCycle === cycle - 1 ? m.combo + 1 : 1;
         m.lastSuperCycle = cycle;
         m.supers++;
         m.roundSupers++;
         if (m.combo > m.maxCombo) m.maxCombo = m.combo;
-        this.force[team].add(now, this.tuning.superBonusTaps);
+        const bonus = this.superBonus(m.combo);
+        m.bonus += bonus;
+        this.force[team].add(now, bonus);
+        const st = this.rules.stamina;
+        if (st) m.stamina = Math.min(1, m.stamina + st.superRefund);
         r.super = true;
         r.combo = m.combo;
+      } else if (cycle < 0) {
+        m.nearAt = atMs;
+        r.near = true;
       }
     }
     m.lastTapAt = atMs;
     return r;
   }
 
-  /** The ring cycle this tap lands as a super in, or 0 when it is not a super. */
-  private superCycle(m: Member, atMs: number, server: number): number {
+  /** How hard one tap pulls right now: full, or weak while out of breath. */
+  tapWeight(m: Member): number {
+    const st = this.rules.stamina;
+    return st && m.winded ? st.windedWeight : 1;
+  }
+
+  /** Spend breath for counted taps; true when this ran the player out of breath. */
+  private spendBreath(m: Member, counted: number): boolean {
+    const st = this.rules.stamina;
+    if (!st) return false;
+    m.stamina -= st.drainPerTap * counted;
+    if (m.stamina > 0) return false;
+    m.stamina = 0;
+    if (m.winded) return false;
+    m.winded = true;
+    m.windedCount++;
+    m.roundWinded++;
+    this.emit({ type: 'winded', id: m.id });
+    return true;
+  }
+
+  /** Impulse of a super at this combo: the base plus one per extra combo step, capped per level. */
+  superBonus(combo: number): number {
+    return this.rules.superBonusTaps + Math.min(this.rules.comboBonusMax, Math.max(0, combo - 1));
+  }
+
+  /**
+   * Judge a single deliberate tap against the ring: the cycle it lands as a super in (> 0), -1 for
+   * a near miss (quiet before, but up to `nearMissMs` outside the window), 0 otherwise.
+   */
+  private judgeSuper(m: Member, atMs: number, server: number): number {
     const tu = this.tuning;
     const lag = server - atMs;
     if (lag > tu.maxTapLagMs || lag < -tu.maxTapLeadMs) return 0;
-    const n = Math.round((atMs - this.ringStart) / tu.ringPeriodMs);
+    const period = this.ringPeriod;
+    const window = this.superWindow;
+    const n = Math.round((atMs - this.ringStart) / period);
     if (n < 1) return 0;
-    const end = this.ringStart + n * tu.ringPeriodMs;
-    if (Math.abs(atMs - end) > tu.superWindowMs) return 0;
+    const end = this.ringStart + n * period;
+    const off = Math.abs(atMs - end);
+    if (off > window + tu.nearMissMs) return 0;
     if (m.lastSuperCycle === n) return 0;
-    if (m.lastTapAt >= end - tu.superWindowMs - tu.superQuietMs) return 0;
-    return n;
+    if (m.lastTapAt >= end - window - tu.superQuietMs) return 0;
+    return off <= window ? n : -1;
+  }
+
+  /* ------------------------------------------------------------------ per-act numbers */
+
+  /** Ring cycle length this round. */
+  get ringPeriod(): number {
+    return perAct(this.rules.ringPeriodMs, this.act);
+  }
+
+  get superWindow(): number {
+    return this.rules.superWindowMs;
+  }
+
+  /** Rope gain right now (doubled or more during a Licin moment). */
+  get pullGain(): number {
+    const base = perAct(this.rules.pullGain, this.act);
+    return this.slick === 'on' && this.rules.slick ? base * this.rules.slick.gainMul : base;
   }
 
   /* ------------------------------------------------------------------ read-outs */
@@ -624,7 +754,7 @@ export class TarikMatch {
     if (!m || m.combo === 0 || this.phase !== 'pull') return 0;
     const tu = this.tuning;
     const closed = Math.floor(
-      (server - this.ringStart - tu.superWindowMs - tu.superGraceMs) / tu.ringPeriodMs,
+      (server - this.ringStart - this.superWindow - tu.superGraceMs) / this.ringPeriod,
     );
     return m.lastSuperCycle >= closed ? m.combo : 0;
   }
@@ -690,8 +820,8 @@ export class TarikMatch {
 
 /* ------------------------------------------------------------------ scoring */
 
-export const scoreOf = (m: Member, bonus = DEFAULT_TUNING.superBonusTaps): number =>
-  m.taps + m.supers * bonus;
+/** Score: every counted tap plus the impulse of every super (combo extras included). */
+export const scoreOf = (m: Member): number => m.taps + m.bonus;
 
 interface AwardRule {
   title: string;
@@ -721,7 +851,7 @@ export function pickAwards(match: TarikMatch, winner: Team): GameAward[] {
       title: STR.awardFighter,
       icon: 'heart',
       eligible: (m) => m.team === loser && m.taps > 0,
-      metric: (m) => scoreOf(m, match.tuning.superBonusTaps),
+      metric: (m) => scoreOf(m),
       desc: (m) => STR.awardFighterDesc(m.taps, loser),
     },
     {
@@ -797,13 +927,12 @@ export function pickAwards(match: TarikMatch, winner: Team): GameAward[] {
 export function buildResult(match: TarikMatch): GameResult {
   const winner = match.matchWinner ?? (match.wins.red >= match.wins.blue ? 'red' : 'blue');
   const loser = otherTeam(winner);
-  const bonus = match.tuning.superBonusTaps;
   const ranking = match
     .allMembers()
     .filter((m) => m.team !== null)
     .map((m) => ({
       playerId: m.id,
-      score: scoreOf(m, bonus),
+      score: scoreOf(m),
       rank: m.team === winner ? 1 : 2,
       label: STR.teamLabel(m.team as Team),
     }))

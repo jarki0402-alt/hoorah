@@ -13,15 +13,16 @@ import {
 import type { GameResult, HoorahGame } from '@hoorah/sdk';
 import type { Sfx } from '../../shared/audio';
 import { celebrate } from '../../shared/confetti';
-import { cpuSkill, isCpu, reportSoloResult } from '../common/cpu';
+import { cpuSkill, isCpu, reportSoloResult, SKILL_MAX } from '../common/cpu';
+import { levelFrom } from '../common/level';
 import { FRAME } from './art';
 import { cellCenter, type Pt, parseSize } from './board';
-import { DuelTapper, rollDelay, soloOutcome, ularOpponents } from './brain';
+import { chooseDelay, chooseDie, DuelTapper, planCard, rollDelay, soloOutcome, ularOpponents } from './brain';
 import type { Banner, HudModel, HudPlayer, HudStore, PlayerCard, TokenFrame } from './hud';
 import type { Layout } from './layout';
-import { DUEL_BACK, GameClock, HOP_MS, type MovePlan, ROLL_MS, type UlarEvent, UlarLogic } from './logic';
+import { DICE_MS, DUEL_BACK, GameClock, HOP_MS, type MovePlan, type UlarEvent, UlarLogic } from './logic';
 import { toMirror } from './mirror';
-import { type DuelStage, dieAt, duelClock, duelCount, type Pose, planPose } from './motion';
+import { type DiceShow, type DuelStage, diceAt, duelClock, duelCount, type Pose, planPose } from './motion';
 import { buildResult } from './results';
 import { STR } from './strings';
 import * as V from './views';
@@ -78,8 +79,10 @@ export class UlarDriver {
   private skill = 0;
   /** The human of a solo game (for the adaptive skill report). */
   private soloHuman: number | null = null;
-  /** When the brain rolls for the current turn, keyed by player and roll deadline. */
+  /** When the brain acts (roll, card, die, target) for the current choice, keyed by phase and deadline. */
   private brainRoll: { key: string; at: number } | null = null;
+  /** The last dice throw as the turn panel shows it. */
+  private diceShow: DiceShow | null = null;
   /** Duel tappers for seats the brain plays, keyed by duel start. */
   private tappers = new Map<number, DuelTapper>();
   private tappersFor = -1;
@@ -103,8 +106,11 @@ export class UlarDriver {
 
   start(): void {
     const size = parseSize(this.game.settings.rounds);
+    const level = levelFrom(this.game.settings);
     this.cpus = ularOpponents(this.game.players);
-    this.skill = cpuSkill(this.game.gameId);
+    // Gila: the computer plays sharper than its adaptive skill alone.
+    const base = cpuSkill(this.game.gameId);
+    this.skill = level === 'gila' ? Math.min(SKILL_MAX, base + 0.2) : base;
     this.soloHuman = this.cpus.length ? (this.game.players[0]?.id ?? null) : null;
     this.connected = new Set(this.game.allPlayers.filter((p) => p.connected).map((p) => p.id));
     this.L = new UlarLogic({
@@ -112,6 +118,7 @@ export class UlarDriver {
       roster: this.roster(),
       now: this.clock.now(),
       seed: (Math.random() * 0x7fffffff) | 0,
+      level,
     });
     this.game.on('players', () => this.onPlayers());
     this.game.on('action', (from, a) => this.onAction(from, a));
@@ -165,13 +172,19 @@ export class UlarDriver {
 
   private think(now: number): void {
     const L = this.L;
-    if (L.phase === 'roll' && L.current !== null && this.brainSeat(L.current)) {
-      const key = `${L.current}:${L.deadline}`;
+    const acting = L.phase === 'roll' || L.phase === 'choose' || L.phase === 'target';
+    if (acting && L.current !== null && this.brainSeat(L.current)) {
+      const id = L.current;
+      const key = `${L.phase}:${id}:${L.deadline}`;
       if (this.brainRoll?.key !== key) {
-        this.brainRoll = { key, at: now + rollDelay(this.skill, !isCpu(L.current)) };
+        const delay =
+          L.phase === 'roll'
+            ? rollDelay(this.skill, !isCpu(id))
+            : Math.max(chooseDelay(this.skill), L.pairAt + DICE_MS + 250 - now);
+        this.brainRoll = { key, at: now + delay };
       } else if (now >= this.brainRoll.at) {
         this.brainRoll = null;
-        if (L.roll(L.current, now)) this.flush();
+        if (this.brainAct(id, now)) this.flush();
       }
     } else {
       this.brainRoll = null;
@@ -197,6 +210,20 @@ export class UlarDriver {
     }
   }
 
+  /** One move for a seat the brain plays: maybe a card first, else the roll; a die; a target. */
+  private brainAct(id: number, now: number): boolean {
+    const L = this.L;
+    if (L.phase === 'choose') return L.choose(id, chooseDie(L, id, this.skill), now);
+    if (L.phase === 'target') return L.pickTarget(id, L.aiming?.targets[0] ?? 0, now);
+    const plan = L.rules.hand ? planCard(L, id, this.skill) : null;
+    if (plan && L.playCard(id, plan.slot, now)) {
+      // A card that hits someone waits for its target: the brain already knows who.
+      if (L.aiming && plan.target !== null) L.pickTarget(id, plan.target, now);
+      return true;
+    }
+    return L.roll(id, now);
+  }
+
   private onPlayers(): void {
     if (this.ended) return;
     const now = new Set(this.game.allPlayers.filter((p) => p.connected).map((p) => p.id));
@@ -215,6 +242,9 @@ export class UlarDriver {
       case 'roll':
         if (this.L.roll(from, this.clock.now())) this.flush();
         return;
+      case 'answer':
+        this.onAnswer(from, a.value);
+        return;
       case 'cheer':
       case 'boo':
       case 'rematch':
@@ -222,6 +252,25 @@ export class UlarDriver {
         return;
       default:
         return;
+    }
+  }
+
+  /** A tap on a choice view: roll, play a card, pick a die, pick or cancel a target. */
+  private onAnswer(from: number, value: unknown): void {
+    const L = this.L;
+    const now = this.clock.now();
+    const v = typeof value === 'string' ? value : '';
+    let ok = false;
+    if (v === 'roll') ok = L.roll(from, now);
+    else if (v === 'back') ok = L.cancelTarget(from, now);
+    else if (/^card[0-9]$/.test(v)) ok = L.playCard(from, Number(v.slice(4)), now);
+    else if (/^die[1-6]$/.test(v)) ok = L.choose(from, Number(v.slice(3)), now);
+    else if (/^t-?\d{1,9}$/.test(v)) ok = L.pickTarget(from, Number(v.slice(1)), now);
+    if (ok) this.flush();
+    else {
+      // Late or out of turn: show the real state again.
+      this.sent.delete(from);
+      this.syncViews();
     }
   }
 
@@ -280,8 +329,8 @@ export class UlarDriver {
       }
     }
     if (this.banner()?.kind === 'last' && now >= this.bannerUntil) this.hud.banner.value = null;
-    // Roll countdown beeps in the last three seconds.
-    if (this.L.phase === 'roll') {
+    // Countdown beeps in the last three seconds of any choice against the clock.
+    if (this.timed()) {
       const secs = Math.ceil((this.L.deadline - now) / 1000);
       if (secs >= 1 && secs <= 3 && secs !== this.lastCount) {
         this.lastCount = secs;
@@ -314,7 +363,6 @@ export class UlarDriver {
     const L = this.L;
     const now = this.clock.now();
     const d = L.duel;
-    const dp = this.lastDicePlan;
     this.game.publish(
       toMirror({
         board: L.board,
@@ -328,12 +376,24 @@ export class UlarDriver {
         cell: this.layout.cell,
         rest: new Map(L.order.map((id) => [id, L.player(id)!.pos])),
         plans: [...this.plans.values()].filter((p) => p.end > now),
-        dice: dp && { hopStart: dp.hopStart, face: dp.dice },
-        roll: L.phase === 'roll' ? { active: L.current, deadline: L.deadline } : null,
+        dice: this.diceBlank() ? null : this.diceShow,
+        roll: this.timed() ? { active: L.current, deadline: L.deadline, total: L.window } : null,
         frozenAt: this.clock.paused ? now : null,
         toServer: (t) => this.clock.toServer(t),
       }),
     );
+  }
+
+  /** Someone has to act against the clock: roll, pick a die or a target. */
+  private timed(): boolean {
+    const p = this.L.phase;
+    return p === 'roll' || p === 'choose' || p === 'target';
+  }
+
+  /** The dice show "?" before the roll (including a card played first). */
+  private diceBlank(): boolean {
+    const p = this.L.phase;
+    return p === 'roll' || p === 'target' || p === 'play';
   }
 
   private duelCountValue(now: number): number {
@@ -363,7 +423,7 @@ export class UlarDriver {
           title: STR.introTitle,
           sub: STR.introSub(L.size, L.maxRounds),
           first: first !== null ? STR.introFirst(this.name(first)) : null,
-          rules: STR.introRules,
+          rules: L.rules.hand ? STR.introRulesHand : STR.introRules,
         };
         return;
       }
@@ -421,6 +481,53 @@ export class UlarDriver {
         this.hud.card.value = { key: ++this.seq, who: this.card(e.playerId), id: e.card };
         this.transient.set(e.playerId, V.cardView(e.card));
         return;
+      case 'choose':
+        this.sfx('throw');
+        this.diceShow = { settle: L.pairAt + DICE_MS, faces: [...e.dice], pick: null };
+        return;
+      case 'draw': {
+        this.sfx('ding');
+        const at = this.pxOf(L.player(e.playerId)!.pos);
+        this.hud.addShout({
+          id: ++this.seq,
+          x: at.x,
+          y: at.y,
+          text: STR.shoutDraw,
+          sub: STR.shoutDrawSub(this.name(e.playerId)),
+          tone: 'good',
+          until: now + SHOUT_MS,
+        });
+        // The card itself shows only on its owner's phone (a turn's free card shows in the roll view).
+        if (e.from === 'square') {
+          const full = L.player(e.playerId)!.hand.length >= 2;
+          this.transient.set(e.playerId, V.drawView(e.card, full));
+        }
+        return;
+      }
+      case 'target':
+        this.sfx('tension');
+        return;
+      case 'play': {
+        this.sfx('reveal');
+        this.hud.card.value = {
+          key: ++this.seq,
+          who: this.card(e.playerId),
+          id: e.card,
+          played: true,
+          target: e.target !== null ? this.card(e.target) : null,
+        };
+        this.transient.set(e.playerId, V.playedView(e.card));
+        if (e.target !== null) {
+          this.transient.set(e.target, V.hitView(e.card, this.name(e.playerId)));
+          this.buzz(e.target, [160, 60, 160]);
+        }
+        return;
+      }
+      case 'resume':
+        this.hud.card.value = null;
+        this.lastCount = 0;
+        this.transient.delete(e.playerId);
+        return;
       case 'duelIntro': {
         this.hud.card.value = null;
         this.sfx('whistle');
@@ -461,17 +568,63 @@ export class UlarDriver {
   }
 
   private onMove(plan: MovePlan): void {
+    const L = this.L;
+    // Before this move: was the mover the clear leader already?
+    const before = L.order.map((id) =>
+      id === plan.playerId ? plan.from : this.shownPos(id, this.clock.now()),
+    );
     this.plans.set(plan.playerId, plan);
     this.planFx.set(plan.id, { hop: 0, settled: plan.kind !== 'dice', jumped: false });
     if (plan.kind === 'dice') {
       this.lastDicePlan = plan;
-      this.sfx('throw');
+      const pair = L.pair;
+      if (pair) {
+        // The dice already tumbled when they were thrown (unless doubles walked straight away).
+        if (!this.diceShow || this.diceShow.settle !== L.pairAt + DICE_MS) this.sfx('throw');
+        const pick = pair[0] === pair[1] ? null : pair.indexOf(plan.dice ?? 0);
+        this.diceShow = { settle: L.pairAt + DICE_MS, faces: [...pair], pick };
+      } else {
+        this.sfx('throw');
+        this.diceShow = { settle: plan.hopStart, faces: [plan.dice ?? 0], pick: null };
+      }
       this.transient.set(plan.playerId, V.movingView(plan.playerId, plan.dice ?? 0));
     }
+    this.comebackShout(plan, before);
     if (plan.kind === 'card') this.hud.card.value = null;
     if (plan.kind === 'duel') this.hud.duel.value = null;
     const land = V.landView(plan);
     if (land) this.pending.push({ id: plan.playerId, view: land, at: plan.end - 200 });
+  }
+
+  /** Honest drama: a move that takes the lead from 10 or more squares behind is called out. */
+  private comebackShout(plan: MovePlan, before: readonly number[]): void {
+    const L = this.L;
+    const i = L.order.indexOf(plan.playerId);
+    const othersBefore = Math.max(0, ...before.filter((_, k) => k !== i));
+    const othersAfter = Math.max(
+      0,
+      ...L.order.filter((id) => id !== plan.playerId).map((id) => L.player(id)!.pos),
+    );
+    const was = before[i] ?? plan.from;
+    if (L.order.length < 2 || plan.to <= othersAfter || othersBefore - was < 10) return;
+    window.setTimeout(
+      () => {
+        if (this.ended) return;
+        const at = this.pxOf(plan.to);
+        this.sfx('cheer');
+        this.hud.addShout({
+          id: ++this.seq,
+          x: at.x,
+          y: at.y,
+          text: STR.shoutComeback,
+          sub: STR.shoutComebackSub(this.name(plan.playerId)),
+          tone: 'good',
+          until: this.clock.now() + SHOUT_MS,
+        });
+        this.publish();
+      },
+      Math.max(0, plan.end - this.clock.now()),
+    );
   }
 
   private onFinale(winner: number | null): void {
@@ -579,14 +732,16 @@ export class UlarDriver {
     }
     const j = plan.jump!;
     const ladder = j.kind === 'ladder';
+    // A bite close to the finish is a visible near miss.
+    const near = !ladder && j.from >= this.L.last - 12;
     this.sfx(ladder ? 'lap' : 'wrong');
     if (!ladder) this.buzz(plan.playerId, [160, 60, 160]);
     this.hud.addShout({
       id: ++this.seq,
       x: at.x,
       y: at.y,
-      text: ladder ? STR.shoutLadder : STR.shoutSnake,
-      sub: STR.climbSub(name, j.from, j.to),
+      text: ladder ? STR.shoutLadder : near ? STR.shoutNear : STR.shoutSnake,
+      sub: near ? STR.shoutNearSub(this.L.last - j.from) : STR.climbSub(name, j.from, j.to),
       tone: ladder ? 'good' : 'bad',
       until: now + SHOUT_MS,
     });
@@ -618,15 +773,14 @@ export class UlarDriver {
       ...this.tokenAt(id, now),
       sq: L.player(id)!.pos,
     }));
-    this.hud.paintTokens(this.layout.cell, frames, L.phase === 'roll' ? L.current : null);
-    // Dice: tumble until the plan's hops start, then show the face.
-    const dp = this.lastDicePlan;
-    const die = dieAt(L.phase === 'roll', dp && { hopStart: dp.hopStart, face: dp.dice }, now);
-    this.hud.setDie(die.face, die.rolling);
-    // Auto-roll ring.
-    if (L.phase === 'roll') {
+    this.hud.paintTokens(this.layout.cell, frames, this.timed() ? L.current : null);
+    // Dice: tumble until they settle, then the faces (the one not walked with fades).
+    const dice = diceAt(L.rules.twoDice ? 2 : 1, this.diceBlank(), this.diceShow, now);
+    this.hud.setDice(dice.faces, dice.rolling, dice.pick);
+    // Timer ring for the roll, the die pick and the target pick.
+    if (this.timed()) {
       const rem = Math.max(0, L.deadline - now);
-      this.hud.setRing(rem / ROLL_MS, Math.ceil(rem / 1000));
+      this.hud.setRing(Math.min(1, rem / L.window), Math.ceil(rem / 1000));
     }
     // Duel clock.
     const stage = this.duelStage();
@@ -698,15 +852,25 @@ export class UlarDriver {
         offline: !this.online(id),
         shield: p.shield,
         skip: p.skip,
+        cards: p.hand.length,
       };
     });
     let hint = '';
     switch (L.phase) {
       case 'intro':
-        hint = STR.introRules;
+        hint = L.rules.hand ? STR.introRulesHand : STR.introRules;
         break;
       case 'roll':
         hint = STR.turnHint;
+        break;
+      case 'choose':
+        if (L.pair && now >= L.pairAt + DICE_MS) hint = STR.choosing(L.pair[0], L.pair[1]);
+        break;
+      case 'target':
+        hint = STR.aiming;
+        break;
+      case 'play':
+        hint = STR.playing;
         break;
       case 'move': {
         const dp = this.lastDicePlan;
@@ -748,7 +912,8 @@ export class UlarDriver {
               : STR.turnEyebrow,
       empty: L.phase === 'finale' || L.phase === 'ended' ? STR.finaleTie : STR.waitingTitle,
       hint,
-      timer: L.phase === 'roll',
+      timer: this.timed(),
+      twoDice: L.rules.twoDice,
     };
     const json = JSON.stringify(model);
     if (json === this.hudJson) return;
@@ -759,7 +924,28 @@ export class UlarDriver {
   private mine(id: number): V.Mine {
     const now = this.clock.now();
     const r = this.ranks(now);
-    return { pos: this.shownPos(id, now), rank: r.get(id) ?? 1, total: this.L.order.length };
+    const hand = this.L.rules.hand ? (this.L.player(id)?.hand ?? []) : undefined;
+    return { pos: this.shownPos(id, now), rank: r.get(id) ?? 1, total: this.L.order.length, hand };
+  }
+
+  /** Both dice as buttons: where each would take the player, honestly (ladder, snake, duel, card). */
+  private dieChoices(id: number, pair: readonly [number, number]): V.DieChoice[] {
+    const L = this.L;
+    const dice = pair[0] === pair[1] ? [pair[0]] : [...pair];
+    return dice.map((die) => {
+      const w = L.preview(id, die);
+      const rival =
+        w.to > 1 && w.to < L.last
+          ? L.order.find((o) => o !== id && L.player(o)!.connected && L.player(o)!.pos === w.to)
+          : undefined;
+      const card = !w.jump && L.board.surprises.includes(w.landed);
+      return {
+        die,
+        label: V.chooseLabel(die, w, L.last, rival !== undefined ? this.name(rival) : null, card),
+        tone:
+          w.jump?.kind === 'ladder' || w.to === L.last ? 'good' : w.jump?.kind === 'snake' ? 'bad' : 'plain',
+      };
+    });
   }
 
   /** The next connected player after the current one (for the heads-up view). */
@@ -801,10 +987,26 @@ export class UlarDriver {
       case 'roll': {
         const cur = L.current!;
         if (cur === id) {
-          return V.rollView(L.player(id)!.pos, L.last, this.clock.toServer(L.deadline), this.extra);
+          const me = L.player(id)!;
+          const deadline = this.clock.toServer(L.deadline);
+          const playable = L.playable(id);
+          if (playable.length) return V.handRollView(me.pos, deadline, this.extra, me.hand, playable);
+          return V.rollView(me.pos, L.last, deadline, this.extra, L.rules.twoDice);
         }
         if (this.nextUp() === id) return V.nextView(id, this.mine(id));
         return V.watchView(cur, this.name(cur), this.mine(id));
+      }
+      case 'choose':
+      case 'target': {
+        const cur = L.current!;
+        if (cur !== id) return V.watchView(cur, this.name(cur), this.mine(id));
+        const deadline = this.clock.toServer(L.deadline);
+        if (L.phase === 'choose' && L.pair)
+          return V.chooseView(L.pair, this.dieChoices(id, L.pair), deadline);
+        const a = L.aiming;
+        if (!a) return V.idleView();
+        const targets = a.targets.map((t) => ({ id: t, name: this.name(t), pos: L.player(t)!.pos }));
+        return V.targetView(a.card, targets, deadline);
       }
       case 'duelIntro':
       case 'duel':
@@ -813,6 +1015,7 @@ export class UlarDriver {
         return V.idleView();
       case 'move':
       case 'card':
+      case 'play':
       case 'skip': {
         const cur = L.current;
         if (cur === null) return V.idleView();

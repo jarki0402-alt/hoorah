@@ -775,6 +775,56 @@
 
 /* ---------------------------------------------------------------- motion */
 
+/* Difficulty: Hidangan Juri chip, escalation callout, smoke from a rival's streak. */
+.mk-judge-chip {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--yellow);
+  background: var(--ink);
+  padding: 3px 10px;
+  border-radius: 999px;
+  vertical-align: middle;
+}
+
+.mk-callout {
+  margin-top: 10px;
+  width: max-content;
+  background: var(--orange);
+  color: #fff;
+  font-size: 24px;
+  line-height: 1;
+  padding: 8px 16px;
+  border-radius: 999px;
+  animation: mk-pulse 900ms var(--ease-out) infinite alternate;
+}
+
+.mk-smoke {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 18px;
+  background: rgba(196, 199, 204, 0.72);
+  animation: mk-pop 260ms var(--ease-pop) both;
+  pointer-events: none;
+}
+
+.mk-smoke-word {
+  font-size: 44px;
+  color: #fff;
+  --stroke: 8px;
+  text-align: center;
+  padding: 0 12px;
+}
+
+.d-compact .mk-smoke-word {
+  font-size: 26px;
+  --stroke: 5px;
+}
+
 @keyframes mk-rise {
   from {
     opacity: 0;

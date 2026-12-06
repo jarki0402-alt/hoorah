@@ -9,12 +9,23 @@
  * the moment of the press, not its arrival. A cue only counts as missed once a short network grace
  * has passed after its window.
  *
+ * Match level (Santai, Seru, Gila; `LEVEL_RULES`): Santai is the original game, where a press
+ * counts from the moment the arrow shows. On Seru and Gila the tempo starts faster and climbs every
+ * babak, a press only counts close to the beat (too early = falling), and special cues join in:
+ * "JANGAN!" (do not press, hold still) and on Gila reversed arrows (press the opposite way).
+ *
  * Time is babak time in seconds (pause-aware, starts at 0 when a babak's play begins).
  */
 import type { Fruit, Look } from '@hoorah/protocol';
+import { LEVEL_DEFAULT, type Level } from '../common/level';
 
 export type Dir = 'up' | 'down' | 'left' | 'right';
 export const DIRS: readonly Dir[] = ['up', 'right', 'down', 'left'];
+export const OPPOSITE: Readonly<Record<Dir, Dir>> = { up: 'down', down: 'up', left: 'right', right: 'left' };
+
+/** step: press the shown arrow. stop: "JANGAN!", press nothing. flip: press the opposite arrow. */
+export type CueKind = 'step' | 'stop' | 'flip';
+export const CUE_KINDS: readonly CueKind[] = ['step', 'stop', 'flip'];
 
 export type Stage = 'eskalator' | 'titian' | 'tangga' | 'laser' | 'batu' | 'gua' | 'ingat' | 'lift';
 export const STAGES: readonly Stage[] = [
@@ -48,7 +59,8 @@ const TENSION: Record<Stage, number> = {
 
 export type Phase = 'setup' | 'intro' | 'play' | 'end' | 'final' | 'done';
 export type Judge = 'pas' | 'ok';
-export type FallWhy = 'wrong' | 'late' | 'early';
+/** trap: pressed on a "JANGAN!" cue. */
+export type FallWhy = 'wrong' | 'late' | 'early' | 'trap';
 
 export const TIMING = {
   intro: 3.5,
@@ -85,6 +97,81 @@ export function netTiming(mirrored: boolean): { grace: number; maxLag: number } 
     : { grace: TIMING.grace, maxLag: TIMING.maxLag };
 }
 
+/** A window bound: `share` of the cue interval, clamped to [min, max] seconds. */
+export interface Span {
+  share: number;
+  min: number;
+  max: number;
+}
+
+export interface LevelRules {
+  /** Difficulty step of babak `babak` (0-based); `chosen` = one babak picked three times. */
+  step: (babak: number, chosen: boolean) => number;
+  /** Ramp time and tempo floor multipliers (smaller = faster squeeze, quicker floor). */
+  ramp: number;
+  floor: number;
+  /** Seru, Gila: a press only counts this long before the beat (earlier = falling); null = from show. */
+  before: Span | null;
+  /** How long after the beat a press still counts. */
+  after: Span;
+  /** Chance of a "JANGAN!" cue and of a reversed arrow per cue, after `calm` seconds of babak. */
+  stop: number;
+  flip: number;
+  calm: number;
+  /** Added to the computer walkers' adaptive skill. */
+  cpuBoost: number;
+}
+
+/**
+ * Santai is the original game. Windows never shrink under 100 ms (presses are judged by their
+ * phone stamp, so the relay delay is not part of them; the network grace stays as it was).
+ */
+export const LEVEL_RULES: Readonly<Record<Level, LevelRules>> = {
+  santai: {
+    step: (b, chosen) => (chosen ? b : Math.floor(b / 2)),
+    ramp: 1,
+    floor: 1,
+    before: null,
+    after: { share: 0.3, min: 0.12, max: 0.3 },
+    stop: 0,
+    flip: 0,
+    calm: 0,
+    cpuBoost: 0,
+  },
+  seru: {
+    step: (b, chosen) => 1 + b * (chosen ? 1.25 : 1),
+    ramp: 0.8,
+    floor: 1,
+    before: { share: 0.45, min: 0.18, max: 0.4 },
+    after: { share: 0.3, min: 0.12, max: 0.28 },
+    stop: 0.1,
+    flip: 0,
+    calm: 6,
+    cpuBoost: 0.04,
+  },
+  gila: {
+    step: (b, chosen) => 2 + b * (chosen ? 1.5 : 1.25),
+    ramp: 0.65,
+    floor: 0.92,
+    before: { share: 0.38, min: 0.15, max: 0.32 },
+    after: { share: 0.25, min: 0.1, max: 0.22 },
+    stop: 0.12,
+    flip: 0.15,
+    calm: 4,
+    cpuBoost: 0.1,
+  },
+};
+
+export function spanOf(span: Span, interval: number): number {
+  return Math.max(span.min, Math.min(span.max, interval * span.share));
+}
+
+/** The arrow a cue wants pressed: the shown one, the opposite (reversed), or none ("JANGAN!"). */
+export function wantedDir(c: Pick<Cue, 'dir' | 'kind'>): Dir | null {
+  if (c.kind === 'stop') return null;
+  return c.kind === 'flip' ? OPPOSITE[c.dir] : c.dir;
+}
+
 export const POINTS = {
   pas: 10,
   ok: 5,
@@ -118,6 +205,8 @@ export interface Cue {
   hide: number | null;
   /** Ingat Jalan: the sequence this cue belongs to. */
   group: number;
+  /** The arrow `dir` is shown; what to press depends on the kind (see `wantedDir`). */
+  kind: CueKind;
 }
 
 export interface WalkerStats {
@@ -162,7 +251,10 @@ export type LangkahEvent =
   | { k: 'cue'; i: number }
   | { k: 'memorize'; group: number; length: number; recallAt: number }
   | { k: 'recall'; group: number }
-  | { k: 'step'; id: number; i: number; judge: Judge; points: number }
+  /** `held`: a "JANGAN!" cue passed by not pressing. */
+  | { k: 'step'; id: number; i: number; judge: Judge; points: number; held: boolean }
+  /** `n` PAS in a row (every `STREAK_CALL`). */
+  | { k: 'streak'; id: number; n: number }
   | { k: 'fall'; id: number; why: FallWhy; step: number; best: number; record: boolean }
   | { k: 'speed'; level: number }
   | { k: 'second'; left: number }
@@ -176,7 +268,12 @@ export interface MatchOptions {
   rounds: number;
   seed: number;
   skill?: number;
+  /** Match level (default Seru). */
+  level?: Level;
 }
+
+/** A PAS streak is called out on the main screen every this many in a row. */
+export const STREAK_CALL = 10;
 
 /** Small deterministic PRNG (mulberry32). */
 export function rng(seed: number): () => number {
@@ -202,19 +299,30 @@ const TEMPO: Record<Stage, { start: number; min: number; ramp: number }> = {
   lift: { start: 1.6, min: 0.62, ramp: 50 },
 };
 
-/** Seconds between cues at babak time `t` (difficulty `lvl` starts a repeated babak faster). */
-export function intervalAt(stage: Stage, t: number, lvl: number): number {
+/** Ramp and floor multipliers of a level (`LevelRules.ramp`, `.floor`). */
+export interface Pace {
+  ramp: number;
+  floor: number;
+}
+const PACE_SANTAI: Pace = { ramp: 1, floor: 1 };
+
+/**
+ * Seconds between cues at babak time `t` (difficulty `lvl` starts a babak faster; `pace` makes the
+ * squeeze come sooner and go further).
+ */
+export function intervalAt(stage: Stage, t: number, lvl: number, pace: Pace = PACE_SANTAI): number {
   const tp = TEMPO[stage];
-  const start = tp.start / (1 + 0.14 * lvl);
-  const k = Math.min(1, Math.max(0, t / tp.ramp));
+  const min = tp.min * pace.floor;
+  const start = Math.max(min, tp.start / (1 + 0.14 * lvl));
+  const k = Math.min(1, Math.max(0, t / (tp.ramp * pace.ramp)));
   // Eases in: calm opening, then the squeeze.
   const e = k * k * (3 - 2 * k);
-  return start + (tp.min - start) * e;
+  return start + (min - start) * e;
 }
 
 /** Speed shown on screen, e.g. 2.4 for "x2,4". */
-export function speedAt(stage: Stage, t: number, lvl: number): number {
-  return TEMPO[stage].start / intervalAt(stage, t, lvl);
+export function speedAt(stage: Stage, t: number, lvl: number, pace: Pace = PACE_SANTAI): number {
+  return TEMPO[stage].start / intervalAt(stage, t, lvl, pace);
 }
 
 /** Speed call-out level (0..2): "MAKIN CEPAT!" shows each time it climbs inside a babak. */
@@ -262,6 +370,9 @@ interface CpuPlan {
 export class LangkahMatch {
   readonly players: Walker[] = [];
   readonly rounds: number;
+  /** Match level (Santai, Seru, Gila) and its rules. */
+  readonly difficulty: Level;
+  readonly rules: LevelRules;
   phase: Phase = 'setup';
   phaseT = 0;
   pick: Choice = 'acak';
@@ -293,8 +404,10 @@ export class LangkahMatch {
 
   constructor(opts: MatchOptions) {
     this.rounds = Math.max(1, Math.min(8, Math.floor(opts.rounds)));
+    this.difficulty = opts.level ?? LEVEL_DEFAULT;
+    this.rules = LEVEL_RULES[this.difficulty];
     this.rnd = rng(opts.seed);
-    this.skill = Math.max(0, Math.min(1, opts.skill ?? 0.45));
+    this.skill = Math.max(0, Math.min(1, (opts.skill ?? 0.45) + this.rules.cpuBoost));
     for (const p of opts.players.slice(0, 16)) this.players.push(this.makeWalker(p, true));
   }
 
@@ -330,9 +443,13 @@ export class LangkahMatch {
     return this.plan[this.babak] ?? 'eskalator';
   }
 
-  /** Difficulty step of this babak (a chosen babak repeats faster). */
+  /** Difficulty step of this babak: climbs every babak on Seru and Gila (a chosen babak faster). */
   get level(): number {
-    return this.pick === 'acak' ? Math.floor(this.babak / 2) : this.babak;
+    return this.rules.step(this.babak, this.pick !== 'acak');
+  }
+
+  get pace(): Pace {
+    return this.rules;
   }
 
   get babakCount(): number {
@@ -344,11 +461,11 @@ export class LangkahMatch {
   }
 
   get interval(): number {
-    return intervalAt(this.stage, this.t, this.level);
+    return intervalAt(this.stage, this.t, this.level, this.pace);
   }
 
   get speed(): number {
-    return speedAt(this.stage, this.t, this.level);
+    return speedAt(this.stage, this.t, this.level, this.pace);
   }
 
   get secondsLeft(): number {
@@ -446,10 +563,20 @@ export class LangkahMatch {
     if (!p || this.phase !== 'play' || !p.inRound || p.fallen) return null;
     if (at < p.lastPress) return null;
     if (p.lastDir === dir && at - p.lastPress < TIMING.debounce) return null;
-    const c = this.cues[p.next];
+    let c = this.cues[p.next];
+    if (!c || at < c.show) return null;
+    // A "JANGAN!" cue whose window closed before this press was held still: it is passed first.
+    while (c && c.kind === 'stop' && at > c.close) {
+      this.passStop(p, c);
+      c = this.cues[p.next];
+    }
     if (!c || at < c.show) return null;
     p.lastPress = at;
     p.lastDir = dir;
+    if (c.kind === 'stop') {
+      this.fall(p, 'trap', at);
+      return 'fall';
+    }
     if (at < c.open) {
       this.fall(p, 'early', at);
       return 'fall';
@@ -458,14 +585,26 @@ export class LangkahMatch {
       this.fall(p, 'late', c.close);
       return 'fall';
     }
-    if (dir !== c.dir) {
+    if (dir !== wantedDir(c)) {
       p.stats.wrong++;
       this.fall(p, 'wrong', at);
       return 'fall';
     }
-    const iv = intervalAt(this.stage, c.at, this.level);
+    const iv = intervalAt(this.stage, c.at, this.level, this.pace);
     const judge: Judge =
       Math.abs(at - c.at) <= pasWindow(iv) || (at <= c.at && this.stage === 'ingat') ? 'pas' : 'ok';
+    this.advance(p, c, judge, at, false);
+    return judge;
+  }
+
+  /** A "JANGAN!" cue passed without pressing: a PAS step (the path carries the walker on). */
+  private passStop(p: Walker, c: Cue): void {
+    this.advance(p, c, 'pas', c.close, true);
+  }
+
+  /** Scores cue `c` for `p` and moves the walker one step on. */
+  private advance(p: Walker, c: Cue, judge: Judge, at: number, held: boolean): void {
+    const iv = intervalAt(this.stage, c.at, this.level, this.pace);
     let pts: number;
     if (judge === 'pas') {
       p.streak++;
@@ -484,8 +623,9 @@ export class LangkahMatch {
     p.babakPoints += pts;
     p.lastJudge = judge;
     p.lastJudgeAt = at;
-    this.events.push({ k: 'step', id, i: c.i, judge, points: pts });
-    return judge;
+    this.events.push({ k: 'step', id: p.id, i: c.i, judge, points: pts, held });
+    if (judge === 'pas' && p.streak % STREAK_CALL === 0)
+      this.events.push({ k: 'streak', id: p.id, n: p.streak });
   }
 
   /* ------------------------------------------------------------------ flow */
@@ -597,8 +737,8 @@ export class LangkahMatch {
         continue;
       }
       const at = this.nextCueAt;
-      const iv = intervalAt(stage, at, this.level);
-      const late = Math.max(0.12, Math.min(0.3, iv * 0.3));
+      const iv = intervalAt(stage, at, this.level, this.pace);
+      const late = spanOf(this.rules.after, iv);
       let dir: Dir;
       let gap = iv;
       let show = at - iv;
@@ -632,6 +772,10 @@ export class LangkahMatch {
         default:
           dir = this.pickDir(stage);
       }
+      // Seru, Gila: only a press close to the beat counts (the laser keeps its own opening).
+      const before = this.rules.before;
+      if (before && stage !== 'laser') open = Math.max(open, at - spanOf(before, iv));
+      const kind = this.pickKind(stage, dir, at);
       this.pushCue({
         dir,
         show: Math.max(0, show),
@@ -640,9 +784,27 @@ export class LangkahMatch {
         close: at + late,
         hide,
         group: 0,
+        kind,
       });
-      this.nextCueAt = at + gap;
+      // A held "JANGAN!" beat leaves room, so the next arrow shows after its window closed.
+      this.nextCueAt = at + (kind === 'stop' ? Math.max(gap, iv * 1.5) : gap);
     }
+  }
+
+  /**
+   * Special cues (Seru, Gila): never in the calm opening, never two in a row, never in the laser
+   * corridor or the memory babak; a reversed arrow only when its opposite is a move of the babak.
+   * Santai draws nothing, so its cue sequence stays exactly the original one.
+   */
+  private pickKind(stage: Stage, dir: Dir, at: number): CueKind {
+    const r = this.rules;
+    if (r.stop + r.flip <= 0 || stage === 'laser' || stage === 'ingat') return 'step';
+    const prev = this.cues[this.cues.length - 1];
+    if (at < r.calm || !prev || prev.kind !== 'step') return 'step';
+    const x = this.rnd();
+    if (x < r.stop) return 'stop';
+    if (x < r.stop + r.flip && dirsOf(stage).includes(OPPOSITE[dir])) return 'flip';
+    return 'step';
   }
 
   /** Announces cues as they appear, and the recall of a memory sequence. */
@@ -667,11 +829,14 @@ export class LangkahMatch {
 
   /** Ingat Jalan: show a sequence, then everyone repeats it from memory, one longer each time. */
   private spawnMemo(): void {
-    const length = 3 + this.level + this.group;
+    const length = 3 + Math.min(4, Math.floor(this.level)) + this.group;
     const showAt = this.nextCueAt;
     const look = 1.6 + length * 0.45;
     const recallAt = showAt + look;
-    const per = Math.max(TEMPO.ingat.min, intervalAt('ingat', showAt, this.level));
+    const per = Math.max(
+      TEMPO.ingat.min * this.pace.floor,
+      intervalAt('ingat', showAt, this.level, this.pace),
+    );
     const group = this.group++;
     for (let j = 0; j < length; j++) {
       const close = recallAt + (j + 1) * per + 0.25;
@@ -683,6 +848,7 @@ export class LangkahMatch {
         close,
         hide: recallAt,
         group,
+        kind: 'step',
       });
     }
     this.memo = { group, length, showAt, recallAt };
@@ -704,10 +870,14 @@ export class LangkahMatch {
       if (!p.cpu && !this.auto.has(p.id)) continue;
       const c = this.cues[p.next];
       if (!c || c.show > this.t) continue;
+      if (c.kind === 'stop') {
+        this.cpuHold(p, c);
+        continue;
+      }
       let plan = this.cpuPlans.get(p.id);
       if (!plan || plan.cue !== c.i) {
         const skill = p.cpu ? s : 0.35;
-        const iv = intervalAt(this.stage, c.at, this.level);
+        const iv = intervalAt(this.stage, c.at, this.level, this.pace);
         const react = 0.5 - 0.28 * skill + (this.rnd() - 0.5) * 0.12;
         let at: number;
         if (this.stage === 'laser') at = c.at - this.rnd() * (c.at - c.open) * 0.8;
@@ -715,11 +885,15 @@ export class LangkahMatch {
         else at = c.at - iv * 0.15 + (react - 0.3) * 0.8;
         // Slips grow with the tempo and the memory load.
         const memoLoad = this.stage === 'ingat' ? (c.i - this.firstOfGroup(c.group)) * 0.012 : 0;
-        const pWrong = 0.006 + (1 - skill) * 0.03 + Math.max(0, 0.75 - iv) * (0.2 - 0.15 * skill) + memoLoad;
-        let dir = c.dir;
+        const flipLoad = c.kind === 'flip' ? 0.02 + (1 - skill) * 0.1 : 0;
+        const pWrong =
+          0.006 + (1 - skill) * 0.03 + Math.max(0, 0.75 - iv) * (0.2 - 0.15 * skill) + memoLoad + flipLoad;
+        const want = wantedDir(c) ?? c.dir;
+        let dir = want;
         if (this.rnd() < pWrong) {
-          const others = dirsOf(this.stage).filter((d) => d !== c.dir);
-          dir = others[Math.floor(this.rnd() * others.length)] ?? c.dir;
+          // A reversed arrow mostly fools by its look: the shown arrow gets pressed.
+          const others = dirsOf(this.stage).filter((d) => d !== want);
+          dir = c.kind === 'flip' ? c.dir : (others[Math.floor(this.rnd() * others.length)] ?? want);
         }
         plan = { cue: c.i, at: Math.max(c.open + 0.02, at), dir };
         this.cpuPlans.set(p.id, plan);
@@ -731,6 +905,29 @@ export class LangkahMatch {
     }
   }
 
+  /** Computer walkers on a "JANGAN!" cue: hold still, except for a skill-based slip of the finger. */
+  private cpuHold(p: Walker, c: Cue): void {
+    let plan = this.cpuPlans.get(p.id);
+    if (!plan || plan.cue !== c.i) {
+      const skill = p.cpu ? this.skill : 0.35;
+      const iv = intervalAt(this.stage, c.at, this.level, this.pace);
+      const pSlip = 0.01 + (1 - skill) * 0.08 + Math.max(0, 0.7 - iv) * 0.1;
+      const slip = this.rnd() < pSlip;
+      const at = slip
+        ? Math.min(c.close - 0.01, c.at - iv * 0.2 + this.rnd() * iv * 0.3)
+        : Number.POSITIVE_INFINITY;
+      plan = { cue: c.i, at, dir: c.dir };
+      this.cpuPlans.set(p.id, plan);
+    }
+    if (this.t >= plan.at) {
+      this.cpuPlans.delete(p.id);
+      this.press(p.id, plan.dir, Math.max(c.show, plan.at));
+    } else if (this.t > c.close) {
+      this.cpuPlans.delete(p.id);
+      this.passStop(p, c);
+    }
+  }
+
   private firstOfGroup(group: number): number {
     const c = this.cues.find((x) => x.group === group);
     return c ? c.i : 0;
@@ -739,7 +936,10 @@ export class LangkahMatch {
   private checkLate(): void {
     for (const p of this.alive()) {
       const c = this.cues[p.next];
-      if (c && this.t > c.close + this.grace) this.fall(p, 'late', c.close);
+      if (!c || this.t <= c.close + this.grace) continue;
+      // Nothing pressed on a "JANGAN!" cue: that was right.
+      if (c.kind === 'stop') this.passStop(p, c);
+      else this.fall(p, 'late', c.close);
     }
   }
 

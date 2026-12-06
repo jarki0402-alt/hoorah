@@ -6,10 +6,16 @@
  * A word is read out (definition on the main screen, voice when the browser has one), everyone
  * types its spelling on their phone at the same time and the letters are revealed together.
  * Group play: a fixed number of words from Mudah through Sedang to Sulit; the Sulit words score
- * double. A wrong spelling costs a life; without lives a player keeps typing in Latihan (practice)
+ * double and the last word is the Kata Maut (triple, and a wrong one costs points on Seru and
+ * Gila). A wrong spelling costs a life; without lives a player keeps typing in Latihan (practice)
  * for no points. Solo: endless words until the lives run out, chasing the longest streak, and the
  * tier quietly follows how well it goes (PRD 6.4).
+ *
+ * The level (Santai, Seru, Gila) sets the numbers in `EjaRules`: typing time, whether the letter
+ * count is shown, how many Sulit words come from the trap list (baku spellings people often get
+ * wrong), lives, the share of Sulit words and the Kata Maut penalty.
  */
+import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import { type EjaWord, type Lang, normalizeWord, type Tier, WORDS, wordKey } from './words';
 
 export type Phase = 'setup' | 'intro' | 'spell' | 'reveal' | 'final' | 'ended';
@@ -20,7 +26,6 @@ export type NearKind = 'missing' | 'extra' | 'swap' | 'typo';
 export const TIMING = {
   /** "Kata 3/10" card before typing starts (the word is read out meanwhile). */
   introMs: 2_600,
-  spellMs: { 1: 25_000, 2: 30_000, 3: 35_000 } as Record<Tier, number>,
   /** Answers sent this long after the clock still count (network). */
   graceMs: 600,
   /** Letters flip one by one, then everyone's verdict shows. */
@@ -28,13 +33,74 @@ export const TIMING = {
   finalMs: 5_000,
 } as const;
 
+/** Lives on Santai and Seru (Gila has fewer, see `EJA_RULES`). */
 export const LIVES = 3;
 export const POINTS = { correct: 2, fastest: 1 } as const;
+/** Points multiplier of the Kata Maut, the last word of group play. */
+export const MAUT_MULTIPLIER = 3;
+
+/** The numbers a level changes. */
+export interface EjaRules {
+  /** Typing time per tier. */
+  spellMs: Readonly<Record<Tier, number>>;
+  /** Tiers whose letter count stays secret until the reveal (phone boxes and main screen). */
+  hideLength: readonly Tier[];
+  /** Share of Sulit words drawn from the trap list (the Kata Maut always is, when above 0). */
+  trapShare: number;
+  lives: number;
+  /** Group play: share of Mudah words at the start and of Sulit words at the end. */
+  easyShare: number;
+  hardShare: number;
+  /** Points a wrong (or missing) Kata Maut costs. */
+  mautPenalty: number;
+  /** Solo: the hidden level a run starts at. */
+  soloStart: number;
+}
+
+export const EJA_RULES: Readonly<Record<Level, EjaRules>> = {
+  santai: {
+    spellMs: { 1: 25_000, 2: 30_000, 3: 35_000 },
+    hideLength: [],
+    trapShare: 0,
+    lives: LIVES,
+    easyShare: 0.3,
+    hardShare: 0.3,
+    mautPenalty: 0,
+    soloStart: 0,
+  },
+  seru: {
+    spellMs: { 1: 18_000, 2: 22_000, 3: 25_000 },
+    hideLength: [3],
+    trapShare: 0.6,
+    lives: LIVES,
+    easyShare: 0.3,
+    hardShare: 0.3,
+    mautPenalty: 2,
+    soloStart: 2,
+  },
+  gila: {
+    spellMs: { 1: 12_000, 2: 14_000, 3: 15_000 },
+    hideLength: [1, 2, 3],
+    trapShare: 1,
+    lives: 2,
+    easyShare: 0.2,
+    hardShare: 0.5,
+    mautPenalty: 3,
+    soloStart: 4,
+  },
+};
+
+export function rulesFor(level: Level): EjaRules {
+  return byLevel(level, EJA_RULES);
+}
+
+/** What the intro card announces: a harder tier begins, or the Kata Maut. */
+export type Announce = 'sedang' | 'sulit' | 'maut';
 export const SOLO_MAX_WORDS = 60;
 export const MIN_WORDS = 4;
 export const MAX_WORDS = 15;
 export const DEFAULT_WORDS = 10;
-/** Solo: the hidden level climbs by one per correct word and drops on a miss. */
+/** Solo: the hidden skill level climbs by one per correct word and drops on a miss. */
 const SOLO_LEVEL_DROP = 3;
 
 export interface Stats {
@@ -59,6 +125,8 @@ export interface Seat {
   score: number;
   /** Points of the current word (shown at the reveal). */
   gained: number;
+  /** Points lost on the current word (a wrong Kata Maut). */
+  lost: number;
   answer: string | null;
   /** ms after the word opened. */
   answerMs: number | null;
@@ -85,6 +153,8 @@ export interface MatchOptions {
   players: readonly { id: number; connected: boolean }[];
   /** Word keys played recently on this screen, drawn last. */
   recent?: ReadonlySet<string>;
+  /** Santai, Seru (default) or Gila. */
+  level?: Level;
 }
 
 const emptyStats = (): Stats => ({
@@ -136,9 +206,9 @@ export function nearMiss(typed: string, word: string): NearKind | null {
 }
 
 /** Group play: the tier of word `index` (0-based) out of `total`: Mudah, then Sedang, then Sulit. */
-export function tierForIndex(index: number, total: number): Tier {
-  const easy = Math.max(1, Math.round(total * 0.3));
-  const hard = Math.max(1, Math.round(total * 0.3));
+export function tierForIndex(index: number, total: number, easyShare = 0.3, hardShare = 0.3): Tier {
+  const easy = Math.max(1, Math.round(total * easyShare));
+  const hard = Math.max(1, Math.round(total * hardShare));
   if (index < easy) return 1;
   if (index >= total - hard) return 3;
   return 2;
@@ -163,6 +233,7 @@ export interface SceneSeat {
   readonly verdict: Verdict;
   readonly near: NearKind | null;
   readonly gained: number;
+  readonly lost: number;
   readonly lives: number;
   readonly streak: number;
   readonly score: number;
@@ -185,14 +256,25 @@ export interface EjaScene {
   readonly multiplier: number;
   readonly word: { readonly word: string; readonly def: string } | null;
   readonly roster: readonly SceneSeat[];
+  readonly level: Level;
+  /** Lives each player starts with. */
+  readonly maxLives: number;
+  /** The current word is the Kata Maut. */
+  readonly maut: boolean;
+  /** The letter count of the current word stays secret until the reveal. */
+  readonly hidden: boolean;
+  /** What the intro card announces, if anything. */
+  readonly announce: Announce | null;
+  /** Points a wrong Kata Maut costs. */
+  readonly mautPenalty: number;
   msLeft(): number;
   phaseLength(): number;
   standings(): { seat: SceneSeat; rank: number }[];
 }
 
 /** Full length of a phase's clock (0 for phases without one). */
-export function phaseLengthOf(phase: Phase, tier: Tier): number {
-  if (phase === 'spell') return TIMING.spellMs[tier];
+export function phaseLengthOf(phase: Phase, tier: Tier, rules: EjaRules): number {
+  if (phase === 'spell') return rules.spellMs[tier];
   if (phase === 'intro') return TIMING.introMs;
   if (phase === 'reveal') return TIMING.revealMs;
   return 0;
@@ -231,8 +313,12 @@ export class EjaMatch implements EjaScene {
   held = false;
   /** Played word keys, for the screen's recent memory. */
   readonly played: string[] = [];
-  /** Solo hidden level. */
-  level = 0;
+  /** Solo hidden skill level (not the difficulty level, see `level`). */
+  skill = 0;
+  readonly level: Level;
+  readonly rules: EjaRules;
+  /** Tier of the previous word (for the intro's announcement). */
+  private prevTier: Tier = 1;
 
   private readonly seats = new Map<number, Seat>();
   private joinCounter = 0;
@@ -248,6 +334,9 @@ export class EjaMatch implements EjaScene {
   constructor(opts: MatchOptions) {
     const raw = Math.floor(Number.isFinite(opts.words) ? opts.words : DEFAULT_WORDS);
     this.words = Math.max(MIN_WORDS, Math.min(MAX_WORDS, raw));
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    this.rules = rulesFor(this.level);
+    this.skill = this.rules.soloStart;
     this.rnd = mulberry(opts.seed);
     this.recent = opts.recent ?? new Set();
     this.last = opts.now;
@@ -279,9 +368,34 @@ export class EjaMatch implements EjaScene {
     return this.solo ? SOLO_MAX_WORDS : this.words;
   }
 
-  /** Points multiplier of the current word: the Sulit words of group play score double. */
+  /** The last word of group play: triple points, and a wrong one costs points on Seru and Gila. */
+  get maut(): boolean {
+    return !this.solo && this.index >= 0 && this.index === this.words - 1;
+  }
+
+  /** Points multiplier of the current word: group play Sulit words double, the Kata Maut triple. */
   get multiplier(): number {
+    if (this.maut) return MAUT_MULTIPLIER;
     return !this.solo && this.tier === 3 ? 2 : 1;
+  }
+
+  get maxLives(): number {
+    return this.rules.lives;
+  }
+
+  get mautPenalty(): number {
+    return this.rules.mautPenalty;
+  }
+
+  get hidden(): boolean {
+    return this.rules.hideLength.includes(this.tier);
+  }
+
+  get announce(): Announce | null {
+    if (this.phase !== 'intro') return null;
+    if (this.maut) return 'maut';
+    if (this.index > 0 && this.tier > this.prevTier) return this.tier === 3 ? 'sulit' : 'sedang';
+    return null;
   }
 
   msLeft(): number {
@@ -289,7 +403,7 @@ export class EjaMatch implements EjaScene {
   }
 
   phaseLength(): number {
-    return phaseLengthOf(this.phase, this.tier);
+    return phaseLengthOf(this.phase, this.tier, this.rules);
   }
 
   /** ms since the current phase began (match clock). */
@@ -321,9 +435,10 @@ export class EjaMatch implements EjaScene {
           joinIndex: this.joinCounter++,
           present: p.connected,
           inWord: false,
-          lives: LIVES,
+          lives: this.rules.lives,
           score: 0,
           gained: 0,
+          lost: 0,
           answer: null,
           answerMs: null,
           verdict: 'none',
@@ -388,7 +503,7 @@ export class EjaMatch implements EjaScene {
     if (this.held || this.deadline <= 0 || this.t < this.deadline) return this.flush();
     switch (this.phase) {
       case 'intro':
-        this.enter('spell', TIMING.spellMs[this.tier]);
+        this.enter('spell', this.rules.spellMs[this.tier]);
         break;
       case 'spell':
         if (this.t >= this.deadline + TIMING.graceMs) this.reveal();
@@ -428,15 +543,28 @@ export class EjaMatch implements EjaScene {
     this.events.push({ type: 'phase', phase });
   }
 
+  /** Whether this word comes from the trap list: never on Santai, a share of Sulit otherwise. */
+  private wantsTrap(tier: Tier): boolean {
+    const share = this.rules.trapShare;
+    if (share <= 0 || tier !== 3) return false;
+    if (this.maut || share >= 1) return true;
+    return this.rnd() < share;
+  }
+
   private drawWord(tier: Tier): EjaWord {
     const all = WORDS[this.lang];
     const fresh = (w: EjaWord) => !this.used.has(wordKey(this.lang, w));
     const notRecent = (w: EjaWord) => !this.recent.has(wordKey(this.lang, w));
     const near = (w: EjaWord) => Math.abs(w.tier - tier) <= 1;
+    const trap = this.wantsTrap(tier);
+    const kind = (w: EjaWord) => w.trap === trap;
+    // Santai never deals trap words, even when its lists run dry.
+    const allowed = (w: EjaWord) => this.rules.trapShare > 0 || !w.trap;
     const tiers = [
-      all.filter((w) => w.tier === tier && fresh(w) && notRecent(w)),
-      all.filter((w) => w.tier === tier && fresh(w)),
-      all.filter((w) => near(w) && fresh(w)),
+      all.filter((w) => w.tier === tier && kind(w) && fresh(w) && notRecent(w)),
+      all.filter((w) => w.tier === tier && kind(w) && fresh(w)),
+      all.filter((w) => w.tier === tier && allowed(w) && fresh(w)),
+      all.filter((w) => near(w) && allowed(w) && fresh(w)),
       all.filter(fresh),
       all.slice(),
     ];
@@ -449,8 +577,11 @@ export class EjaMatch implements EjaScene {
   }
 
   private nextWord(): void {
+    this.prevTier = this.tier;
     this.index++;
-    this.tier = this.solo ? tierForLevel(this.level) : tierForIndex(this.index, this.words);
+    this.tier = this.solo
+      ? tierForLevel(this.skill)
+      : tierForIndex(this.index, this.words, this.rules.easyShare, this.rules.hardShare);
     this.word = this.drawWord(this.tier);
     for (const s of this.seats.values()) {
       s.inWord = s.present;
@@ -459,6 +590,7 @@ export class EjaMatch implements EjaScene {
       s.verdict = 'none';
       s.near = null;
       s.gained = 0;
+      s.lost = 0;
       s.practice = false;
     }
     this.enter('intro', TIMING.introMs);
@@ -503,6 +635,7 @@ export class EjaMatch implements EjaScene {
       } else {
         s.streak = 0;
         s.lives = Math.max(0, s.lives - 1);
+        if (this.maut) s.lost = Math.min(s.score, this.rules.mautPenalty);
         if (s.verdict === 'near') s.stats.near++;
         else s.stats.wrong++;
         if (s.lives === 0) this.events.push({ type: 'out', id: s.id });
@@ -513,11 +646,11 @@ export class EjaMatch implements EjaScene {
       fastest.gained += POINTS.fastest * mult;
       fastest.stats.fastest++;
     }
-    for (const s of table) s.score += s.gained;
+    for (const s of table) s.score += s.gained - s.lost;
     if (this.solo) {
       const me = table[0];
-      if (me?.verdict === 'correct') this.level++;
-      else if (me) this.level = Math.max(0, this.level - SOLO_LEVEL_DROP);
+      if (me?.verdict === 'correct') this.skill++;
+      else if (me) this.skill = Math.max(0, this.skill - SOLO_LEVEL_DROP);
     }
     this.enter('reveal', TIMING.revealMs);
   }

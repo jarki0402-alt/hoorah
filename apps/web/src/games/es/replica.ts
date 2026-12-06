@@ -15,6 +15,7 @@ import {
   type EsMirror,
   type EventEntry,
   FLAG,
+  layoutOf,
   MirrorTimeline,
   type PlayerRow,
   type Posed,
@@ -46,6 +47,7 @@ export class EsReplica {
   private posed: Posed | null = null;
   private readonly keys = new Map<string, string>();
   private rosterKey = '';
+  private layoutKey = '';
   private chips = new Map<number, Chip>();
   /** Round and floe size the scene shows (null before the first frame). */
   private floe: { round: number; edge: number } | null = null;
@@ -149,6 +151,12 @@ export class EsReplica {
     m.shot = s.sh;
     m.edge = s.ed;
     m.nextEdge = s.ne;
+    // A new layout object only when it changed (the scene rebuilds rocks and the hole on change).
+    const lo = JSON.stringify(s.lo);
+    if (lo !== this.layoutKey) {
+      this.layoutKey = lo;
+      m.layout = layoutOf(s.lo);
+    }
     const posed = new Map(p.skaters.map((k) => [k.id, k]));
     for (const sk of m.players) {
       const k = posed.get(sk.id);
@@ -204,7 +212,7 @@ export class EsReplica {
     // The floe is drawn a little in the past; the aim countdown runs on server time.
     const latest = this.timeline.latest;
     if (board.center?.mode === 'aim' && latest && latest.rd === s.rd && latest.sh === s.sh) {
-      board.center = { mode: 'aim', seconds: aimSecondsNow(latest, now) };
+      board.center = { mode: 'aim', seconds: aimSecondsNow(latest, now, this.m.cfg.aim) };
     }
     return board;
   }

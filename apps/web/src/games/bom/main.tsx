@@ -1,6 +1,7 @@
 /**
  * Bom Oper bootstrap. Normal mode connects to the Hoorah shell. `?demo=N` runs offline with N
- * computer runners in `?arena=halaman|pasar|atap` (layout and performance checks, no phones needed);
+ * computer runners in `?arena=halaman|pasar|atap` and `?level=santai|seru|gila` (layout and
+ * performance checks, no phones needed);
  * `?pick=1` shows the arena picker instead.
  *
  * Graphics: the shared device profile (common/gfx.ts, `?gfx=low|medium|high` forces a level)
@@ -27,12 +28,13 @@ import './bom.css';
 /** Offline stand-in for the shell: every runner is a computer (negative ids, no phones). */
 class DemoGame implements GameLike {
   readonly allPlayers: PlayerInfo[];
-  readonly settings = { rounds: 5 };
+  readonly settings: Record<string, string | number | boolean>;
   readonly paused = false;
   readonly gameId = 'bom';
   result: GameResult | null = null;
 
-  constructor(n: number) {
+  constructor(n: number, level: string | null) {
+    this.settings = level ? { rounds: 5, level } : { rounds: 5 };
     const names = ['Rina', 'Budi', 'Sari', 'Joko', 'Dewi', 'Agus', 'Wati', 'Yudi'];
     this.allPlayers = Array.from({ length: n }, (_, i) => ({
       id: -(i + 1),
@@ -73,7 +75,7 @@ async function boot(): Promise<void> {
   const demo = asked > 0 ? Math.min(8, Math.max(2, asked)) : 0;
   let game: GameLike & { ready?: () => void };
   let sdk: HoorahGame | null = null;
-  if (demo > 0) game = new DemoGame(demo);
+  if (demo > 0) game = new DemoGame(demo, params.get('level'));
   else {
     try {
       sdk = await connect();

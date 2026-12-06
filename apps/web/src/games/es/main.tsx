@@ -1,6 +1,7 @@
 /**
  * Seluncur Es bootstrap. Normal mode connects to the Hoorah shell. `?demo=N` runs offline with
- * N computer skaters (layout and performance checks on any screen, no phones needed).
+ * N computer skaters (layout and performance checks on any screen, no phones needed);
+ * `?level=santai|seru|gila` picks the difficulty there.
  *
  * Graphics: the shared device profile (common/gfx.ts, `?gfx=low|medium|high` forces a level)
  * picks MSAA, shadows and pixel ratio (bajaj/quality.ts levels); the quality ladder steps down
@@ -14,6 +15,7 @@ import { connect, type GameResult, type HoorahGame } from '@hoorah/sdk';
 import { render } from 'preact';
 import { LEVELS, QualityLadder, readOverrides, startRatio } from '../bajaj/quality';
 import { ensureGfxProfile } from '../common/gfx';
+import { levelFrom } from '../common/level';
 import { fontsReady, mountStage } from '../common/stage';
 import '../../shared/kotak/render/kotak.css';
 import { Director, type GameLike, lineup } from './director';
@@ -27,12 +29,13 @@ import { STR } from './strings';
 /** Offline stand-in for the shell: every skater is a computer (negative ids, no phones). */
 class DemoGame implements GameLike {
   readonly allPlayers: PlayerInfo[];
-  readonly settings = { rounds: 5 };
+  readonly settings: Record<string, string | number | boolean>;
   readonly paused = false;
   readonly gameId = 'es';
   result: GameResult | null = null;
 
-  constructor(n: number) {
+  constructor(n: number, level: string | null) {
+    this.settings = level ? { rounds: 5, level } : { rounds: 5 };
     const names = ['Rina', 'Budi', 'Sari', 'Joko', 'Dewi', 'Agus', 'Wati', 'Yudi'];
     this.allPlayers = Array.from({ length: n }, (_, i) => ({
       id: -(i + 1),
@@ -75,7 +78,7 @@ async function boot(): Promise<void> {
   const demo = Math.min(8, Math.max(0, Math.floor(Number(params.get('demo') ?? 0))));
   let game: GameLike & { ready?: () => void };
   let sdk: HoorahGame | null = null;
-  if (demo > 0) game = new DemoGame(demo);
+  if (demo > 0) game = new DemoGame(demo, params.get('level'));
   else {
     try {
       sdk = await connect();
@@ -101,11 +104,13 @@ async function boot(): Promise<void> {
   const mirror = sdk?.isMirror === true;
   const { seats, cpus } = mirror ? { seats: [], cpus: [] } : lineup(game);
   const rounds = Number(game.settings.rounds);
+  const difficulty = levelFrom(game.settings);
   const match = new EsMatch({
     players: seats,
     rounds: Number.isFinite(rounds) && rounds > 0 ? rounds : 5,
     seed: Math.floor(Math.random() * 0x7fffffff),
-    skill: Director.skill(game),
+    skill: Director.skill(game, difficulty),
+    level: difficulty,
   });
 
   const level = (await profileP).tier;

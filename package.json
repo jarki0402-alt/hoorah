@@ -13,7 +13,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "npm run build -w @hoorah/web && npm run build -w @hoorah/server",
     "start": "npm run start -w @hoorah/server",
-    "typecheck": "tsc -p packages/protocol && tsc -p packages/sdk && tsc -p apps/server && tsc -p apps/web && tsc -p tools/assets",
+    "typecheck": "tsc -p packages/protocol && tsc -p packages/sdk && tsc -p apps/server && tsc -p apps/web && tsc -p tools/assets && tsc -p tools/clips",
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "vitest run",

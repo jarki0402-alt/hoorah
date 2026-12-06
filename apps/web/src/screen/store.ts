@@ -23,8 +23,9 @@ import {
   type ServerMsg,
   type TrialReject,
 } from '@hoorah/protocol';
-import type { GameResult, MusicIntensity } from '@hoorah/sdk';
+import type { MusicIntensity } from '@hoorah/sdk';
 import { batch, computed, effect, signal } from '@preact/signals';
+import type { Level } from '../games/common/level';
 import { audio, type Sfx, type Track } from '../shared/audio';
 import { autoRounds } from '../shared/automode';
 import { celebrate } from '../shared/confetti';
@@ -33,12 +34,14 @@ import { canPlay, limitedRun, playableGames } from '../shared/freeTier';
 import { GAMES, type GameId, playsRemote } from '../shared/games';
 import { DEFAULT_SECTION, type HomeSection, isHomeSection } from '../shared/homeRows';
 import { Net, type NetStatus } from '../shared/net';
-import { adPlanner } from './ads';
+import { adPlanner, adReel } from './ads';
 import { type BridgeInit, GameBridge } from './bridge';
 import { FarLink, FarLinks } from './farlink';
 import { canFullscreen, enterFullscreen, toggleFullscreen } from './fullscreen';
 import { cardGame, focusSection } from './homeFocus';
+import { getLevel, type LevelPick, markFinished, levelPick as readPick, setLevel } from './levels';
 import {
+  type AdBreakSnap,
   changedKeys,
   type FarPath,
   type GameSettings,
@@ -49,6 +52,7 @@ import {
   type MusicSnap,
   PacketOrder,
   parseMirrorPacket,
+  type ResultSnap,
   type RunSettings,
   relayNeeded,
   type ShellSnap,
@@ -60,7 +64,7 @@ import { MIRROR } from './mode';
 import { focused, followFocus, followOnly, press } from './nav';
 import { moveTo, newParty, type Party, partyStep, pickLineup, scoreGame } from './party';
 import { ScreenRtc } from './rtc';
-import { OFFER, REMOTE, STR } from './strings';
+import { LEVEL, OFFER, REMOTE, STR } from './strings';
 
 /** `party`: Mode Pesta between games (the lineup slots, the table, the champion). */
 export type Page = 'join' | 'home' | 'detail' | 'game' | 'results' | 'party';
@@ -115,7 +119,7 @@ export const rtt = signal(0);
 export const page = signal<Page>('join');
 export const selected = signal<GameId>('tarik');
 export const activeGame = signal<ActiveGame | null>(null);
-export const lastResult = signal<{ gameId: GameId; result: GameResult } | null>(null);
+export const lastResult = signal<ResultSnap | null>(null);
 export const audioOn = signal(false);
 export const muted = signal(prefs.get('muted', false));
 
@@ -183,6 +187,18 @@ export const homeView = signal<HomeSnap | null>(null);
  * copy only once these arrived for that run (GamePage waits), and with exactly these.
  */
 export const runSettings = signal<RunSettings | null>(null);
+
+/** Bumped when a remembered level or a Gila unlock changes, so `levelPick` reads storage again. */
+const levelRev = signal(0);
+/** Far-away main screen: the Host's Tingkat picker as last sent. */
+const followedPick = signal<LevelPick | null>(null);
+/** The detail page's Tingkat picker for the selected game, or null for a game without levels. */
+export const levelPick = computed<LevelPick | null>(() => {
+  if (isMirror) return followedPick.value;
+  if (levelRev.value < 0) return null;
+  const id = selected.value;
+  return GAMES[id].levels ? readPick(prefs, id) : null;
+});
 /** The Acak wheel while it is open (its slices, pick and spin), for the far-away screens. */
 export const wheelView = signal<WheelSnap | null>(null);
 /**
@@ -739,7 +755,8 @@ function setMusicHurry(on: boolean): void {
 }
 
 function syncMusic(): void {
-  if (page.value === 'game') return;
+  // The promo break keeps its own song until the game starts.
+  if (page.value === 'game' || adBreak.peek()) return;
   setMusic('menu');
 }
 
@@ -913,7 +930,8 @@ export function startGame(id: GameId = selected.value): void {
   if (activeGame.value === null && adPlanner.due(access.value, appConfig.value, now, party.value !== null)) {
     adPlanner.shown(now);
     offer.value = null;
-    adBreak.value = { next: id };
+    adBreak.value = { next: id, reel: adReel(id, adPlanner.count - 1) };
+    setMusic('iklan');
     sendPage();
     return;
   }
@@ -921,7 +939,7 @@ export function startGame(id: GameId = selected.value): void {
 }
 
 /** A promo break before `next` is playing (screen/pages/AdBreak.tsx), or null. */
-export const adBreak = signal<{ next: GameId } | null>(null);
+export const adBreak = signal<AdBreakSnap | null>(null);
 
 /** The break is over (or the trial started during it): the waiting game starts now. */
 export function finishBreak(): void {
@@ -1012,6 +1030,29 @@ export function endParty(): void {
 export function restartGame(): void {
   const id = activeGame.value?.id ?? lastResult.value?.gameId;
   if (id) startGame(id);
+}
+
+/** Detail page: remember `level` for the selected game (a locked Gila only says how to open it). */
+export function pickLevel(level: Level): void {
+  if (isMirror) return;
+  const id = selected.value;
+  if (!GAMES[id].levels) return;
+  if (!setLevel(prefs, id, level)) {
+    toast(LEVEL.locked);
+    sfx('wrong');
+    return;
+  }
+  levelRev.value++;
+  sfx('select');
+}
+
+/** "Coba Gila" on the results page: the game just finished starts again on Gila. */
+export function tryGila(): void {
+  if (isMirror) return;
+  const id = lastResult.value?.gameId;
+  if (!id || !GAMES[id].levels || !setLevel(prefs, id, 'gila')) return;
+  levelRev.value++;
+  startGame(id);
 }
 
 /* ------------------------------------------------------------------ tutorial */
@@ -1106,6 +1147,10 @@ export function attachGame(frame: HTMLIFrameElement, g: ActiveGame): void {
     rounds,
     limited: limitedRun(g.id, access.peek(), appConfig.peek(), Date.now()),
   };
+  // Difficulty picked on the detail page (remembered per game on this main screen); restarts,
+  // Mode Pesta and the Acak wheel play the same remembered level.
+  const level: Level | null = GAMES[g.id].levels ? getLevel(prefs, g.id) : null;
+  if (level) settings.level = level;
   // Far-away main screens start their copy with exactly these (their player count may differ).
   runSettings.value = { run: g.run, values: settings };
   const init = (): BridgeInit => ({
@@ -1139,9 +1184,17 @@ export function attachGame(frame: HTMLIFrameElement, g: ActiveGame): void {
     vibrate: (to, pattern) => relayGame(to, { k: 'vibrate', pattern }),
     end: (result) => {
       adPlanner.gameFinished();
+      const done: ResultSnap = { gameId: g.id, result };
+      if (level) {
+        done.level = level;
+        if (markFinished(prefs, g.id, level)) {
+          done.unlocked = true;
+          levelRev.value++;
+        }
+      }
       batch(() => {
         if (party.value) party.value = scoreGame(party.value, g.id, result.ranking);
-        lastResult.value = { gameId: g.id, result };
+        lastResult.value = done;
         activeGame.value = null;
         page.value = 'results';
       });
@@ -1239,6 +1292,7 @@ function shellSnap(): ShellSnap {
     music: musicNow.value,
     settings: p === 'game' ? runSettings.value : null,
     timer: shellTimer.value,
+    pick: p === 'detail' ? levelPick.value : null,
   };
 }
 
@@ -1465,6 +1519,9 @@ function applyShell(next: ShellSnap): void {
           break;
         case 'timer':
           shellTimer.value = next.timer;
+          break;
+        case 'pick':
+          followedPick.value = next.pick;
           break;
         case 'focus':
           break;

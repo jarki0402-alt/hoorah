@@ -10,6 +10,7 @@ import { effect, type ReadonlySignal, signal } from '@preact/signals';
 import { render } from 'preact';
 import type { Sfx } from '../../shared/audio';
 import { celebrate, confetti } from '../../shared/confetti';
+import { levelFrom } from '../common/level';
 import { readRecord, submitRecord } from '../common/records';
 import { fontsReady, mountStage } from '../common/stage';
 import { backdropUrl } from './backdrop';
@@ -19,17 +20,18 @@ import {
   KuisMatch,
   type PlayerPresence,
   type RoundOutcome,
+  rulesFor,
   type SoloRecord,
   soloRecord,
 } from './logic';
 import { applyMirror, type KuisMirror, MirrorScene, toMirror } from './mirror';
 import { STR } from './strings';
 import { FrameBus, KuisTv, type SeatInfo, type StageSize, type TvModel } from './tv';
-import { optionIndex, viewFor } from './views';
+import { betFromAction, optionIndex, viewFor } from './views';
 import './kuis.css';
 
 const DEFAULT_ROUNDS = 10;
-/** Key for the solo records (PRD 6.4); the variant is the number of questions. */
+/** Key for the solo records (PRD 6.4); the variant is the number of questions and the level. */
 const GAME_ID = 'kuis';
 /** Questions asked on this screen lately, oldest first, so the next sessions draw fresh ones. */
 const RECENT_KEY = 'hoorah:kuis:recent';
@@ -41,6 +43,11 @@ const FALLBACK_TICK_MS = 250;
 function roundsFrom(settings: HoorahGame['settings']): number {
   const raw = Number(settings.rounds);
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DEFAULT_ROUNDS;
+}
+
+/** Records per question count and level: a Gila score is not comparable with a Santai one. */
+function recordVariant(match: KuisMatch): string {
+  return `${match.total}-${match.level}`;
 }
 
 function presenceOf(game: HoorahGame): PlayerPresence[] {
@@ -103,7 +110,7 @@ class KuisDriver implements TvModel {
     private readonly game: HoorahGame,
     readonly match: KuisMatch,
   ) {
-    this.recordBefore = readRecord(GAME_ID, String(match.total));
+    this.recordBefore = readRecord(GAME_ID, recordVariant(match));
     this.shellPaused = game.paused;
     this.connected = new Set(game.players.map((p) => p.id));
     game.on('players', () => this.onPlayers());
@@ -143,7 +150,10 @@ class KuisDriver implements TvModel {
     for (const e of events) {
       switch (e.type) {
         case 'phase':
-          if (e.phase === 'intro') this.sfx('reveal');
+          if (e.phase === 'intro') {
+            const banner = this.match.banner;
+            this.sfx(banner === 'final' ? 'gong' : banner ? 'round' : 'reveal');
+          } else if (e.phase === 'bet') this.sfx('tension');
           else if (e.phase === 'question') this.sfx('tick');
           else if (e.phase === 'final') {
             this.submitSolo();
@@ -152,6 +162,7 @@ class KuisDriver implements TvModel {
           } else if (e.phase === 'ended') this.finish();
           break;
         case 'locked':
+        case 'betLocked':
           this.sfx('select');
           break;
         case 'cue':
@@ -174,7 +185,7 @@ class KuisDriver implements TvModel {
       if (!this.connected.has(o.playerId)) continue;
       this.game.vibrate(o.playerId, o.score.correct ? 30 : [60, 40, 60]);
     }
-    if (outcomes.some((o) => o.score.doubled)) this.sfx('super', 550);
+    if (outcomes.some((o) => o.score.correct && o.score.bet === 3)) this.sfx('super', 550);
     else if (outcomes.length >= 2 && outcomes.every((o) => o.score.correct)) this.sfx('cheer', 550);
     if (fastest !== null) window.setTimeout(() => burstAt(fastest), 480);
   }
@@ -184,7 +195,7 @@ class KuisDriver implements TvModel {
     if (this.record || !this.match.solo) return;
     const me = this.match.roster[0];
     if (!me) return;
-    const r = submitRecord(GAME_ID, String(this.match.total), me.score);
+    const r = submitRecord(GAME_ID, recordVariant(this.match), me.score);
     this.record = soloRecord(r, me.score);
   }
 
@@ -212,6 +223,16 @@ class KuisDriver implements TvModel {
 
   private onAction(from: number, action: ControllerToGame): void {
     if (action.k !== 'action') return;
+    if (this.match.phase === 'bet') {
+      const bet = betFromAction(action.value) ?? betFromAction(action.id);
+      const placed = bet === null ? [] : this.match.placeBet(from, bet, this.game.now());
+      if (placed.length) this.handle(placed);
+      else {
+        this.lastSent.delete(from);
+        this.syncViews();
+      }
+      return;
+    }
     let idx = optionIndex(action.id);
     if (idx < 0) idx = optionIndex(action.value);
     if (idx < 0) return;
@@ -287,6 +308,7 @@ async function boot(): Promise<void> {
   const match = new KuisMatch({
     seed: randomSeed(),
     rounds: roundsFrom(game.settings),
+    rules: rulesFor(levelFrom(game.settings)),
     now: game.now(),
     players: presenceOf(game),
     recent: new Set(recent),

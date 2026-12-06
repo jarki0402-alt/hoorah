@@ -13,6 +13,26 @@ export function formatClock(ms: number): string {
 export const STR = {
   gameTitle: 'ULAR ARENA',
   loadError: 'Buka Ular Arena dari layar Kacawbalaw.',
+  /** Snake names in demo mode (`?demo=N`). */
+  demoNames: [
+    'Rina',
+    'Budi',
+    'Sari',
+    'Joko',
+    'Dewi',
+    'Agus',
+    'Wati',
+    'Yudi',
+    'Tari',
+    'Bayu',
+    'Lina',
+    'Eko',
+    'Nisa',
+    'Dodi',
+    'Fitri',
+    'Hadi',
+  ],
+  unknownPlayer: 'Pemain',
 
   /* Main screen HUD */
   timeLabel: 'SISA WAKTU',

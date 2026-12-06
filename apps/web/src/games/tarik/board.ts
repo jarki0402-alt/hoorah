@@ -5,6 +5,7 @@
  */
 import type { HudMember, HudState, Overlay, TeamHud } from './hud';
 import { type Member, otherTeam, type Phase, type RoundReason, type TarikMatch, type Team } from './logic';
+import type { Act, SlickPhase } from './rules';
 import { formatClock, formatRate, STR } from './strings';
 import { FULL_RATE } from './views';
 
@@ -38,6 +39,11 @@ export interface BoardFacts {
   matchWinner: Team | null;
   /** Both teams are one round win away from the match. */
   decider: boolean;
+  /** Escalation act of the current round (1 first, 2 middle, 3 the decider). */
+  act: Act;
+  /** Licin moment of the current pull, and how much it multiplies every tap. */
+  slick: SlickPhase;
+  slickMul: number;
 }
 
 const asHud = (m: Member, connected: boolean): HudMember => ({
@@ -76,6 +82,9 @@ export function factsOf(match: TarikMatch, t: number, shown: (m: Member) => bool
     lastReason: match.lastReason,
     matchWinner: match.matchWinner,
     decider: match.isDecider(),
+    act: match.act,
+    slick: match.phase === 'pull' ? match.slick : 'none',
+    slickMul: match.rules.slick?.gainMul ?? 1,
   };
 }
 
@@ -96,12 +105,23 @@ function leadText(p: number): string {
   return STR.leadPercent(p < 0 ? 'red' : 'blue', pct);
 }
 
+/** Under the countdown: what gets harder this round (one-round matches just get ready). */
+function countNote(f: BoardFacts): string {
+  if (f.act === 1 || f.totalRounds === 1) return STR.getReady;
+  return f.act === 3 ? STR.noteFinal : STR.noteFaster;
+}
+
 function overlay(f: BoardFacts): Overlay {
   switch (f.phase) {
     case 'waiting':
       return f.waiting ? { kind: 'waiting', players: f.waiting } : { kind: 'none' };
     case 'countdown':
-      return { kind: 'count', value: f.countValue, round: STR.roundOf(f.round, f.totalRounds) };
+      return {
+        kind: 'count',
+        value: f.countValue,
+        round: STR.roundOf(f.round, f.totalRounds),
+        note: countNote(f),
+      };
     case 'pull':
       return f.sincePull < GO_OVERLAY_MS ? { kind: 'go' } : { kind: 'none' };
     case 'roundEnd': {
@@ -132,6 +152,8 @@ export function hudFrom(f: BoardFacts): HudState {
     live: f.phase === 'countdown' || pulling || f.phase === 'roundEnd' || f.phase === 'scoreboard',
     roundLabel: STR.roundOf(f.round, f.totalRounds),
     suddenDeath: pulling && f.suddenDeath,
+    slick: pulling ? f.slick : 'none',
+    slickMul: f.slickMul,
     timer: formatClock(f.timeLeft),
     urgent: pulling && f.timeLeft <= URGENT_MS,
     winsNeeded: f.winsNeeded,

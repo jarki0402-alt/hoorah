@@ -1,27 +1,39 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Level } from '../common/level';
 import { submitRecord } from '../common/records';
 import { headCenterY, kerupukRestY, mouthY } from './layout';
 import {
   BASE_PERIOD,
+  BASE_ZONE,
   BITES,
+  biteStage,
   CHEW_MS,
   CHOKE_MS,
   FINALE_MS,
   finishBonus,
   GameClock,
+  GUST_SPEEDS,
   INTRO_MS,
   judge,
+  judgedZone,
   type KerupukEvent,
   KerupukLogic,
   type Lane,
   MAX_LAG_MS,
+  MIN_WINDOW_MS,
+  missBy,
+  NEAR_MS,
+  nextTurn,
+  PERIOD_DECAY,
   PLACE_POINTS,
+  periodFor,
   phaseFraction,
   placeLanes,
   pressTime,
   ROUND_END_MS,
   ROUND_MS,
   rephase,
+  roundSpec,
   SOLO_BITE,
   SOLO_PAS,
   SOLO_PER_SEC,
@@ -29,14 +41,18 @@ import {
   swingOffset,
   swingPeriod,
   swingZone,
+  TUNING,
   WARN_MS,
+  WOBBLE_SPEED,
+  zoneFor,
 } from './logic';
 import { buildResult, buildSoloResult, pickAwards, rankStandings, recordKind, recordLine } from './results';
 
 const roster = (...ids: number[]) => ids.map((id) => ({ id, connected: true }));
 
-function game(ids: number[] = [1, 2], rounds = 1): KerupukLogic {
-  return new KerupukLogic({ rounds, roster: roster(...ids), now: 0 });
+/** Santai by default: the original rules, which the older tests check; difficulty tests pass a level. */
+function game(ids: number[] = [1, 2], rounds = 1, level: Level = 'santai', seed = 7): KerupukLogic {
+  return new KerupukLogic({ rounds, roster: roster(...ids), now: 0, level, seed });
 }
 
 /** Start the round: tick past the countdown. */
@@ -361,6 +377,13 @@ describe('placements and results', () => {
     index: id,
     bites,
     swing: { start: 0, period: 1000 },
+    swingFrom: Number.NEGATIVE_INFINITY,
+    past: [],
+    speed: 1,
+    changeAt: Number.POSITIVE_INFINITY,
+    wobbly: false,
+    gusts: 0,
+    combo: 0,
     presses: 0,
     chokeUntil: 0,
     choking: false,
@@ -438,14 +461,23 @@ describe('commentary', () => {
     const c = new Commentator(() => 0);
     expect(c.event({ type: 'go' }, 0)).toBe(true);
     // A plain bite is not worth a line; a PAS bite cannot interrupt the start line.
-    expect(c.event({ type: 'bite', name: 'Rina', bites: 2, perfect: false, firstOfRound: false }, 100)).toBe(
-      false,
-    );
-    expect(c.event({ type: 'bite', name: 'Rina', bites: 2, perfect: true, firstOfRound: false }, 100)).toBe(
-      false,
-    );
     expect(
-      c.event({ type: 'bite', name: 'Rina', bites: 2, perfect: true, firstOfRound: false }, HOLD_MS + 1),
+      c.event(
+        { type: 'bite', name: 'Rina', bites: 2, need: 7, perfect: false, combo: 0, firstOfRound: false },
+        100,
+      ),
+    ).toBe(false);
+    expect(
+      c.event(
+        { type: 'bite', name: 'Rina', bites: 2, need: 7, perfect: true, combo: 1, firstOfRound: false },
+        100,
+      ),
+    ).toBe(false);
+    expect(
+      c.event(
+        { type: 'bite', name: 'Rina', bites: 2, need: 7, perfect: true, combo: 1, firstOfRound: false },
+        HOLD_MS + 1,
+      ),
     ).toBe(true);
     expect(c.current?.bold).toBe('Rina');
     // Finishing always wins.
@@ -621,5 +653,241 @@ describe('layout', () => {
       expect(mouthY(u)).toBeGreaterThan(headCenterY(u));
       expect(kerupukRestY(u)).toBeLessThan(mouthY(u));
     }
+  });
+});
+
+/* ------------------------------------------------------------------ difficulty (PRD 6.6) */
+
+/** Bite at the next dead centre, re-aiming if the wind changed the swing on the way. */
+function biteCentre(g: KerupukLogic, id: number, from: number): number {
+  const l = g.lane(id)!;
+  let at = from;
+  for (let k = 0; k < 20; k++) {
+    const t = centreAfter(l, Math.max(at, l.lastBiteAt + CHEW_MS + 1));
+    g.tick(t);
+    if (Math.abs(swingOffset(l.swing, t)) < 1e-6) {
+      expect(g.bite(id, t, t)).not.toBe('choke');
+      return t;
+    }
+    at = t + 1;
+  }
+  throw new Error('no centre found');
+}
+
+/** One crossing of the judged zone, in ms. */
+const windowMs = (zone: number, period: number) => (Math.asin(Math.min(1, zone)) / Math.PI) * period;
+
+describe('difficulty', () => {
+  const LEVELS: Level[] = ['santai', 'seru', 'gila'];
+
+  it('Santai round 1 is the original game; later rounds start faster with a bigger kerupuk', () => {
+    const s1 = roundSpec('santai', 1, 3);
+    expect(s1).toMatchObject({ period: BASE_PERIOD, decay: PERIOD_DECAY, zone: BASE_ZONE, need: BITES });
+    expect(s1.chokeMs).toBe(CHOKE_MS);
+    for (const l of LEVELS) {
+      const specs = [1, 2, 3].map((r) => roundSpec(l, r, 3));
+      expect(specs[1]!.period).toBeLessThan(specs[0]!.period);
+      expect(specs[2]!.period).toBeLessThan(specs[1]!.period);
+    }
+    expect([1, 2, 3].map((r) => roundSpec('santai', r, 3).need)).toEqual([7, 7, 7]);
+    expect([1, 2, 3].map((r) => roundSpec('seru', r, 3).need)).toEqual([7, 8, 9]);
+    expect([1, 2, 3].map((r) => roundSpec('gila', r, 3).need)).toEqual([8, 9, 10]);
+    expect(roundSpec('gila', 1, 1).need).toBe(8);
+    expect(roundSpec('seru', 1, 3).chokeMs).toBeGreaterThan(CHOKE_MS);
+    expect(roundSpec('gila', 1, 3).chokeMs).toBeGreaterThan(roundSpec('seru', 1, 3).chokeMs);
+  });
+
+  it('the last bite gets tighter per level', () => {
+    const last = (l: Level) => {
+      const sp = roundSpec(l, 1, 3);
+      const p = periodFor(sp, sp.need - 1);
+      return windowMs(judgedZone(sp, sp.need - 1, p), p);
+    };
+    expect(last('seru')).toBeLessThan(last('santai') - 10);
+    expect(last('gila')).toBeLessThan(last('seru') - 10);
+  });
+
+  it('never shrinks a bite window under MIN_WINDOW_MS, at any speed', () => {
+    for (const l of LEVELS)
+      for (const r of [1, 2, 3]) {
+        const sp = roundSpec(l, r, 3);
+        for (let b = 0; b < sp.need; b++)
+          for (const k of [1, WOBBLE_SPEED, ...GUST_SPEEDS]) {
+            const p = periodFor(sp, b) * k;
+            expect(windowMs(judgedZone(sp, b, p), p)).toBeGreaterThanOrEqual(MIN_WINDOW_MS - 1e-6);
+          }
+        expect(zoneFor(sp, sp.need)).toBeGreaterThanOrEqual(sp.zoneMin);
+      }
+  });
+
+  it('draws a bigger kerupuk with the same seven bite stages', () => {
+    expect([0, 1, 6].map((b) => biteStage(b, 7))).toEqual([0, 1, 6]);
+    expect(biteStage(9, 10)).toBe(6);
+    expect(biteStage(0, 10)).toBe(0);
+    expect(biteStage(5, 10)).toBe(3);
+  });
+
+  it('defaults to Seru', () => {
+    const g = new KerupukLogic({ rounds: 1, roster: roster(1), now: 0 });
+    expect(g.level).toBe('seru');
+  });
+
+  it('round 2 of 3 on Seru needs 8 bites and starts faster', () => {
+    const g = game([1, 2], 3, 'seru');
+    go(g);
+    g.tick(g.roundEndsAt + ROUND_END_MS);
+    expect(g.round).toBe(2);
+    expect(g.need).toBe(8);
+    expect(g.lane(1)!.swing.period).toBe(periodFor(roundSpec('seru', 2, 3), 0));
+    expect(g.lane(1)!.swing.period).toBeLessThan(TUNING.seru.periodFirst);
+  });
+
+  it('Gila: the kerupuk takes 8 bites in round 1 and chokes for longer', () => {
+    const g = game([1], 1, 'gila');
+    let t = go(g);
+    for (let i = 0; i < 7; i++) t = biteCentre(g, 1, t);
+    expect(g.lane(1)!.finishedAt).toBeNull();
+    t = biteCentre(g, 1, t);
+    expect(g.lane(1)!.finishedAt).toBe(t);
+    const h = game([1, 2], 1, 'gila');
+    go(h);
+    const l = h.lane(1)!;
+    const e = edgeAfter(l, h.goAt + 1);
+    h.tick(e);
+    expect(h.bite(1, e, e)).toBe('choke');
+    expect(l.chokeUntil).toBe(e + TUNING.gila.chokeMs);
+  });
+
+  it('turning points and near-miss distances', () => {
+    const s = { start: 0, period: 2000 };
+    expect(nextTurn(s, 0)).toBe(500);
+    expect(nextTurn(s, 500)).toBe(1500);
+    expect(nextTurn(s, 1499)).toBe(1500);
+    expect(Math.abs(swingOffset(s, nextTurn(s, 3333)))).toBeCloseTo(1, 9);
+    // 50 ms before the centre at 1000 (moving left, towards it): early; 50 ms after: late.
+    const zone = 0.1;
+    const edgeMs = (Math.asin(zone) / (Math.PI * 2)) * 2000;
+    const early = missBy(s, 1000 - edgeMs - 50, zone);
+    expect(early.early).toBe(true);
+    expect(early.ms).toBeCloseTo(50, -1);
+    const late = missBy(s, 1000 + edgeMs + 50, zone);
+    expect(late.early).toBe(false);
+    expect(late.ms).toBeCloseTo(50, -1);
+  });
+
+  it('a miss just outside the zone is a near miss; a wild one is not', () => {
+    const g = game([1, 2], 1, 'seru');
+    go(g);
+    g.drain();
+    const l = g.lane(1)!;
+    const c = centreAfter(l, g.goAt + 1);
+    const zone = judgedZone(g.spec, 0, l.swing.period);
+    const edge = (Math.asin(zone) / (Math.PI * 2)) * l.swing.period;
+    const t = c + edge + 40;
+    g.tick(t);
+    expect(g.bite(1, t, t)).toBe('choke');
+    const choke = g.drain().find((e) => e.type === 'choke');
+    expect(choke && choke.type === 'choke' && choke.near?.early).toBe(false);
+    expect(choke && choke.type === 'choke' && choke.near!.ms).toBeLessThanOrEqual(NEAR_MS);
+    const l2 = g.lane(2)!;
+    const e2 = edgeAfter(l2, g.goAt + 1);
+    g.tick(e2);
+    expect(g.bite(2, e2, e2)).toBe('choke');
+    const wild = g.drain().find((e) => e.type === 'choke');
+    expect(wild && wild.type === 'choke' && wild.near).toBeUndefined();
+  });
+
+  it('counts PAS bites in a row', () => {
+    const g = game([1], 1, 'seru');
+    let t = go(g);
+    t = biteCentre(g, 1, t);
+    t = biteCentre(g, 1, t);
+    expect(g.lane(1)!.combo).toBe(2);
+    const e = edgeAfter(g.lane(1)!, t + CHEW_MS + 1);
+    g.tick(e);
+    g.bite(1, e, e);
+    expect(g.lane(1)!.combo).toBe(0);
+  });
+
+  describe('Gila wind', () => {
+    it('changes the speed at a turning point, smoothly and the same for the same seed', () => {
+      const run = (seed: number) => {
+        const g = game([1], 1, 'gila', seed);
+        go(g);
+        const l = g.lane(1)!;
+        const out: number[] = [];
+        for (let k = 0; k < 4; k++) {
+          const at = l.changeAt;
+          expect(Number.isFinite(at)).toBe(true);
+          const before = { ...l.swing };
+          expect(Math.abs(swingOffset(before, at))).toBeCloseTo(1, 6);
+          g.drain();
+          g.tick(at);
+          expect(g.drain()).toContainEqual({ type: 'swing', id: 1 });
+          expect(l.swingFrom).toBe(at);
+          expect(swingOffset(l.swing, at)).toBeCloseTo(swingOffset(before, at), 9);
+          expect(GUST_SPEEDS).toContain(l.speed);
+          out.push(l.swing.period);
+        }
+        return out;
+      };
+      expect(run(42)).toEqual(run(42));
+    });
+
+    it('judges a late press on the swing that was showing when it was stamped', () => {
+      const g = game([1], 1, 'gila');
+      go(g);
+      const l = g.lane(1)!;
+      const change = l.changeAt;
+      const old = { ...l.swing };
+      // The centre a quarter swing before the change, arriving just after the wind hit.
+      const t = change - old.period / 4;
+      expect(Math.abs(swingOffset(old, t))).toBeLessThan(1e-6);
+      g.tick(change + 40);
+      expect(l.swingFrom).toBe(change);
+      expect(g.bite(1, t, change + 40)).toBe('perfect');
+    });
+
+    it('never blows on Santai or Seru', () => {
+      for (const lv of ['santai', 'seru'] as const) {
+        const g = game([1], 1, lv);
+        go(g);
+        expect(g.lane(1)!.changeAt).toBe(Number.POSITIVE_INFINITY);
+      }
+    });
+  });
+
+  describe('wobble', () => {
+    it("a PAS bite shakes the leading rival's kerupuk until two turns later (Seru)", () => {
+      const g = game([1, 2], 1, 'seru');
+      let t = go(g);
+      t = biteCentre(g, 2, t);
+      g.drain();
+      t = biteCentre(g, 1, t);
+      const l2 = g.lane(2)!;
+      expect(g.drain()).toContainEqual({ type: 'wobble', id: 2, by: 1 });
+      expect(l2.wobbly).toBe(true);
+      expect(l2.swing.period).toBeCloseTo(periodFor(g.spec, 1) * WOBBLE_SPEED, 6);
+      expect(Math.abs(swingOffset(l2.swing, l2.changeAt))).toBeCloseTo(1, 6);
+      g.tick(l2.changeAt);
+      expect(l2.wobbly).toBe(false);
+      expect(l2.swing.period).toBeCloseTo(periodFor(g.spec, 1), 6);
+      expect(l2.changeAt).toBe(Number.POSITIVE_INFINITY);
+      void t;
+    });
+
+    it('does not shake a rival who is behind, and never on Santai', () => {
+      const g = game([1, 2], 1, 'seru');
+      let t = go(g);
+      t = biteCentre(g, 1, t);
+      g.drain();
+      biteCentre(g, 1, t);
+      expect(g.drain().some((e) => e.type === 'wobble')).toBe(false);
+      const s = game([1, 2], 1, 'santai');
+      let u = go(s);
+      u = biteCentre(s, 2, u);
+      biteCentre(s, 1, u);
+      expect(s.drain().some((e) => e.type === 'wobble')).toBe(false);
+    });
   });
 });

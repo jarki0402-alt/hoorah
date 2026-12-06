@@ -4,8 +4,8 @@
  * list and cards at the same babak time. Pure apart from `fillHud`, which only writes signals.
  */
 import type { Chip, CueStrip, EndRow, FinalRow, HudStore, IntroCard, SetupCard, WalkerRow } from './hud';
-import { type Dir, type LangkahMatch, STAGES } from './logic';
-import { cueWord, formatSpeed, STAGE_INFO, STR } from './strings';
+import { type LangkahMatch, STAGES } from './logic';
+import { cueWordOf, formatSpeed, STAGE_INFO, STR } from './strings';
 
 export interface SetupBoard {
   cards: SetupCard[];
@@ -111,16 +111,21 @@ export function cueStrip(m: LangkahMatch): CueStrip | null {
   const c = m.cues[idx];
   if (!c || c.show > m.t) return WAIT;
   const span = Math.max(0.05, c.close - c.show);
-  const next: Dir[] = [];
+  const next: CueStrip['next'] = [];
   if (m.stage !== 'gua')
-    for (let i = idx + 1; i < m.cues.length && next.length < 2; i++) next.push(m.cues[i]!.dir);
+    for (let i = idx + 1; i < m.cues.length && next.length < 2; i++) {
+      const n = m.cues[i]!;
+      next.push({ dir: n.dir, kind: n.kind });
+    }
   return {
     mode: 'walk',
     now: {
       dir: c.dir,
-      word: cueWord(m.stage, c.dir),
+      kind: c.kind,
+      word: cueWordOf(m.stage, c),
       hidden: c.hide !== null && m.t >= c.hide,
       left: Math.max(0, Math.min(1, (c.close - m.t) / span)),
+      ready: m.t >= c.open,
     },
     next,
     memo: [],
@@ -149,6 +154,8 @@ export function walkerRows(m: LangkahMatch, offline: (id: number) => boolean): W
 export function fillHud(h: HudStore, m: LangkahMatch, offline: (id: number) => boolean): void {
   if (m.phase === 'setup') return;
   h.title.value = STR.babakTitle(m.babak, m.stage);
+  h.levelName.value = STR.levels[m.difficulty];
+  h.helpText.value = m.rules.before ? STR.helpBeat(m.rules.stop > 0, m.rules.flip > 0) : STR.help;
   h.double.value = m.isFinal;
   h.step.value = m.stepNo;
   h.alive.value = `${m.alive().length}/${m.contestants().length}`;

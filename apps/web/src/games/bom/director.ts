@@ -4,7 +4,7 @@
  * runners, sounds and the adaptive music, the fuse felt in the phones, phone views and the result.
  *
  * Computer runners (PRD 6.4): exactly one person gets three opponents that look like normal
- * players; their skill adapts silently. A dropped phone's runner is run by a gentle brain until it
+ * players; their skill adapts silently and is sharper on Gila, gentler on Santai. A dropped phone's runner is run by a gentle brain until it
  * reconnects, so a bomb never gets stuck in an empty hand.
  *
  * Long-distance play: with a `mirror` link the display state goes out about 15 times a second
@@ -22,12 +22,13 @@ import {
 import type { GameAward, HoorahGame, MusicIntensity } from '@hoorah/sdk';
 import { rng } from '../../shared/kotak/math';
 import { cpuSkill, isCpu, reportSoloResult, soloOpponents } from '../common/cpu';
+import { byLevel, type Level, levelFrom } from '../common/level';
 import { loadJson, saveJson } from '../common/store';
 import { GameClock } from '../dapur/clock';
 import { ARENAS, type ArenaId, isArenaId } from './arena';
 import { BomBrain } from './brain';
 import type { CardRow, HudStore, RunnerChip } from './hud';
-import { type BomEvent, BomMatch, RULES, type RunnerInfo } from './logic';
+import { type BomEvent, BomMatch, bomConfig, RULES, type RunnerInfo } from './logic';
 import { EventLog, type MirrorLink, PUBLISH_MS, toMirror } from './mirror';
 import { buildResult, pickAwards } from './results';
 import type { BomScene } from './scene';
@@ -124,6 +125,16 @@ export class Director {
     return !this.clock.paused && this.match?.phase === 'play';
   }
 
+  private level(): Level {
+    return levelFrom(this.game.settings);
+  }
+
+  /** The adaptive solo skill, nudged by the level (sharper on Gila). */
+  private cpuSkill(): number {
+    const k = this.skill + byLevel(this.level(), { santai: -0.1, seru: 0, gila: 0.2 });
+    return Math.max(0, Math.min(1, k));
+  }
+
   private rounds(): number {
     const n = Number(this.game.settings.rounds);
     return Number.isFinite(n) && n > 0 ? n : 5;
@@ -160,7 +171,7 @@ export class Director {
       selected: this.arena,
       options: ARENAS.map((id) => ({ id, name: STR.arenas[id].name, sub: STR.arenas[id].sub })),
       sub: STR.pickScreenSub(host?.name ?? ''),
-      note: STR.pickNote(n === 1 ? 1 + SOLO_OPPONENTS : n, this.rounds()),
+      note: STR.pickNote(n === 1 ? 1 + SOLO_OPPONENTS : n, this.rounds(), bomConfig(this.level()).lives),
     };
     this.mirrorDirty = true;
     this.sendViews(false);
@@ -178,11 +189,13 @@ export class Director {
       rounds: this.rounds(),
       seed: Math.floor(Math.random() * 0x7fffffff),
       aspect: this.scene.stage.aspect,
+      level: this.level(),
     });
+    this.hud.maxLives.value = this.match.cfg.lives;
     // Computer runners (and every runner of the offline demo, whose ids are all negative).
     let k = 1;
-    for (const r of runners)
-      if (isCpu(r.id)) this.match.setPilot(r.id, new BomBrain(this.skill, rng(k++ * 7919)));
+    const skill = this.cpuSkill();
+    for (const r of runners) if (isCpu(r.id)) this.match.setPilot(r.id, new BomBrain(skill, rng(k++ * 7919)));
     this.stage = 'play';
     this.hud.pick.value = null;
     this.syncLooks();
@@ -271,6 +284,7 @@ export class Director {
     const m = this.match;
     if (!m || this.stage !== 'play' || this.clock.paused || m.piloted(from)) return;
     if (a.id === 'pass') m.pass(from);
+    else if (a.id === 'dash') m.dash(from);
   }
 
   /* ------------------------------------------------------------------ frame */
@@ -377,13 +391,14 @@ export class Director {
       case 'round': {
         this.hud.score.value = null;
         this.hud.brand.value = STR.brand(e.no, m.rounds);
-        const final = e.bombs === 2;
+        const final = e.note === 'final';
         this.hud.intro.value = {
           of: STR.roundLong(e.no, m.rounds),
           name: final ? STR.finalName : STR.roundName(e.no),
-          line: final ? STR.finalLine : STR.roundLine,
+          line: final ? STR.finalLine(e.bombs) : STR.roundLines[e.note],
           final,
           how: e.no === 0,
+          dash: !!m.cfg.dash,
         };
         this.hud.banner.value = null;
         this.scene.players?.setTags(false);
@@ -391,7 +406,7 @@ export class Director {
         this.setHurry(false);
         this.setIntensity(final ? 1 : 0);
         this.game.sfx('round');
-        if (final) this.show({ k: 'final' });
+        if (final) this.show({ k: 'final', two: e.bombs === 2 });
         this.sendViews(true);
         return;
       }
@@ -418,8 +433,19 @@ export class Director {
         return;
       }
       case 'refused':
-        this.show({ k: 'refused', id: e.id });
-        this.buzz(e.id, 15);
+        this.show({ k: 'refused', id: e.id, miss: e.lock > 0 });
+        this.buzz(e.id, e.lock > 0 ? [40, 30, 40] : 15);
+        if (e.lock > 0) this.game.sfx('wrong');
+        this.sendView(e.id, true);
+        return;
+      case 'dash':
+        this.show({ k: 'dash', id: e.id });
+        this.game.sfx('boost');
+        this.buzz(e.id, 20);
+        return;
+      case 'escape':
+        this.show({ k: 'escape', ids: [...e.ids] });
+        for (const id of e.ids) this.buzz(id, [30, 40, 30]);
         return;
       case 'boom': {
         const r = m.runner(e.id);

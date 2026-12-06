@@ -5,7 +5,7 @@ import { cellCenter, makeBoard } from './board';
 import type { HudModel, PlayerCard } from './hud';
 import { DUEL_INTRO_MS, DUEL_MS, HOP_MS, jumpMs, LAND_MS } from './logic';
 import { applyMirror, type MirrorSource, type SourcePlan, toMirror, type UlarMirror } from './mirror';
-import { dieAt, duelClock, planPose } from './motion';
+import { diceAt, duelClock, planPose } from './motion';
 
 const OFFSET = 70_000;
 const CELL = 60;
@@ -33,6 +33,7 @@ function model(n: number): HudModel {
       offline: i === 2,
       shield: i === 1,
       skip: false,
+      cards: i % 3,
     })),
     who: card(1),
     extra: false,
@@ -40,6 +41,7 @@ function model(n: number): HudModel {
     empty: 'Menunggu',
     hint: 'Lempar dadu',
     timer: false,
+    twoDice: false,
   };
 }
 
@@ -84,7 +86,7 @@ function source(n = 4, plans: SourcePlan[] = []): MirrorSource {
     cell: CELL,
     rest: new Map(m.players.map((p) => [p.id, p.pos + 1])),
     plans,
-    dice: { hopStart: 1100, face: 3 },
+    dice: { settle: 1100, faces: [3], pick: null },
     roll: null,
     frozenAt: null,
     toServer: (t) => t + OFFSET,
@@ -107,7 +109,7 @@ describe('ular mirror', () => {
     expect(shown.rest).toEqual(src.model.players.map((p) => ({ id: p.id, sq: p.pos + 1 })));
     expect(shown.shouts).toEqual([{ ...src.shouts[0], x: 2.5, y: 4.25, until: 900 + OFFSET }]);
     expect(shown.bubbles).toEqual([{ ...src.bubbles[0], until: 1500 + OFFSET }]);
-    expect(shown.dice).toEqual({ hopStart: 1100 + OFFSET, face: 3 });
+    expect(shown.dice).toEqual({ settle: 1100 + OFFSET, faces: [3], pick: null });
   });
 
   it('a move plan hops and climbs exactly like on the Host', () => {
@@ -130,13 +132,30 @@ describe('ular mirror', () => {
   });
 
   it('dice, duel clock and pause cross the wire', () => {
-    const src = { ...source(), roll: { active: 2, deadline: 9000 }, frozenAt: 1234 };
+    const src = { ...source(), roll: { active: 2, deadline: 9000, total: 12_000 }, frozenAt: 1234 };
     const shown = applyMirror(wire(toMirror(src)))!;
-    expect(shown.roll).toEqual({ active: 2, deadline: 9000 + OFFSET });
+    expect(shown.roll).toEqual({ active: 2, deadline: 9000 + OFFSET, total: 12_000 });
     expect(shown.frozen).toBe(1234 + OFFSET);
-    expect(dieAt(true, shown.dice, 0)).toEqual({ face: 0, rolling: false });
-    expect(dieAt(false, shown.dice, 1000 + OFFSET).rolling).toBe(true);
-    expect(dieAt(false, shown.dice, 1200 + OFFSET)).toEqual({ face: 3, rolling: false });
+    expect(diceAt(1, true, shown.dice, 0)).toEqual({ faces: [0], rolling: false, pick: null });
+    expect(diceAt(1, false, shown.dice, 1000 + OFFSET).rolling).toBe(true);
+    expect(diceAt(1, false, shown.dice, 1200 + OFFSET)).toEqual({ faces: [3], rolling: false, pick: null });
+  });
+
+  it('two dice, the die walked with and a played kartu rahasia cross the wire', () => {
+    const base = source();
+    const src = {
+      ...base,
+      model: { ...base.model, twoDice: true },
+      dice: { settle: 1100, faces: [2, 5], pick: 1 },
+      card: { key: 7, who: card(1), id: 'dorong' as const, played: true, target: card(2) },
+    };
+    const shown = applyMirror(wire(toMirror(src)))!;
+    expect(shown.model.twoDice).toBe(true);
+    expect(shown.model.players.map((p) => p.cards)).toEqual(src.model.players.map((p) => p.cards));
+    expect(shown.dice).toEqual({ settle: 1100 + OFFSET, faces: [2, 5], pick: 1 });
+    expect(shown.card).toEqual(src.card);
+    expect(diceAt(2, false, shown.dice, 1200 + OFFSET)).toEqual({ faces: [2, 5], rolling: false, pick: 1 });
+    expect(diceAt(2, true, null, 0).faces).toEqual([0, 0]);
     expect(duelClock('intro', 5000, 0, 5000 - DUEL_INTRO_MS + 1).text).toBe('3');
     expect(duelClock('live', 0, DUEL_MS, DUEL_MS / 2).frac).toBeCloseTo(0.5);
     expect(duelClock('result', 0, 0, 0)).toEqual({ frac: 0, text: 'VS' });
@@ -152,11 +171,14 @@ describe('ular mirror', () => {
       { ...good, v: 3 },
       { ...good, size: 64 },
       { ...good, people: [[1, 'A', 'kiwi', {}, '#fff']] },
-      { ...good, rows: [[99, 0, 1, 0, 0]] },
-      { ...good, rows: [[1, 51, 1, 0, 0]] },
+      { ...good, rows: [[99, 0, 1, 0, 0, 0]] },
+      { ...good, rows: [[1, 51, 1, 0, 0, 0]] },
+      { ...good, rows: [[1, 1, 1, 0, 0, -1]] },
+      { ...good, nd: 3 },
       { ...good, m: [1, 2, 0, null, 0, 'a', 'b'] },
       { ...good, banner: { k: 'party', key: 1, title: 'a', sub: 'b' } },
-      { ...good, card: [1, 1, 'joker'] },
+      { ...good, card: [1, 1, 'joker', 0, null] },
+      { ...good, card: [1, 1, 'maju', 2, null] },
       { ...good, duel: [1, 1, 3, 0, 0, 'boxing', null, 0, 0] },
       { ...good, shouts: [[1, 'x', 0, 'a', 'b', 'good', 0]] },
       { ...good, bubbles: [[1, 2, 'a', 'yell', 0]] },
@@ -164,8 +186,10 @@ describe('ular mirror', () => {
       { ...good, plans: [[1, 1, [2], 2, 1, 0, 0, 0]] },
       { ...good, plans: [[1, 1, Array(40).fill(2), 2, 0, 0, 0, 0]] },
       { ...good, plans: [[...plan.slice(0, 7)]] },
-      { ...good, dice: [0, 9] },
-      { ...good, roll: ['me', 0] },
+      { ...good, dice: [0, 9, 0, -1] },
+      { ...good, dice: [0, 3, 0, 5] },
+      { ...good, roll: ['me', 0, 1] },
+      { ...good, roll: [1, 0, 0] },
       { ...good, frozen: 'later' },
     ];
     for (const b of bad) expect(applyMirror(b)).toBeNull();

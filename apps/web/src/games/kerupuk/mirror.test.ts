@@ -1,5 +1,6 @@
 import { type Look, lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import { GO_SHOW_MS, type Overlay } from './hud';
 import { laneLayout } from './layout';
 import {
@@ -13,6 +14,7 @@ import {
   KerupukLogic,
   type Lane,
   MAX_LAG_MS,
+  ROUND_END_MS,
   ROUND_MS,
   swingOffset,
 } from './logic';
@@ -39,13 +41,14 @@ function serverClock(start = 1_764_000_000_000) {
   return c;
 }
 
-function setup(ids: number[] = [1, 2]) {
+function setup(ids: number[] = [1, 2], level: Level = 'santai') {
   const server = serverClock();
   const clock = new GameClock(server.now);
   const logic = new KerupukLogic({
     rounds: 3,
     roster: ids.map((id) => ({ id, connected: true })),
     now: clock.now(),
+    level,
   });
   return { server, clock, logic };
 }
@@ -79,6 +82,7 @@ function source(
     phase: logic.phase,
     round: logic.round,
     rounds: logic.rounds,
+    need: logic.need,
     now: clock.now(),
     goAt: logic.goAt,
     endsAt: logic.roundEndsAt,
@@ -185,6 +189,9 @@ describe('mirror wire', () => {
     expect(bad(row(2, { c: 'nobody' }))).toBeNull();
     expect(bad(row(3, 'red'))).toBeNull();
     expect(bad(row(5, BITES + 1))).toBeNull();
+    expect(bad((m) => (m.bn = 0))).toBeNull();
+    expect(bad((m) => (m.bn = 11))).toBeNull();
+    expect(bad((m) => (m.bn = 'x'))).toBeNull();
     expect(bad(row(7, 0))).toBeNull();
     expect(bad(row(7, -5))).toBeNull();
     expect(bad(row(10, 9))).toBeNull();
@@ -490,5 +497,44 @@ describe('far screen HUD and effects', () => {
     start(logic);
     biteAt(logic, 1, logic.goAt + 1);
     expect(new MarkReader().read(wire(source(logic, clock)))).toEqual([]);
+  });
+});
+
+describe('difficulty on the far screen', () => {
+  it("carries the round's kerupuk size and every swing change (Seru round 3, Gila wind)", () => {
+    const { server, clock, logic } = setup([1, 2], 'seru');
+    for (let r = 1; r < 3; r++) {
+      server.t = server.t - clock.now() + logic.roundEndsAt + ROUND_END_MS;
+      logic.tick(clock.now());
+    }
+    expect(logic.round).toBe(3);
+    const s = wire(source(logic, clock));
+    expect(s.bn).toBe(9);
+    expect(mirrorLanes(s).map((l) => l.need)).toEqual([9, 9]);
+    expect(mirrorHud(s, mirrorNow(s, server.t), ORIGIN).plates.map((p) => p.need)).toEqual([9, 9]);
+
+    const g = setup([1], 'gila');
+    g.server.t = g.server.t - g.clock.now() + g.logic.goAt;
+    g.logic.tick(g.clock.now());
+    const lane = g.logic.lane(1)!;
+    const at = lane.changeAt;
+    g.server.t = g.server.t - g.clock.now() + at + 10;
+    g.logic.tick(g.clock.now());
+    const far = mirrorLanes(wire(source(g.logic, g.clock)))[0]!;
+    // The far screen draws the new swing exactly where the Host judges it.
+    const ts = g.clock.toServer(at + 300);
+    expect(lane.swingFrom).toBe(at);
+    expect(swingOffset(far.swing, ts)).toBeCloseTo(swingOffset(lane.swing, at + 300), 2);
+  });
+
+  it('marks a finished bite by the lane flag, whatever the kerupuk size', () => {
+    const { clock, logic } = setup([1, 2], 'gila');
+    const reader = new MarkReader();
+    reader.read(wire(source(logic, clock)));
+    const s = wire(source(logic, clock));
+    s.ln[0]![13] += 1;
+    s.ln[0]![5] = 8;
+    s.ln[0]![9] = true;
+    expect(reader.read(s)).toContainEqual({ type: 'bite', id: 1, perfect: false, finished: true });
   });
 });

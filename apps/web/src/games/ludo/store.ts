@@ -38,7 +38,14 @@ export interface TurnInfo {
 }
 
 export type Banner =
-  | { kind: 'intro'; key: number; first: string | null; note: string | null }
+  | {
+      kind: 'intro';
+      key: number;
+      first: string | null;
+      note: string | null;
+      /** Rule lines for this level (the classic three when left out). */
+      rules?: string[];
+    }
   | { kind: 'finale'; key: number; title: string; sub: string; winners: PlayerCard[]; color: ColorId };
 
 export interface HudModel {
@@ -49,6 +56,16 @@ export interface HudModel {
   seats: SeatCard[];
   turn: TurnInfo | null;
   dice: number | null;
+  /** Two dice per roll (Seru and Gila). */
+  pair: boolean;
+  /** Second die (Seru and Gila), null with one die. */
+  dice2: number | null;
+  /** Indexes of dice already used this roll (drawn faded). */
+  spent: number[];
+  /** Kotak kekuatan are on the board. */
+  powers: boolean;
+  /** `seat-pawn` keys of pawns standing on a perisai. */
+  shielded: string[];
   rolling: boolean;
   /** Bumps on every roll so the dice tumble restarts. */
   rollId: number;
@@ -95,6 +112,11 @@ const EMPTY: HudModel = {
   seats: [],
   turn: null,
   dice: null,
+  pair: false,
+  dice2: null,
+  spent: [],
+  powers: false,
+  shielded: [],
   rolling: false,
   rollId: 0,
   hint: '',

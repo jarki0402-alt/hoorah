@@ -21,6 +21,10 @@ export type ShowEvent =
   | { k: 'fall'; id: number; at: V3; by: number | null; next: number | null }
   | { k: 'push'; id: number; target: number | null }
   | { k: 'near'; id: number; gap: number }
+  /** A fall that missed a safe tile by `late` seconds of running. */
+  | { k: 'almost'; id: number; late: number }
+  /** The last call of a call round (Seru and Gila). */
+  | { k: 'lastCall' }
   /** A person (not a computer contestant) won the session. */
   | { k: 'win' };
 
@@ -67,6 +71,15 @@ export function showEvent(e: ShowEvent, t: ShowTarget): void {
       if (p) t.hud.flashBanner(STR.nearMiss(p.name, formatGap(e.gap)));
       return;
     }
+    case 'almost': {
+      const p = t.chip(e.id);
+      if (p) t.hud.flashBanner(STR.almost(p.name, formatGap(e.late)));
+      floatAbove(t, e.id, STR.almostTitle);
+      return;
+    }
+    case 'lastCall':
+      t.hud.flashBanner(STR.lastCall);
+      return;
     case 'win':
       celebrate();
       return;

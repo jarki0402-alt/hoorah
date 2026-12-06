@@ -1,6 +1,6 @@
 /** Phone controller views for Jago Masak. Pure builders; the driver decides who gets what. */
 import type { ControllerView } from '@hoorah/protocol';
-import type { Grade, GradeReason, PlayerStats } from './logic';
+import type { Callout, Grade, GradeReason, NearMiss, PlayerStats } from './logic';
 import { DISH_COLOR, type DishId, type StepDef } from './recipes';
 import type { SoloRecord, Standing } from './results';
 import { STR } from './strings';
@@ -22,22 +22,28 @@ function base(step: StepDef, dish: DishId) {
   return v;
 }
 
-export function introView(dish: DishId, index: number, count: number): ControllerView {
+export function introView(dish: DishId, index: number, count: number, judge = false): ControllerView {
   return {
     kind: 'message',
     eyebrow: STR.phoneIntroEyebrow(index + 1, count),
     title: STR.dish(dish),
-    subtitle: STR.phoneIntroSub,
+    subtitle: judge ? STR.phoneIntroJudge : STR.phoneIntroSub,
     tone: 'neutral',
   };
 }
 
-/** Before the step starts: the phone shows what is coming, locked. */
-export function readyView(step: StepDef, dish: DishId, i: number, n: number): ControllerView {
+/** Before the step starts: the phone shows what is coming (and any escalation), locked. */
+export function readyView(
+  step: StepDef,
+  dish: DishId,
+  i: number,
+  n: number,
+  callout: Callout | null = null,
+): ControllerView {
   return {
     ...base(step, dish),
     eyebrow: STR.phoneStep(dish, i + 1, n),
-    hint: STR.phoneReadyHint,
+    hint: callout ? STR.phoneCallout(callout) : STR.phoneReadyHint,
     progress: 0,
     locked: true,
   };
@@ -50,13 +56,23 @@ export function cookView(
   n: number,
   progress: number,
   deadline: number,
+  smokedBy: string | null = null,
 ): ControllerView {
-  return {
+  const v = {
     ...base(step, dish),
     eyebrow: STR.phoneStep(dish, i + 1, n),
     progress: quantize(progress),
     deadline: Math.round(deadline),
   };
+  // Smoke keeps the same screen (same identity) but covers the pad for a moment.
+  return smokedBy === null ? v : { ...v, hint: STR.phoneSmoke(smokedBy), locked: true };
+}
+
+/** What a graded phone adds under the grade: near miss, streak, smoke sent. */
+export interface GradeExtra {
+  near: NearMiss | null;
+  streak: number;
+  smokeTo: string | null;
 }
 
 /** Finished (or the step is over): the grade, locked until the next step. */
@@ -70,13 +86,18 @@ export function gradedView(
   points: number,
   progress: number,
   waiting: boolean,
+  extra: GradeExtra = { near: null, streak: 0, smokeTo: null },
 ): ControllerView {
   const over = step.hold?.over ?? null;
+  const parts = [extra.near ? STR.near(extra.near) : STR.reason(reason, over)];
+  if (grade === 'sempurna' && extra.streak >= 2) parts.push(STR.phoneStreak(extra.streak));
+  if (extra.smokeTo !== null) parts.push(STR.phoneSmokeSent(extra.smokeTo));
+  parts.push(waiting ? STR.phoneDoneHint : STR.phoneWatch);
   return {
     ...base(step, dish),
     eyebrow: STR.phoneGradeEyebrow(i + 1, n, points),
     title: STR.grade(grade),
-    hint: `${STR.reason(reason, over)} · ${waiting ? STR.phoneDoneHint : STR.phoneWatch}`,
+    hint: parts.join(' · '),
     progress: quantize(progress),
     locked: true,
   };

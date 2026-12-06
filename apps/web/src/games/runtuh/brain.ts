@@ -4,11 +4,18 @@
  * shove someone close by. Slips (the wrong colour, a forgotten tile in the dark, a late start) are
  * more frequent when the adaptive skill is low. The same brain covers a dropped phone.
  */
-import { bySkill } from '../common/cpu';
+import { bySkill, SKILL_MAX, SKILL_MIN } from '../common/cpu';
+import { byLevel, type Level } from '../common/level';
 import { TILE, tileCenter } from './arena';
 import type { Pilot, RuntuhMatch } from './logic';
 
 export const TAKEOVER_SKILL = 0.5;
+
+/** The solo opponents' skill on a level: a little gentler on Santai, clearly sharper on Gila. */
+export function levelSkill(skill: number, level: Level): number {
+  const shift = byLevel(level, { santai: -0.08, seru: 0.05, gila: 0.25 });
+  return Math.min(SKILL_MAX, Math.max(SKILL_MIN, skill + shift));
+}
 
 export class ContestantBrain implements Pilot {
   private target = -1;

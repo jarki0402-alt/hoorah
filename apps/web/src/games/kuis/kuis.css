@@ -64,6 +64,11 @@
   box-shadow: inset 0 0 0 2px var(--yellow);
 }
 
+.kz-chip.is-level {
+  color: #fff;
+  background: #2a2b30;
+}
+
 .kz-record {
   display: inline-block;
   margin-top: 14px;
@@ -108,6 +113,15 @@
 .kz-pip.is-now {
   background: #ffc928;
   animation: kz-blink 1.1s ease-in-out infinite;
+}
+
+.kz-pip.is-bet:not(.is-done):not(.is-now) {
+  background: #6b3a1c;
+  box-shadow: inset 0 0 0 1px #ff8a3d;
+}
+
+.kz-pip.is-final:not(.is-done):not(.is-now) {
+  background: #ff8a3d;
 }
 
 @keyframes kz-blink {
@@ -286,6 +300,40 @@
 .kz-big.is-cat {
   font-size: 68px;
   color: var(--yellow);
+}
+
+.kz-big.is-banner {
+  font-size: 60px;
+  color: var(--yellow);
+}
+
+.kz-big.is-banner.is-final {
+  color: #ff8a3d;
+}
+
+.kz-bets {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.kz-bet {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 5px 12px;
+  background: #c4c7cc;
+}
+
+.kz-bet.is-b2 {
+  background: var(--yellow);
+}
+
+.kz-bet.is-b3 {
+  background: #ff8a3d;
 }
 
 .kz-sub {
@@ -636,6 +684,10 @@
   color: var(--yellow);
   --stroke: 5px;
   white-space: nowrap;
+}
+
+.kz-burst.is-loss .kz-burst-num {
+  color: #ff5a1f;
 }
 
 .kz-burst-tag {

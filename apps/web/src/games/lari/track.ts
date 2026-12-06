@@ -73,6 +73,9 @@ export interface TrackOptions {
   airTime: number;
   /** Jump apex height of the feet (m). */
   jumpPeak: number;
+  /** Difficulty at the start (0..1) and metres until full difficulty (the match level). */
+  diffStart?: number;
+  diffLen?: number;
 }
 
 /** First obstacle row: about five seconds of free running after the start. */
@@ -118,10 +121,10 @@ export function seededRandom(seed: number): () => number {
   };
 }
 
-/** 0 at the start, 1 from about 2.6 km on (eased). */
-export function difficultyAt(d: number): number {
-  const k = Math.min(1, Math.max(0, d / 2600));
-  return k * (2 - k);
+/** `start` at the start, 1 from `len` metres on (eased); 0 to 1 over 2.6 km by default. */
+export function difficultyAt(d: number, start = 0, len = 2600): number {
+  const k = Math.min(1, Math.max(0, d / len));
+  return start + (1 - start) * k * (2 - k);
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -203,10 +206,15 @@ export class Track {
     return this.nextId++;
   }
 
+  /** Difficulty at distance `d` for this track's level. */
+  diff(d: number): number {
+    return difficultyAt(d, this.opts.diffStart ?? 0, this.opts.diffLen ?? 2600);
+  }
+
   private step(): void {
     const d = this.cursor;
     const v = this.opts.speedAt(d);
-    const diff = difficultyAt(d);
+    const diff = this.diff(d);
     const pattern = this.pick(diff);
     const longLen = pattern === 'long' ? lerp(6, 11, this.rnd()) : 0;
     const need = Math.max(longLen, 1.8);
@@ -350,7 +358,7 @@ export class Track {
   private closeRoof(): void {
     const end = this.roofEnd;
     const v = this.opts.speedAt(end);
-    const diff = difficultyAt(end);
+    const diff = this.diff(end);
     let next = end;
     if (this.rnd() < lerp(0.55, 0.85, diff)) {
       const max = 0.5 * v * this.opts.airTime;

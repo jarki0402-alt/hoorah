@@ -1,33 +1,43 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { submitRecord } from '../common/records';
+import { HARD_IDS } from './bank/hard';
 import {
+  answerWindowMs,
+  bannerFor,
+  betFromFor,
   buildResult,
   computeAwards,
   type KuisEvent,
   KuisMatch,
+  type KuisRules,
   measureAnswerTime,
   PauseClock,
+  RULES,
   rankScores,
   recordKind,
   recordLine,
   SCORING,
   scoreAnswer,
+  slotPlan,
   soloRecord,
   TIMING,
+  warmUpCount,
 } from './logic';
 import { prepareQuestions, QUESTIONS, seededRng, shuffleQuestion } from './questions';
 import { formatNumber, formatSeconds } from './strings';
-import { optionIndex, viewFor } from './views';
+import { betFromAction, optionIndex, viewFor } from './views';
 
 const T0 = 1_000_000;
 const Q_START = T0 + TIMING.startMs + TIMING.introMs;
 
-function setup(ids: number[] = [1, 2], rounds = 3): KuisMatch {
+/** Santai by default: the full 15 s window on every question and no loss on ×1. */
+function setup(ids: number[] = [1, 2], rounds = 3, rules: KuisRules = RULES.santai): KuisMatch {
   return new KuisMatch({
     seed: 42,
     rounds,
     now: T0,
     players: ids.map((id) => ({ id, connected: true })),
+    rules,
   });
 }
 
@@ -41,13 +51,21 @@ function nextPhase(m: KuisMatch, from: number, events: KuisEvent[] = []): number
   throw new Error(`stuck in ${phase}`);
 }
 
+/** Tick through intro and bet phases into the question; returns its server start time. */
+function toQuestion(m: KuisMatch, from: number): number {
+  let t = from;
+  while (m.phase !== 'question') t = nextPhase(m, t);
+  return t;
+}
+
 /** From a fresh match: tick into the first question; returns its server start time. */
 function toFirstQuestion(m: KuisMatch): number {
   m.tick(T0 + TIMING.startMs);
   expect(m.phase).toBe('intro');
   m.tick(Q_START);
-  expect(m.phase).toBe('question');
-  return Q_START;
+  if (m.phase === 'question') return Q_START;
+  expect(m.phase).toBe('bet');
+  return toQuestion(m, Q_START);
 }
 
 const wrongOf = (m: KuisMatch) => (m.question.answer + 1) % 4;
@@ -181,25 +199,37 @@ describe('scoreAnswer', () => {
       base: 500,
       speed: 250,
       streakBonus: 100,
-      doubled: false,
+      bet: 1,
+      penalty: 0,
       total: 850,
       streakAfter: 2,
     });
   });
 
-  it('caps the streak bonus at +300 and doubles once the streak was 3+', () => {
-    expect(scoreAnswer(true, 15_000, 2)).toMatchObject({ streakBonus: 200, doubled: false, total: 700 });
-    expect(scoreAnswer(true, 15_000, 3)).toMatchObject({ streakBonus: 300, doubled: true, total: 1600 });
-    expect(scoreAnswer(true, 0, 3).total).toBe((500 + 500 + 300) * 2);
-    expect(scoreAnswer(true, 0, 12)).toMatchObject({
-      streakBonus: SCORING.streakCap,
-      doubled: true,
-      streakAfter: 13,
-    });
+  it('caps the streak bonus at +300 without doubling (no runaway leader)', () => {
+    expect(scoreAnswer(true, 15_000, 2)).toMatchObject({ streakBonus: 200, total: 700 });
+    expect(scoreAnswer(true, 15_000, 3)).toMatchObject({ streakBonus: 300, total: 800 });
+    expect(scoreAnswer(true, 0, 3).total).toBe(500 + 500 + 300);
+    expect(scoreAnswer(true, 0, 12)).toMatchObject({ streakBonus: SCORING.streakCap, streakAfter: 13 });
+    expect(SCORING.streakStep * (SCORING.streakFull - 1)).toBe(SCORING.streakCap);
+  });
+
+  it('multiplies a correct answer by the bet and scales speed to the round window', () => {
+    expect(scoreAnswer(true, 0, 0, 10_000, 3).total).toBe(3000);
+    expect(scoreAnswer(true, 5000, 1, 10_000, 2)).toMatchObject({ speed: 250, total: 1700, bet: 2 });
+  });
+
+  it('takes the level loss on wrong answers and lost bets, never on a missed ×1', () => {
+    const loss = RULES.seru.loss;
+    expect(scoreAnswer(false, 1000, 4, 15_000, 1, loss)).toMatchObject({ total: -250, penalty: 250 });
+    expect(scoreAnswer(false, null, 4, 15_000, 1, loss)).toMatchObject({ total: 0, penalty: 0 });
+    expect(scoreAnswer(false, null, 0, 15_000, 2, loss)).toMatchObject({ total: -1000, penalty: 1000 });
+    expect(scoreAnswer(false, 900, 0, 15_000, 3, RULES.gila.loss).total).toBe(-2000);
+    expect(scoreAnswer(false, 900, 0, 15_000, 1, RULES.santai.loss).total).toBe(0);
   });
 
   it('scores nothing and resets the streak on wrong or missing answers', () => {
-    expect(scoreAnswer(false, 1000, 5)).toMatchObject({ total: 0, streakAfter: 0, correct: false });
+    expect(scoreAnswer(false, 1000, 5)).toMatchObject({ total: 0, streakAfter: 0, correct: false, bet: 1 });
     expect(scoreAnswer(true, null, 5)).toMatchObject({ total: 0, streakAfter: 0 });
   });
 });
@@ -270,17 +300,32 @@ describe('KuisMatch phases', () => {
     expect(nextPhase(m, revealAt, events)).toBe(revealAt + TIMING.revealMs);
     expect(m.phase).toBe('intro');
     expect(m.round).toBe(1);
-    const q2 = nextPhase(m, revealAt + TIMING.revealMs, events);
+    // The last question is the bet round and "Soal Penentu": a longer intro, then the bet.
+    const betAt = nextPhase(m, revealAt + TIMING.revealMs, events);
+    expect(betAt).toBe(revealAt + TIMING.revealMs + TIMING.bannerIntroMs);
+    expect(m.phase).toBe('bet');
+    const q2 = nextPhase(m, betAt, events);
+    expect(q2).toBe(betAt + TIMING.betMs);
     const r2 = nextPhase(m, q2, events);
     expect(m.phase).toBe('reveal');
     const finalAt = nextPhase(m, r2, events);
     expect(m.phase).toBe('final');
-    expect(finalAt).toBe(r2 + TIMING.revealMs);
+    expect(finalAt).toBe(r2 + TIMING.betRevealMs);
     expect(nextPhase(m, finalAt, events)).toBe(finalAt + TIMING.finalMs);
     expect(m.phase).toBe('ended');
     expect(m.tick(finalAt + 99_999)).toEqual([]);
     const phases = events.filter((e) => e.type === 'phase').map((e) => (e.type === 'phase' ? e.phase : ''));
-    expect(phases).toEqual(['intro', 'question', 'reveal', 'intro', 'question', 'reveal', 'final', 'ended']);
+    expect(phases).toEqual([
+      'intro',
+      'question',
+      'reveal',
+      'intro',
+      'bet',
+      'question',
+      'reveal',
+      'final',
+      'ended',
+    ]);
   });
 
   it('emits tension countdown cues 5..1 once each', () => {
@@ -467,7 +512,7 @@ describe('KuisMatch phases', () => {
     expect(m.answer(2, 1, start + 900, start + 900)).toHaveLength(1);
   });
 
-  it('builds streaks, doubles after three, and resets on a miss', () => {
+  it('builds streaks with a capped bonus and resets on a miss', () => {
     const m = setup([1], 6);
     let now = toFirstQuestion(m);
     const totals: number[] = [];
@@ -477,11 +522,10 @@ describe('KuisMatch phases', () => {
       m.answer(1, opt, now + TIMING.questionMs, now + TIMING.questionMs);
       const revealAt = nextPhase(m, now + TIMING.questionMs);
       totals.push(m.record(1)!.score - before);
-      const introAt = nextPhase(m, revealAt);
-      now = nextPhase(m, introAt);
+      now = toQuestion(m, nextPhase(m, revealAt));
     }
-    // At the limit: 500 + 0 speed + streak bonus; the 4th question (streak 3 before) is doubled.
-    expect(totals).toEqual([500, 600, 700, 1600, 0]);
+    // At the limit: 500 + 0 speed + streak bonus (+100 per step, capped at +300).
+    expect(totals).toEqual([500, 600, 700, 800, 0]);
     expect(m.record(1)!.bestStreak).toBe(4);
     expect(m.record(1)!.streak).toBe(0);
   });
@@ -551,7 +595,7 @@ describe('buildResult', () => {
       }
       const revealAt = nextPhase(m, now + timeMs);
       now = nextPhase(m, revealAt);
-      if (m.phase === 'intro') now = nextPhase(m, now);
+      if (m.phase === 'intro') now = toQuestion(m, now);
     }
     return now;
   }
@@ -650,12 +694,12 @@ describe('viewFor', () => {
       tone: 'good',
       title: 'Benar!',
       big: '+750',
-      chips: ['Benar +500', 'Kecepatan +250'],
+      chips: ['Benar +500', 'Kecepatan +250', 'Paling cepat!'],
       stats: [
         { label: 'Peringkat', value: '1 dari 2' },
         { label: 'Beruntun', value: '1 benar' },
       ],
-      streak: { done: 1, total: 3, label: '2 benar lagi untuk poin dobel!' },
+      streak: { done: 1, total: 4, label: 'Benar lagi: bonus beruntun +100' },
     });
     const bad = viewFor(m, 2, start + 9000);
     expect(bad).toMatchObject({
@@ -663,7 +707,7 @@ describe('viewFor', () => {
       tone: 'bad',
       title: 'Belum tepat',
       big: '+0',
-      streak: { done: 0, total: 3 },
+      streak: { done: 0, total: 4 },
     });
     if (bad?.kind !== 'result') return;
     expect(bad.subtitle).toContain(m.question.options[m.question.answer]!);
@@ -747,7 +791,7 @@ describe('solo score attack', () => {
       m.answer(1, ok ? m.question.answer : wrongOf(m), now + 2000, now + 2000);
       const revealAt = nextPhase(m, now + 2000);
       now = nextPhase(m, revealAt);
-      if (m.phase === 'intro') now = nextPhase(m, now);
+      if (m.phase === 'intro') now = toQuestion(m, now);
     }
     return now;
   }
@@ -821,5 +865,177 @@ describe('solo score attack', () => {
       isNew: true,
     });
     expect(submitRecord('kuis', '10', 100).previous).toBeNull();
+  });
+});
+
+/* ------------------------------------------------------------------ levels, curve and bets */
+
+describe('level curve', () => {
+  const windows = (rules: KuisRules, total: number) =>
+    Array.from({ length: total }, (_, i) => answerWindowMs(rules, i, total));
+
+  it('keeps Santai at 15 s and shrinks Seru 15 to 10 s and Gila 12 to 7 s after the warm-up', () => {
+    expect(new Set(windows(RULES.santai, 10))).toEqual(new Set([15_000]));
+    const seru = windows(RULES.seru, 10);
+    expect(seru.slice(0, warmUpCount(10))).toEqual([15_000, 15_000]);
+    expect(seru[9]).toBe(10_000);
+    const gila = windows(RULES.gila, 10);
+    expect(gila[0]).toBe(12_000);
+    expect(gila[9]).toBe(7000);
+    for (const list of [seru, gila]) {
+      for (let i = 1; i < list.length; i++) expect(list[i]!).toBeLessThanOrEqual(list[i - 1]!);
+    }
+    expect(answerWindowMs(RULES.gila, 0, 1)).toBe(12_000);
+  });
+
+  it('puts the bets in the last third and announces each act', () => {
+    expect(betFromFor(10)).toBe(7);
+    expect(betFromFor(12)).toBe(8);
+    expect(betFromFor(3)).toBe(2);
+    expect(betFromFor(1)).toBe(0);
+    const seru = Array.from({ length: 10 }, (_, i) => bannerFor(RULES.seru, i, 10));
+    expect(seru).toEqual([null, null, 'faster', null, null, null, null, 'bets', null, 'final']);
+    // Santai never shrinks the window, so nothing to announce there.
+    expect(bannerFor(RULES.santai, 2, 10)).toBeNull();
+    expect(bannerFor(RULES.santai, 9, 10)).toBe('final');
+  });
+
+  it('keeps hard questions out of Santai and saves them for the climax on Seru and Gila', () => {
+    expect(new Set(slotPlan(RULES.santai, 10))).toEqual(new Set(['easy']));
+    const seru = slotPlan(RULES.seru, 10);
+    expect(seru.slice(0, 2)).toEqual(['easy', 'easy']);
+    expect(seru.slice(7)).toEqual(['hard', 'hard', 'hard']);
+    const gila = slotPlan(RULES.gila, 10);
+    expect(gila.slice(2, 7).filter((x) => x === 'hard').length).toBeGreaterThan(0);
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const easy = prepareQuestions(seed, 10, QUESTIONS, new Set(), slotPlan(RULES.santai, 10));
+      expect(easy.some((q) => HARD_IDS.has(q.id))).toBe(false);
+      const hard = prepareQuestions(seed, 10, QUESTIONS, new Set(), seru);
+      expect(hard.slice(7).every((q) => HARD_IDS.has(q.id))).toBe(true);
+      expect(hard.slice(0, 2).some((q) => HARD_IDS.has(q.id))).toBe(false);
+    }
+  });
+
+  it('lists only questions that exist in the bank as hard, enough for several climaxes', () => {
+    const ids = new Set(QUESTIONS.map((q) => q.id));
+    for (const id of HARD_IDS) expect(ids.has(id), id).toBe(true);
+    expect(HARD_IDS.size).toBeGreaterThanOrEqual(40);
+  });
+
+  it('closes later Seru questions sooner and rejects answers after the shorter deadline', () => {
+    const m = setup([1], 10, RULES.seru);
+    let now = toFirstQuestion(m);
+    for (let i = 0; i < 9; i++) {
+      m.answer(1, m.question.answer, now + 1000, now + 1000);
+      now = toQuestion(m, nextPhase(m, nextPhase(m, now + 1000)));
+    }
+    expect(m.round).toBe(9);
+    expect(m.limit).toBe(10_000);
+    expect(m.answer(1, m.question.answer, now + 11_000, now + 11_000)).toEqual([]);
+    expect(m.answer(1, m.question.answer, now + 9000, now + 9000)).toHaveLength(1);
+  });
+});
+
+describe('secret bets', () => {
+  /** A Seru match of 3 questions: the third is the bet round and "Soal Penentu". */
+  function toBet(ids = [1, 2]): { m: KuisMatch; at: number } {
+    const m = setup(ids, 3, RULES.seru);
+    let now = toFirstQuestion(m);
+    for (let i = 0; i < 2; i++) {
+      for (const id of ids) m.answer(id, m.question.answer, now + 500, now + 500);
+      now = nextPhase(m, nextPhase(m, now + 500));
+      if (m.phase === 'intro') now = nextPhase(m, now);
+    }
+    expect(m.phase).toBe('bet');
+    return { m, at: now };
+  }
+
+  it('takes one bet per participant, only during the bet phase, and closes early', () => {
+    const { m, at } = toBet();
+    expect(m.finalRound).toBe(true);
+    expect(m.placeBet(1, 3, at + 100)).toEqual([{ type: 'betLocked', playerId: 1 }]);
+    expect(m.placeBet(1, 1, at + 200)).toEqual([]);
+    expect(m.placeBet(9, 2, at + 200)).toEqual([]);
+    expect(m.waitingForBets()).toEqual([2]);
+    expect(m.allBetAt).toBeNull();
+    m.placeBet(2, 2, at + 1000);
+    expect(nextPhase(m, at + 1000)).toBe(at + 1000 + TIMING.betSettleMs);
+    expect(m.phase).toBe('question');
+    expect(m.placeBet(2, 3, at + 2000)).toEqual([]);
+    expect(m.betOf(1)).toBe(3);
+  });
+
+  it('multiplies a won bet, takes a lost one, and never drops a total below zero', () => {
+    const { m, at } = toBet([1, 2, 3]);
+    m.placeBet(1, 3, at + 100);
+    m.placeBet(2, 3, at + 100);
+    const start = nextPhase(m, at + 100);
+    const before = new Map(m.roster.map((r) => [r.id, r.score]));
+    m.answer(1, m.question.answer, start + 1000, start + 1000);
+    m.answer(2, wrongOf(m), start + 1000, start + 1000);
+    // Player 3 bet nothing: plays ×1 and just misses.
+    nextPhase(m, start + 1000);
+    expect(m.phase).toBe('reveal');
+    const o1 = m.outcomes.find((o) => o.playerId === 1)!;
+    const o2 = m.outcomes.find((o) => o.playerId === 2)!;
+    const o3 = m.outcomes.find((o) => o.playerId === 3)!;
+    expect(o1.score).toMatchObject({ correct: true, bet: 3 });
+    expect(o1.score.total % 3).toBe(0);
+    // 2 had ~2.000 points before; Nekat lost on Seru costs 1.500.
+    expect(o2.score.total).toBe(-Math.min(1500, before.get(2)!));
+    expect(m.record(2)!.score).toBe(Math.max(0, before.get(2)! - 1500));
+    expect(o3.score).toMatchObject({ bet: 1, total: 0 });
+    expect(m.record(1)!.betsWon).toBe(1);
+    expect(m.record(2)!.betsLost).toBe(1);
+  });
+
+  it('keeps a score at zero instead of going negative', () => {
+    const m = setup([1], 1, RULES.gila);
+    m.tick(T0 + TIMING.startMs);
+    m.tick(Q_START);
+    expect(m.phase).toBe('bet');
+    m.placeBet(1, 3, Q_START + 10);
+    const start = nextPhase(m, Q_START + 10);
+    m.answer(1, wrongOf(m), start + 500, start + 500);
+    nextPhase(m, start + 500);
+    expect(m.record(1)!.score).toBe(0);
+    expect(m.outcomes[0]!.score).toMatchObject({ total: 0, penalty: 2000, bet: 3 });
+  });
+
+  it('offers the bet on the phone with honest stakes, then locks it secretly', () => {
+    const { m, at } = toBet();
+    const v = viewFor(m, 1, at + 10);
+    expect(v).toMatchObject({ kind: 'choice', title: 'Taruhan · Soal Penentu' });
+    if (v?.kind !== 'choice') return;
+    expect(v.options.map((o) => [o.id, o.label])).toEqual([
+      ['×1', 'Aman: salah −250'],
+      ['×2', 'Yakin: salah −1.000'],
+      ['×3', 'Nekat: salah −1.500'],
+    ]);
+    expect(betFromAction(v.options[2]!.id)).toBe(3);
+    expect(betFromAction('A')).toBeNull();
+    m.placeBet(1, 2, at + 50);
+    expect(viewFor(m, 1, at + 60)).toMatchObject({ kind: 'locked', key: '×2', title: 'Taruhan terkunci!' });
+    const start = nextPhase(m, at + 60);
+    expect(viewFor(m, 1, start + 10)).toMatchObject({ kind: 'choice', title: 'Soal Penentu · ×2' });
+    expect(viewFor(m, 2, start + 10)).toMatchObject({ kind: 'choice', title: 'Soal Penentu · ×1' });
+  });
+
+  it('tells a lost bet and the gap to the winner on the phone', () => {
+    const { m, at } = toBet();
+    m.placeBet(2, 3, at + 10);
+    const start = nextPhase(m, at + 10);
+    m.answer(1, m.question.answer, start + 500, start + 500);
+    m.answer(2, wrongOf(m), start + 500, start + 500);
+    const revealAt = nextPhase(m, start + 500);
+    const bad = viewFor(m, 2, revealAt + 10);
+    expect(bad).toMatchObject({ kind: 'result', tone: 'bad', big: '-1.500' });
+    if (bad?.kind !== 'result') return;
+    expect(bad.chips).toEqual(['Taruhan ×3 hangus −1.500']);
+    nextPhase(m, revealAt);
+    expect(m.phase).toBe('final');
+    const end = viewFor(m, 2, revealAt + 99_000);
+    const gap = m.record(1)!.score - m.record(2)!.score;
+    expect(end).toMatchObject({ tone: 'lose', subtitle: `Kurang ${formatNumber(gap)} poin dari juara` });
   });
 });

@@ -113,6 +113,77 @@
   }
 }
 
+/* Kotak kekuatan: a yellow "+3" lompat badge and an orange perisai badge on the loop. */
+.ld-power {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.ld-power.is-jump {
+  background: var(--yellow);
+  color: var(--ink);
+}
+
+.ld-power.is-jump span {
+  line-height: 1;
+  font-weight: 800;
+}
+
+.ld-power.is-shield {
+  background: #ffe2c9;
+}
+
+.ld-power svg,
+.ld-mini-power svg {
+  width: 62%;
+  height: 62%;
+  fill: var(--orange);
+  stroke: var(--ink);
+  stroke-width: 1.6;
+}
+
+/* A pawn under a perisai: an orange shield badge over its head. */
+.ld-pawn-shield {
+  position: absolute;
+  left: 50%;
+  top: -18%;
+  width: 46%;
+  height: 46%;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: var(--orange);
+  border: 2px solid var(--ink);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.85);
+}
+
+.ld-mini-power {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.ld-mini-power.is-jump {
+  background: var(--yellow);
+  color: var(--ink);
+}
+
+.ld-mini-power.is-shield {
+  background: #ffe2c9;
+}
+
 .ld-pawn-ring {
   position: absolute;
   left: 2%;
@@ -449,6 +520,26 @@
   opacity: 0.9;
 }
 
+/* Two dice (Seru, Gila): side by side, a used die fades. */
+.ld-tray.is-pair {
+  gap: 16px;
+}
+
+.ld-tray.is-pair .ld-die {
+  width: 84px;
+  height: 84px;
+  border-radius: 18px;
+  padding: 11px;
+}
+
+.ld-die.is-spent {
+  opacity: 0.35;
+  transform: scale(0.9);
+  transition:
+    opacity 300ms,
+    transform 300ms;
+}
+
 .ld-die.is-rolling {
   animation: ld-tumble 900ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
 }
@@ -491,6 +582,20 @@
 }
 
 .ld-pip.is-off {
+  background: transparent;
+}
+
+.ld-tray.is-pair .ld-pip {
+  width: 14px;
+  height: 14px;
+}
+
+.ld-tray.is-pair .ld-pip.is-one {
+  width: 21px;
+  height: 21px;
+}
+
+.ld-tray.is-pair .ld-pip.is-off {
   background: transparent;
 }
 

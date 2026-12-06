@@ -33,7 +33,15 @@ import { cpuSkill, isCpu, reportSoloResult, soloOpponents } from '../common/cpu'
 import { GameClock } from '../dapur/clock';
 import { chipOf, endBoard, fillHud, finalBoard, introCard, setupBoard } from './board';
 import type { HudStore } from './hud';
-import { type Dir, type LangkahEvent, type LangkahMatch, netTiming, type PlayerInfo as Seat } from './logic';
+import {
+  type CueKind,
+  type Dir,
+  type LangkahEvent,
+  type LangkahMatch,
+  netTiming,
+  type PlayerInfo as Seat,
+  wantedDir,
+} from './logic';
 import { BabakAnchor, babakClock, type MirrorLink, PUBLISH_MS, toMirror } from './mirror';
 import { type Press, PressQueue } from './presses';
 import { buildResult, pickAwards } from './results';
@@ -90,6 +98,8 @@ export class Director {
   private readonly takeover = new Set<number>();
   /** Each press arrives as a fast frame and a reliable copy: first one wins, in counter order. */
   private readonly presses = new PressQueue();
+  /** Special cue kinds already explained on the main screen this match. */
+  private readonly taught = new Set<CueKind>();
   private titles = new Map<number, string>();
   private awards: GameAward[] = [];
   private result: GameResult | null = null;
@@ -353,7 +363,8 @@ export class Director {
       case 'play':
         this.hud.intro.value = null;
         this.scene.setTags(true);
-        this.hud.shout(STR.go);
+        this.hud.shout(m.isFinal ? STR.finalGo : STR.go);
+        if (m.isFinal && m.babakCount > 1) this.hud.flashBanner(STR.finalBanner);
         this.hud.help.value = m.babak === 0;
         window.setTimeout(() => {
           this.hud.help.value = false;
@@ -364,6 +375,13 @@ export class Director {
         this.sendViews(true);
         return;
       case 'cue': {
+        const kind = m.cues[e.i]?.kind ?? 'step';
+        // The first special cue of the match is explained once on the main screen.
+        if (kind !== 'step' && !this.taught.has(kind)) {
+          this.taught.add(kind);
+          this.hud.flashBanner(kind === 'stop' ? STR.firstStop : STR.firstFlip);
+          this.game.sfx('weker');
+        }
         if (m.stage === 'lift') {
           this.game.sfx('tension');
           this.scene.jolt(0.18);
@@ -380,7 +398,7 @@ export class Director {
         return;
       case 'step': {
         const c = m.cues[e.i];
-        if (c) this.scene.step(e.id, c.dir);
+        if (c) this.scene.step(e.id, wantedDir(c) ?? 'up');
         if (e.i > this.soundCue) {
           this.soundCue = e.i;
           this.beat++;
@@ -388,8 +406,15 @@ export class Director {
         }
         if (e.judge === 'pas' && m.contestants().length <= 6) {
           const s = this.scene.screenOf(e.id);
-          if (s) this.hud.float(STR.pas, s.x, s.y);
+          if (s) this.hud.float(e.held ? STR.held : STR.pas, s.x, s.y);
         }
+        return;
+      }
+      case 'streak': {
+        const p = m.player(e.id);
+        if (p) this.hud.toast(STR.streakToast(p.name, e.n), chipOf(m, e.id) ?? undefined);
+        this.game.sfx('perfect');
+        this.buzz(e.id, [30, 40, 30]);
         return;
       }
       case 'fall': {

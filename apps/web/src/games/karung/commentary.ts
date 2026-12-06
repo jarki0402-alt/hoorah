@@ -12,7 +12,11 @@ export interface TickerLine {
 }
 
 export type CommentEvent =
-  | { type: 'start'; race: number; final: boolean }
+  | { type: 'start'; race: number; final: boolean; bpm?: number }
+  | { type: 'faster'; bpm: number }
+  | { type: 'fall'; name: string }
+  | { type: 'leap'; name: string }
+  | { type: 'restHit'; name: string }
   | { type: 'super'; name: string }
   | { type: 'streak'; name: string; streak: number }
   | { type: 'stumble'; name: string }
@@ -60,7 +64,19 @@ export class Commentator {
   event(e: CommentEvent, t: number): boolean {
     switch (e.type) {
       case 'start':
-        return this.say(e.final ? STR.tickFinal : STR.tickStart(e.race), 3, t);
+        if (e.final) return this.say(STR.tickFinal, 3, t);
+        return this.say(e.bpm ? STR.tickStartFaster(e.race, e.bpm) : STR.tickStart(e.race), 3, t);
+      case 'faster':
+        return this.say(STR.tickFaster(e.bpm), 4, t);
+      case 'fall':
+        return this.say(STR.tickFall(e.name), 3, t);
+      case 'leap':
+        return this.say(STR.tickLeap(e.name), 1, t);
+      case 'restHit':
+        if (t - this.lastStumble < STUMBLE_EVERY_MS) return false;
+        if (!this.say(STR.tickRestHit(e.name), 2, t)) return false;
+        this.lastStumble = t;
+        return true;
       case 'super':
         return this.say(STR.tickSuper(e.name), 1, t);
       case 'streak':

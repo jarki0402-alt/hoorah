@@ -27,6 +27,13 @@ const AWARDS: AwardDef[] = [
     desc: (s) => STR.awardDuelDesc(s.duelsWon),
   },
   {
+    title: STR.awardCards,
+    icon: 'brain',
+    metric: (s) => s.played,
+    min: 2,
+    desc: (s) => STR.awardCardsDesc(s.played),
+  },
+  {
     title: STR.awardLucky,
     icon: 'fire',
     metric: (s) => s.sixes,

@@ -24,7 +24,9 @@ export function padView(
     run.mode === 'sprint'
       ? [
           { label: STR.statScore, value: formatInt(run.scoreOf(r)) },
-          { label: STR.statRank, value: STR.rankOf(rank, run.runners.length) },
+          r.lives !== null
+            ? { label: STR.statLives, value: STR.livesOf(r.lives) }
+            : { label: STR.statRank, value: STR.rankOf(rank, run.runners.length) },
         ]
       : [
           { label: STR.statCoins, value: String(r.coins) },
@@ -44,7 +46,7 @@ export function padView(
     hint: STR.phoneHint,
   };
   if (r.out) {
-    view.banner = STR.phoneOut;
+    view.banner = r.lives === 0 ? STR.phoneLivesOut : STR.phoneOut;
     view.locked = true;
   } else if (banner !== undefined) {
     view.banner = banner;

@@ -11,6 +11,7 @@ import { render } from 'preact';
 import { THUMBS } from '../../controller/thumbs/nyebrang';
 import { svgUrl } from '../../shared/art/svg';
 import { Avatar } from '../../shared/ui';
+import type { Level } from '../common/level';
 import type { MapId } from './lanes';
 import type { MapPick, Mode, SetupStep } from './logic';
 import { MAP_DESC, MAP_NAME, MODE_DESC, MODE_NAME, STR } from './strings';
@@ -55,6 +56,8 @@ export interface HudState {
   round: number;
   rounds: number;
   final: boolean;
+  /** Match level (Santai, Seru, Gila). */
+  difficulty: Level;
   clock: string;
   urgent: boolean;
   level: number;
@@ -71,6 +74,7 @@ const INITIAL: HudState = {
   round: 1,
   rounds: 3,
   final: false,
+  difficulty: 'seru',
   clock: '0:00',
   urgent: false,
   level: 1,
@@ -239,6 +243,7 @@ function HudView({ s }: { s: HudState }) {
         <span class={`nb-chip ${s.final ? 'is-final' : 'is-ghost'}`}>
           {s.final ? STR.finalChip : STR.roundChip(s.round, s.rounds)}
         </span>
+        <span class="nb-chip is-ghost">{STR.levelChip[s.difficulty]}</span>
         <span class={`nb-clock ${s.urgent ? 'is-urgent' : ''}`}>{s.clock}</span>
       </div>
       <div class="nb-cam">

@@ -80,7 +80,7 @@ function source(run: Run, extra: Partial<MirrorSource> = {}): MirrorSource {
     supers: [],
     ticker: null,
     ringStart: m.ringStart,
-    ringPeriod: m.tuning.ringPeriodMs,
+    ringPeriod: m.ringPeriod,
     countLeft: m.phase === 'countdown' ? 3 * m.tuning.countStepMs - (run.t - m.phaseStart) : 0,
     countStep: m.tuning.countStepMs,
     held: false,
@@ -135,7 +135,7 @@ describe('tarik mirror', () => {
     expect(state.tk).toEqual([5, 'Rina', 'menarik kuat!']);
     expect(newSupers(state, 3)).toEqual(supers);
     expect(newSupers(state, 4)).toEqual([]);
-    expect(state.ring).toEqual([run.m.ringStart, run.m.tuning.ringPeriodMs]);
+    expect(state.ring).toEqual([run.m.ringStart, run.m.ringPeriod]);
     expect(mirrorRoster(state, 'red').map((r) => r.id)).toEqual(run.m.roster('red').map((r) => r.id));
   });
 
@@ -209,11 +209,25 @@ describe('tarik mirror', () => {
       { ...good, tk: [1, 'a', 'b'.repeat(201)] },
       { ...good, off: Array.from({ length: 33 }, (_, i) => i) },
       { ...good, hold: 'no' },
+      { ...good, ac: 4 },
+      { ...good, sl: 'wet' },
+      { ...good, sm: 99 },
     ];
     for (const b of bad) expect(applyMirror(b)).toBeNull();
     expect(applyMirror(null)).toBeNull();
     expect(applyMirror([])).toBeNull();
     expect(applyMirror('state')).toBeNull();
+  });
+
+  it('carries the act and the Licin moment, and reads an older Host without them', () => {
+    const run = newRun(2);
+    advance(run, (m) => m.phase === 'pull');
+    const good = JSON.parse(JSON.stringify(toMirror(source(run)))) as Record<string, unknown>;
+    expect(applyMirror({ ...good, ac: 2, sl: 'on', sm: 2 })).toMatchObject({ ac: 2, sl: 'on', sm: 2 });
+    const { ac: _a, sl: _s, sm: _m, ...old } = good;
+    expect(applyMirror(old)).toMatchObject({ ac: 1, sl: 'none', sm: 1 });
+    const on = applyMirror({ ...good, sl: 'on', sm: 2 })!;
+    expect(rebuilt(on).slick).toBe('on');
   });
 
   it('stays well under the packet limit with 8 players', () => {

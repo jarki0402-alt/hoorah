@@ -8,15 +8,20 @@ import {
   type PlayerInfo,
 } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
+import { LEVELS } from '../common/level';
 import { fieldSkills, RunnerBrain } from './brain';
 import {
+  comboMult,
   distanceAt,
   jumpArc,
   jumpGravity,
   jumpShape,
   LANE_EASE_SLOPE,
   LANE_QUEUE,
+  type LariEvent,
   LariRun,
+  LEVEL_RULES,
+  livesFor,
   type Mode,
   parseMode,
   type Runner,
@@ -25,7 +30,7 @@ import {
   timeAtDistance,
 } from './logic';
 import { buildResult, finalRows, pickAwards, soloOutcome } from './results';
-import { type Coin, LOW_LEN, type Obstacle, seededRandom, Track } from './track';
+import { COIN_Y, type Coin, difficultyAt, LOW_LEN, type Obstacle, seededRandom, Track } from './track';
 import { countdownView, padView } from './views';
 
 const DT = 1 / 60;
@@ -565,11 +570,12 @@ describe('coins and modes', () => {
     const { run } = setup('sprint', solo(true), [obstacle('low', 0, 30)]);
     const r = run.runner(1)!;
     r.coins = 4;
+    r.coinPts = 4 * TUNING.coinPoints;
     stepUntil(run, () => run.phase === 'done', 120);
     expect(run.t).toBeCloseTo(90, 1);
     expect(r.stumbles).toBe(1);
-    expect(run.distOf(r)).toBeCloseTo(r.d - TUNING.stumbleCost, 6);
-    expect(run.scoreOf(r)).toBe(Math.round(r.d - TUNING.stumbleCost) + 4 * TUNING.coinPoints);
+    expect(run.distOf(r)).toBeCloseTo(r.d - run.tuning.stumbleCost, 6);
+    expect(run.scoreOf(r)).toBe(Math.round(r.d - run.tuning.stumbleCost) + 4 * TUNING.coinPoints);
     expect(r.place).toBe(1);
   });
 
@@ -638,9 +644,9 @@ describe('coins and modes', () => {
 
   it('shrinks the safe distance over time', () => {
     const { run } = setup('survive', solo(true));
-    expect(run.backLimit()).toBe(TUNING.backStart);
+    expect(run.backLimit()).toBe(run.tuning.backStart);
     run.t = 400;
-    expect(run.backLimit()).toBe(TUNING.backEnd);
+    expect(run.backLimit()).toBe(run.tuning.backEnd);
   });
 });
 
@@ -691,6 +697,7 @@ describe('results', () => {
       { id: 3, cpu: false },
     ]);
     run.runner(1)!.coins = 9;
+    run.runner(1)!.coinPts = 9 * TUNING.coinPoints;
     run.runner(2)!.stumbles = 3;
     stepUntil(run, () => run.phase === 'done', 120);
     const res = buildResult(run, nameOf, []);
@@ -754,5 +761,165 @@ describe('phone views', () => {
     expect(out).toMatchObject({ kind: 'pad', locked: true });
     expect(out.kind === 'pad' && out.banner).toBeTruthy();
     expect(countdownView(3, '#fff')).toMatchObject({ kind: 'countdown', value: '3' });
+  });
+});
+
+describe('match levels', () => {
+  const kinds = (run: LariRun, type: LariEvent['type']) => run.events.filter((e) => e.type === type);
+
+  function onTrack(
+    level: (typeof LEVELS)[number],
+    runners: { id: number; cpu: boolean }[],
+    items: (Obstacle | Coin)[] = [],
+    lives = 0,
+  ): LariRun {
+    const track = openTrack();
+    for (const it of items) {
+      if ('kind' in it) track.obstacles.push(it);
+      else track.coins.push(it);
+    }
+    track.obstacles.sort((a, b) => a.d - b.d);
+    track.coins.sort((a, b) => a.d - b.d);
+    const run = new LariRun({ mode: 'sprint', runners, seed: 1, track, level, lives });
+    run.start();
+    return run;
+  }
+
+  it('starts faster and harder from Santai to Gila', () => {
+    const [santai, seru, gila] = LEVELS.map(
+      (level) => new LariRun({ mode: 'sprint', runners: solo(false), seed: 3, level }),
+    );
+    expect(seru!.speed).toBeGreaterThan(santai!.speed);
+    expect(gila!.speed).toBeGreaterThan(seru!.speed);
+    expect(santai!.track.diff(0)).toBe(0);
+    expect(seru!.track.diff(0)).toBeCloseTo(0.25, 6);
+    expect(gila!.track.diff(0)).toBeCloseTo(0.45, 6);
+  });
+
+  it('reaches full difficulty within a Gila Sprint, not in Santai', () => {
+    const covered = (level: (typeof LEVELS)[number]) => {
+      const t0 = LEVEL_RULES[level].startT;
+      return distanceAt(t0 + TUNING.sprintSeconds) - distanceAt(t0);
+    };
+    const g = LEVEL_RULES.gila;
+    expect(difficultyAt(covered('gila'), g.diffStart, g.diffLen)).toBeGreaterThan(0.98);
+    const s = LEVEL_RULES.seru;
+    expect(difficultyAt(covered('seru'), s.diffStart, s.diffLen)).toBeGreaterThan(0.8);
+    expect(difficultyAt(covered('santai'))).toBeLessThan(0.7);
+  });
+
+  it('keeps the relay wait and never judges tighter than 80 ms', () => {
+    for (const level of LEVELS) {
+      const run = new LariRun({ mode: 'survive', runners: solo(false), seed: 1, level });
+      expect(run.tuning.hitGrace).toBe(TUNING.hitGrace);
+      expect(run.tuning.maxLag).toBe(TUNING.maxLag);
+      expect(run.tuning.lateOk).toBeGreaterThanOrEqual(0.08);
+      expect(run.tuning.coyote).toBeGreaterThanOrEqual(0.08);
+    }
+  });
+
+  it('closes the Bertahan back line faster on harder levels', () => {
+    const at = (level: (typeof LEVELS)[number], t: number) => {
+      const run = new LariRun({ mode: 'survive', runners: solo(false), seed: 1, level });
+      run.t = t;
+      return run.backLimit();
+    };
+    for (const t of [0, 60, 150]) {
+      expect(at('seru', t)).toBeLessThan(at('santai', t));
+      expect(at('gila', t)).toBeLessThan(at('seru', t));
+    }
+  });
+
+  it('gives lives only to one person against the computer in a Gila Sprint', () => {
+    expect(livesFor('gila', 'sprint', 1, 4)).toBe(3);
+    expect(livesFor('gila', 'sprint', 2, 0)).toBe(0);
+    expect(livesFor('gila', 'survive', 1, 4)).toBe(0);
+    expect(livesFor('seru', 'sprint', 1, 4)).toBe(0);
+  });
+
+  it('ends a solo Sprint early when the lives run out', () => {
+    const wide = [30, 70, 110].map((d) => obstacle('low', 0, d, 0.7, 3));
+    const run = onTrack(
+      'gila',
+      [
+        { id: 1, cpu: false },
+        { id: -1, cpu: true },
+      ],
+      wide,
+      3,
+    );
+    const r = run.runner(1)!;
+    expect(r.lives).toBe(3);
+    expect(run.runner(-1)!.lives).toBeNull();
+    stepUntil(run, () => run.phase === 'done', 60);
+    expect(r.stumbles).toBe(3);
+    expect(r.lives).toBe(0);
+    expect(r.out).toBe(true);
+    expect(run.phase).toBe('done');
+    expect(run.t).toBeLessThan(30);
+    expect(kinds(run, 'life').map((e) => (e.type === 'life' ? e.left : -1))).toEqual([2, 1, 0]);
+  });
+
+  it('never spends lives while the computer covers a dropped phone', () => {
+    const run = onTrack('gila', [{ id: 1, cpu: false }], [obstacle('low', 0, 30, 0.7, 3)], 3);
+    run.setTakeover(1, true);
+    seconds(run, 6);
+    const r = run.runner(1)!;
+    expect(r.stumbles).toBe(1);
+    expect(r.lives).toBe(3);
+  });
+
+  it('doubles coins after a streak and breaks the streak on a stumble', () => {
+    const coins: Coin[] = Array.from({ length: 12 }, (_, i) => ({
+      id: 500 + i,
+      lane: 0,
+      d: 8 + i * 2,
+      y: COIN_Y,
+      taken: false,
+    }));
+    const run = onTrack('seru', solo(true), [...coins, obstacle('low', 0, 50, 0.7, 3)]);
+    const r = run.runner(1)!;
+    stepUntil(run, () => r.coins >= 12, 10);
+    expect(r.coins).toBe(12);
+    expect(comboMult(9)).toBe(1);
+    expect(comboMult(10)).toBe(2);
+    expect(comboMult(99)).toBe(TUNING.comboMax);
+    // Nine coins at 5, then three at 10.
+    expect(r.coinPts).toBe(9 * TUNING.coinPoints + 3 * 2 * TUNING.coinPoints);
+    expect(kinds(run, 'combo')).toEqual([{ type: 'combo', id: 1, mult: 2 }]);
+    stepUntil(run, () => r.stumbles > 0, 10);
+    expect(r.combo).toBe(0);
+    expect(kinds(run, 'comboLost')).toEqual([{ type: 'comboLost', id: 1, mult: 2 }]);
+  });
+
+  it('calls a jump in the last moment a close call, an early one not', () => {
+    const late = onTrack('seru', solo(false), [obstacle('low', 0, 20)]);
+    const a = late.runner(1)!;
+    stepUntil(late, () => a.d >= 20 - LOW_LEN / 2 - late.tuning.bodyHalf - a.speed * 0.04, 5);
+    late.act(a, 'jump');
+    seconds(late, 1);
+    expect(a.stumbles).toBe(0);
+    expect(kinds(late, 'close')).toHaveLength(1);
+    expect(a.closes).toBe(1);
+
+    const early = onTrack('seru', solo(false), [obstacle('low', 0, 20)]);
+    const b = early.runner(1)!;
+    stepUntil(early, () => b.d >= 20 - b.speed * 0.3, 5);
+    early.act(b, 'jump');
+    seconds(early, 1);
+    expect(b.stumbles).toBe(0);
+    expect(kinds(early, 'close')).toHaveLength(0);
+  });
+
+  it('does not call a press that was early but slow over the relay a close call', () => {
+    const run = onTrack('seru', solo(false), [obstacle('low', 0, 20)]);
+    const r = run.runner(1)!;
+    stepUntil(run, () => r.pending !== null, 5);
+    // Pressed 0.4 s before it arrived (capped at maxLag): well before the touch.
+    run.act(r, 'jump', 0.4);
+    seconds(run, 1);
+    expect(r.stumbles).toBe(0);
+    expect(kinds(run, 'dodge')).toHaveLength(1);
+    expect(kinds(run, 'close')).toHaveLength(0);
   });
 });

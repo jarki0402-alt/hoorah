@@ -20,7 +20,7 @@ import {
   WORLD_H,
   WORLD_W,
 } from './layout';
-import { BITES, type Swing, swingOffset } from './logic';
+import { biteStage, type Swing, swingOffset } from './logic';
 import {
   BG_KEY,
   BODY_BOX,
@@ -42,6 +42,8 @@ export interface LaneModel {
   color: string;
   connected: boolean;
   bites: number;
+  /** Bites that finish this round's kerupuk. */
+  need: number;
   swing: Swing;
   finished: boolean;
   /** Choking until this game time (0 = not choking). */
@@ -302,13 +304,13 @@ export class KerupukScene extends Phaser.Scene {
 
       // Kerupuk.
       a.jolt *= 0.86;
-      if (l.finished || l.bites >= BITES) {
+      if (l.finished || l.bites >= l.need) {
         a.ker.setVisible(false);
         // A short leftover string end swinging.
         const ex = a.x + dx * 0.3;
         g.lineBetween(a.x, a.anchorY, ex, a.anchorY + 26 * u);
       } else {
-        const tex = Math.min(BITES - 1, l.bites);
+        const tex = biteStage(l.bites, l.need);
         if (tex !== a.kerTex) {
           a.kerTex = tex;
           a.ker.setTexture(kerupukKey(tex));

@@ -138,36 +138,150 @@ export function symbolLayout(
   }));
 }
 
+/** A wrong number for a decoy tile: any 1..9 but `answer`; `near` leans on answer ± 1 (a slip). */
+function wrongNumber(answer: number, near: boolean, rnd: () => number): number {
+  if (near && rnd() < 0.5) {
+    const side = rnd() < 0.5 ? -1 : 1;
+    const n = answer + side;
+    if (n >= 1 && n <= 9) return n;
+    return answer - side;
+  }
+  let n = 1 + Math.floor(rnd() * 9);
+  if (n === answer) n = (n % 9) + 1;
+  return n;
+}
+
+/** Faces where exactly the tiles in `targets` carry `answer`; `near` fills the rest with near misses. */
 export function numberLayout(
   faces: TileFace[],
   answer: number,
   targets: number[],
   rnd: () => number,
+  near = false,
 ): TileFace[] {
   const set = new Set(targets);
+  return faces.map((f, i) =>
+    set.has(i) ? { ...f, number: answer } : { ...f, number: wrongNumber(answer, near, rnd) },
+  );
+}
+
+/** Decoys of each kind in a combined call: the right number in the wrong colour, and the reverse. */
+export const MIX_DECOYS = 4;
+
+/**
+ * Combined call (Campur): exactly the `targets` carry both `color` and `answer`. Some other tiles
+ * carry only the colour and some only the number, so half a reading is not enough.
+ */
+export function mixLayout(
+  faces: TileFace[],
+  color: ColorId,
+  answer: number,
+  targets: number[],
+  rnd: () => number,
+): TileFace[] {
+  const set = new Set(targets);
+  const others = COLOR_IDS.filter((c) => c !== color);
+  const rest = shuffle(
+    faces.map((_, i) => i).filter((i) => !set.has(i)),
+    rnd,
+  );
+  const numberOnly = new Set(rest.slice(0, MIX_DECOYS));
+  const colorOnly = new Set(rest.slice(MIX_DECOYS, MIX_DECOYS * 2));
   return faces.map((f, i) => {
-    if (set.has(i)) return { ...f, number: answer };
-    let n = 1 + Math.floor(rnd() * 9);
-    if (n === answer) n = (n % 9) + 1;
-    return { ...f, number: n };
+    if (set.has(i)) return { ...f, color, number: answer };
+    if (numberOnly.has(i)) return { ...f, color: others[Math.floor(rnd() * others.length)]!, number: answer };
+    if (colorOnly.has(i)) return { ...f, color, number: wrongNumber(answer, true, rnd) };
+    const c = COLOR_IDS[Math.floor(rnd() * COLOR_IDS.length)]!;
+    return {
+      ...f,
+      color: c,
+      number: c === color ? wrongNumber(answer, true, rnd) : 1 + Math.floor(rnd() * 9),
+    };
   });
 }
 
+export type Op = '+' | '-' | '×' | ':';
+
+/** A sum on the main screen: terms joined by operators (× and : before + and -), answer 1..9. */
 export interface Sum {
-  a: number;
-  b: number;
-  op: '+' | '-';
+  terms: number[];
+  ops: Op[];
   answer: number;
 }
 
-/** A sum for call `k` (0-based): additions first, then a subtraction; answers 2..9. */
-export function makeSum(k: number, rnd: () => number): Sum {
-  if (k >= 2) {
-    const answer = 2 + Math.floor(rnd() * 6);
-    const b = 1 + Math.floor(rnd() * (9 - answer));
-    return { a: answer + b, b, op: '-', answer };
+/** The value of a sum, × and : first. */
+export function evalSum(terms: readonly number[], ops: readonly Op[]): number {
+  const vals = [terms[0]!];
+  const adds: Op[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]!;
+    const t = terms[i + 1]!;
+    if (op === '×') vals[vals.length - 1]! *= t;
+    else if (op === ':') vals[vals.length - 1]! /= t;
+    else {
+      vals.push(t);
+      adds.push(op);
+    }
   }
-  const answer = 3 + Math.floor(rnd() * 7);
-  const a = 1 + Math.floor(rnd() * (answer - 1));
-  return { a, b: answer - a, op: '+', answer };
+  let v = vals[0]!;
+  for (let i = 0; i < adds.length; i++) v = adds[i] === '+' ? v + vals[i + 1]! : v - vals[i + 1]!;
+  return v;
+}
+
+/** Hardest sum step (`makeSum`). */
+export const SUM_STEPS = 8;
+
+const int = (rnd: () => number, lo: number, hi: number) => lo + Math.floor(rnd() * (hi - lo + 1));
+
+/**
+ * A sum of difficulty `step` (0 easiest .. 7 hardest); the answer is always 2..9, a single tile digit.
+ * 0: 4 + 3. 1: 8 - 3. 2: 14 - 7. 3: 35 - 28. 4: 14 + 7 - 13. 5: 4 × 5 - 13. 6: 42 : 7. 7: 7 × 8 - 49.
+ */
+export function makeSum(step: number, rnd: () => number): Sum {
+  const k = Math.max(0, Math.min(SUM_STEPS - 1, Math.floor(step)));
+  switch (k) {
+    case 0: {
+      const answer = int(rnd, 3, 9);
+      const a = int(rnd, 1, answer - 1);
+      return { terms: [a, answer - a], ops: ['+'], answer };
+    }
+    case 1: {
+      const answer = int(rnd, 2, 7);
+      const b = int(rnd, 1, 9 - answer);
+      return { terms: [answer + b, b], ops: ['-'], answer };
+    }
+    case 2: {
+      const answer = int(rnd, 2, 9);
+      const b = int(rnd, Math.max(3, 11 - answer), 9);
+      return { terms: [answer + b, b], ops: ['-'], answer };
+    }
+    case 3: {
+      const answer = int(rnd, 2, 9);
+      const b = int(rnd, 12, 39);
+      return { terms: [b + answer, b], ops: ['-'], answer };
+    }
+    case 4: {
+      const answer = int(rnd, 2, 9);
+      const a = int(rnd, 10, 19);
+      const b = int(rnd, 2, 9);
+      return { terms: [a, b, a + b - answer], ops: ['+', '-'], answer };
+    }
+    case 5: {
+      const answer = int(rnd, 2, 8);
+      const a = int(rnd, 3, 6);
+      const b = int(rnd, 3, 6);
+      return { terms: [a, b, a * b - answer], ops: ['×', '-'], answer };
+    }
+    case 6: {
+      const answer = int(rnd, 2, 9);
+      const b = int(rnd, Math.max(3, Math.ceil(12 / answer)), 9);
+      return { terms: [answer * b, b], ops: [':'], answer };
+    }
+    default: {
+      const answer = int(rnd, 2, 9);
+      const a = int(rnd, 6, 9);
+      const b = int(rnd, 6, 9);
+      return { terms: [a, b, a * b - answer], ops: ['×', '-'], answer };
+    }
+  }
 }

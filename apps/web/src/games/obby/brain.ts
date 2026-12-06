@@ -8,7 +8,8 @@
 import { rotY } from '../../shared/kotak/math';
 import type { Body, KotakSim } from '../../shared/kotak/sim';
 import { poseAt } from '../../shared/kotak/solids';
-import { bySkill } from '../common/cpu';
+import { bySkill, SKILL_MAX, SKILL_MIN } from '../common/cpu';
+import { byLevel, type Level } from '../common/level';
 import type { RoutePoint } from './course';
 import type { ObbyMatch, Pilot } from './logic';
 
@@ -20,6 +21,12 @@ export interface PilotInput {
 
 /** Skill for a seat whose phone dropped: steady, not sharp. */
 export const TAKEOVER_SKILL = 0.5;
+
+/** The solo opponents' skill on a level: a little gentler on Santai, clearly sharper on Gila. */
+export function levelSkill(skill: number, level: Level): number {
+  const shift = byLevel(level, { santai: -0.08, seru: 0.05, gila: 0.25 });
+  return Math.min(SKILL_MAX, Math.max(SKILL_MIN, skill + shift));
+}
 
 export class RunnerBrain implements Pilot {
   private idx = 0;

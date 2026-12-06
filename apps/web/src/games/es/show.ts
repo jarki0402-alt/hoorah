@@ -16,8 +16,8 @@ const SPLASH_MS = 450;
 export type ShowEvent =
   | { k: 'launch' }
   | { k: 'hit'; at: Vec; speed: number }
-  /** `by` bumped the skater off; `crack` = drifted off with the broken rim. */
-  | { k: 'fall'; id: number; by: number | null; crack: boolean; at: Vec }
+  /** `by` bumped the skater off; `crack` = drifted off with the broken rim; `hole` = into the hole. */
+  | { k: 'fall'; id: number; by: number | null; crack: boolean; hole: boolean; at: Vec }
   | { k: 'nearMiss'; id: number; gap: number }
   /** The last one standing of a round. */
   | { k: 'win'; id: number }
@@ -59,6 +59,7 @@ export function showEvent(e: ShowEvent, t: ShowTarget): void {
       const by = e.by !== null ? t.chip(e.by) : null;
       if (by) t.hud.toast(STR.pushedOff(by.name, who.name), who);
       else if (e.crack) t.hud.toast(STR.crackToast(who.name), who);
+      else if (e.hole) t.hud.toast(STR.holeToast(who.name), who);
       else t.hud.toast(STR.fallToast(who.name), who);
       return;
     }

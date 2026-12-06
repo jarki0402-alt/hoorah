@@ -4,8 +4,15 @@
  * Pure and deterministic: time comes in as arguments and randomness from a seeded generator,
  * so the whole game can be replayed in tests. Durations live here too, because the next phase
  * starts when the main screen's animation of the previous one is over.
+ *
+ * Levels (PRD 6.6): Santai is the classic game. Seru and Gila turn the phone into a secret hand:
+ * up to two kartu rahasia (from kotak kejutan, and free from the second turn on), one of which
+ * may be played before rolling (Maju 3, Dorong lawan 3, Perisai ular, Lempar lagi, and Tukar posisi
+ * on Gila only); and two dice are thrown, the roller picking which one walks. With a full hand a
+ * kotak kejutan turns back into a random event card, so hoarding has a price.
  */
 import { u16Delta } from '@hoorah/protocol';
+import type { Level } from '../common/level';
 import { type Board, type BoardSize, cellDistance, type Jump, makeBoard } from './board';
 
 /* ------------------------------------------------------------------ timing (ms) */
@@ -25,6 +32,20 @@ export const DUEL_RESULT_MS = 2000;
 export const FINALE_MS = 5200;
 /** The duel loser slides back this many squares. */
 export const DUEL_BACK = 3;
+/** Two dice thrown: time to pick one after they settle (then the better one walks). */
+export const CHOOSE_MS = 9000;
+/** Picking who a card hits. */
+export const TARGET_MS = 9000;
+/** A played card on the main screen before it takes effect. */
+export const PLAY_MS = 2400;
+/** Roll window while holding kartu rahasia (more to think about than a bare roll). */
+export const HAND_ROLL_MS = 12_000;
+/** Kartu rahasia a player can hold. */
+export const HAND_MAX = 2;
+/** Squares moved by Maju and Dorong. */
+export const HAND_STEPS = 3;
+/** Most hops a swap animates (the token sweeps across the board in a few big hops). */
+const SWAP_HOPS = 6;
 /** Taps per second a human can plausibly reach; anything above is dropped. */
 export const MAX_TAP_RATE = 16;
 /** A single input frame can't carry more taps than this (stale counters resync instead). */
@@ -52,7 +73,8 @@ export function jumpMs(board: Board, j: Jump): number {
 
 /* ------------------------------------------------------------------ cards */
 
-export type CardId =
+/** Kotak kejutan event cards: they act at once. */
+export type EventCardId =
   | 'ojek'
   | 'layangan'
   | 'sepeda'
@@ -63,6 +85,11 @@ export type CardId =
   | 'tidur'
   | 'bot';
 
+/** Kartu rahasia (Seru, Gila): held on the phone, played before rolling. */
+export type HandCardId = 'maju' | 'dorong' | 'perisai' | 'ulang' | 'tukar';
+
+export type CardId = EventCardId | HandCardId;
+
 export type CardEffect =
   | { kind: 'move'; steps: number }
   | { kind: 'again' }
@@ -70,7 +97,7 @@ export type CardEffect =
   | { kind: 'shield' };
 
 /** One deck: three steps forward cards (+9), three back (-6), an extra roll, a skip and a shield. */
-export const CARDS: Record<CardId, CardEffect> = {
+export const CARDS: Record<EventCardId, CardEffect> = {
   ojek: { kind: 'move', steps: 3 },
   layangan: { kind: 'move', steps: 2 },
   sepeda: { kind: 'move', steps: 4 },
@@ -82,7 +109,98 @@ export const CARDS: Record<CardId, CardEffect> = {
   bot: { kind: 'shield' },
 };
 
-export const DECK = Object.keys(CARDS) as CardId[];
+export const DECK = Object.keys(CARDS) as EventCardId[];
+
+export const HAND_CARDS: readonly HandCardId[] = ['maju', 'dorong', 'perisai', 'ulang', 'tukar'];
+export const ALL_CARDS: readonly CardId[] = [...DECK, ...HAND_CARDS];
+
+export function isHandCard(c: CardId): c is HandCardId {
+  return (HAND_CARDS as readonly string[]).includes(c);
+}
+
+/** Cards played on someone else. */
+export function needsTarget(c: HandCardId): boolean {
+  return c === 'dorong' || c === 'tukar';
+}
+
+/* ------------------------------------------------------------------ levels */
+
+export interface UlarRules {
+  /** Two dice per roll, the roller picks one. */
+  twoDice: boolean;
+  /** Kartu rahasia on the phone. */
+  hand: boolean;
+  /** Turns between free cards, the first on a player's second turn (0 = none). */
+  drawEvery: number;
+  /** The bag the kartu rahasia come from (Tukar posisi only on Gila). */
+  bag: readonly HandCardId[];
+}
+
+export function rulesFor(level: Level): UlarRules {
+  if (level === 'santai') return { twoDice: false, hand: false, drawEvery: 0, bag: [] };
+  if (level === 'seru') {
+    return {
+      twoDice: true,
+      hand: true,
+      drawEvery: 3,
+      bag: ['maju', 'maju', 'maju', 'dorong', 'dorong', 'dorong', 'perisai', 'perisai', 'ulang', 'ulang'],
+    };
+  }
+  return {
+    twoDice: true,
+    hand: true,
+    drawEvery: 2,
+    bag: [
+      'maju',
+      'maju',
+      'dorong',
+      'dorong',
+      'dorong',
+      'perisai',
+      'perisai',
+      'ulang',
+      'ulang',
+      'tukar',
+      'tukar',
+    ],
+  };
+}
+
+/** Where a walk of `steps` squares from `from` ends: hops, the bounce at the last square, a jump. */
+export interface Walk {
+  path: number[];
+  landed: number;
+  bounced: boolean;
+  jump: Jump | null;
+  /** A snake that could not bite (shield). */
+  blocked: Jump | null;
+  to: number;
+}
+
+/** Pure walk on a board (no state changes): what a move of `steps` would do. */
+export function walk(board: Board, from: number, steps: number, shield: boolean): Walk {
+  const last = board.size;
+  const path: number[] = [];
+  let at = from;
+  let dir = steps >= 0 ? 1 : -1;
+  let bounced = false;
+  for (let k = 0; k < Math.abs(steps); k++) {
+    if (dir > 0 && at === last) {
+      dir = -1;
+      bounced = true;
+    }
+    if (dir < 0 && at === 1) break;
+    at += dir;
+    path.push(at);
+  }
+  let jump = board.jumpAt.get(at) ?? null;
+  let blocked: Jump | null = null;
+  if (jump?.kind === 'snake' && shield) {
+    blocked = jump;
+    jump = null;
+  }
+  return { path, landed: at, bounced, jump, blocked, to: jump ? jump.to : at };
+}
 
 /* ------------------------------------------------------------------ rng */
 
@@ -160,6 +278,8 @@ export interface PlayerStats {
   duelsLost: number;
   /** Snake bites stopped by the boots card. */
   blocked: number;
+  /** Kartu rahasia played. */
+  played: number;
 }
 
 export interface PlayerState {
@@ -170,6 +290,10 @@ export interface PlayerState {
   shield: boolean;
   /** Overslept: the next turn is skipped. */
   skip: boolean;
+  /** Kartu rahasia held (Seru, Gila), shown only on this player's phone. */
+  hand: HandCardId[];
+  /** Own turns begun (for the free card every few turns). */
+  turns: number;
   stats: PlayerStats;
 }
 
@@ -212,6 +336,12 @@ export interface Duel {
 export type Phase =
   | 'intro'
   | 'roll'
+  /** Two dice settled: the roller picks one. */
+  | 'choose'
+  /** A card that hits someone: the player picks who. */
+  | 'target'
+  /** A kartu rahasia is shown on the main screen before it acts. */
+  | 'play'
   | 'move'
   | 'card'
   | 'skip'
@@ -231,6 +361,11 @@ export type UlarEvent =
   | { type: 'skip'; playerId: number }
   | { type: 'move'; plan: MovePlan; auto: boolean }
   | { type: 'card'; playerId: number; card: CardId }
+  | { type: 'choose'; playerId: number; dice: [number, number]; auto: boolean }
+  | { type: 'draw'; playerId: number; card: HandCardId; from: 'turn' | 'square' }
+  | { type: 'target'; playerId: number; card: HandCardId; targets: number[] }
+  | { type: 'play'; playerId: number; card: HandCardId; target: number | null }
+  | { type: 'resume'; playerId: number }
   | { type: 'duelIntro'; duel: Duel }
   | { type: 'duelStart'; duel: Duel }
   | { type: 'duelEnd'; duel: Duel }
@@ -253,6 +388,8 @@ export interface UlarOptions {
   seed: number;
   /** Replaces the seeded generator (tests force dice with it). Returns [0, 1). */
   rng?: () => number;
+  /** Difficulty level; Santai (the classic game) when left out. */
+  level?: Level;
 }
 
 function emptyStats(id: number): PlayerStats {
@@ -268,6 +405,7 @@ function emptyStats(id: number): PlayerStats {
     duelsWon: 0,
     duelsLost: 0,
     blocked: 0,
+    played: 0,
   };
 }
 
@@ -276,6 +414,8 @@ function emptyStats(id: number): PlayerStats {
 export class UlarLogic {
   readonly board: Board;
   readonly size: BoardSize;
+  readonly level: Level;
+  readonly rules: UlarRules;
   readonly maxRounds: number;
   readonly players = new Map<number, PlayerState>();
   /** Turn order (join order); late joiners are appended. */
@@ -284,13 +424,25 @@ export class UlarLogic {
   phase: Phase = 'intro';
   /** When the current timed phase ends (game ms). */
   until: number;
-  /** Roll phase: when the dice roll by themselves. */
+  /** Roll, choose and target phases: when the choice is made automatically. */
   deadline = 0;
+  /** Length of the current timed choice (for the timer ring). */
+  window = ROLL_MS;
+  /** Two dice of the current roll (Seru, Gila), null otherwise. */
+  pair: [number, number] | null = null;
+  /** When the current pair was thrown (the dice settle DICE_MS later). */
+  pairAt = 0;
+  /** A kartu rahasia was played this roll (one per roll). */
+  cardUsed = false;
+  /** The card waiting for a target (hand slot). */
+  aiming: { slot: number; card: HandCardId; targets: number[] } | null = null;
+  /** The card being shown before it acts. */
+  play: { playerId: number; card: HandCardId; target: number | null } | null = null;
   current: number | null = null;
   /** 1-based; 0 during the intro. */
   round = 0;
   plan: MovePlan | null = null;
-  card: { playerId: number; id: CardId } | null = null;
+  card: { playerId: number; id: EventCardId } | null = null;
   duel: Duel | null = null;
   winner: number | null = null;
   endReason: EndReason | null = null;
@@ -298,15 +450,23 @@ export class UlarLogic {
   private turnIdx = -1;
   private extraRoll = false;
   private planSeq = 0;
-  private deck: CardId[] = [];
+  private deck: EventCardId[] = [];
+  private bag: HandCardId[] = [];
+  /** A card's move is running: afterwards the same player rolls (no new turn). */
+  private resume = false;
   private readonly rng: () => number;
+  /** Kartu rahasia shuffle: its own stream, so the dice stay the same whatever the cards do. */
+  private readonly cardRng: () => number;
   private readonly lastTaps = new Map<number, number>();
   private events: UlarEvent[] = [];
 
   constructor(opts: UlarOptions) {
     this.size = opts.size;
     this.board = makeBoard(opts.size);
+    this.level = opts.level ?? 'santai';
+    this.rules = rulesFor(this.level);
     this.rng = opts.rng ?? makeRng(opts.seed);
+    this.cardRng = makeRng((opts.seed ^ 0x5bd1e995) >>> 0);
     for (const r of opts.roster) this.addPlayer(r);
     this.maxRounds = maxRoundsFor(opts.size, Math.max(1, this.order.length));
     this.until = opts.now + INTRO_MS;
@@ -366,6 +526,76 @@ export class UlarLogic {
     return true;
   }
 
+  /** Two dice thrown: the roller walks with `die` (one of the pair). */
+  choose(id: number, die: number, now: number): boolean {
+    if (this.phase !== 'choose' || id !== this.current || !this.pair?.includes(die)) return false;
+    this.walkWith(die, now, false);
+    return true;
+  }
+
+  /** What walking `steps` squares would do for a player now (their shield counts). */
+  preview(id: number, steps: number): Walk {
+    const p = this.players.get(id)!;
+    return walk(this.board, p.pos, steps, p.shield);
+  }
+
+  /** Players a card could hit, the one furthest ahead first. */
+  targetsFor(id: number, card: HandCardId): number[] {
+    const me = this.players.get(id);
+    if (!me || !needsTarget(card)) return [];
+    return this.order
+      .map((oid) => this.players.get(oid)!)
+      .filter((o) => o.id !== id && o.connected && o.pos < this.last)
+      .filter((o) => (card === 'dorong' ? o.pos > 1 : o.pos !== me.pos))
+      .sort((a, b) => b.pos - a.pos)
+      .map((o) => o.id);
+  }
+
+  /** Hand slots the current player may play right now. */
+  playable(id: number): number[] {
+    const p = this.players.get(id);
+    if (!p || this.phase !== 'roll' || id !== this.current || this.cardUsed) return [];
+    return p.hand.flatMap((c, i) => (needsTarget(c) && !this.targetsFor(id, c).length ? [] : [i]));
+  }
+
+  /** Play the kartu rahasia in hand slot `slot` before rolling. */
+  playCard(id: number, slot: number, now: number): boolean {
+    if (!this.playable(id).includes(slot)) return false;
+    const card = this.players.get(id)!.hand[slot]!;
+    if (!needsTarget(card)) {
+      this.startPlay(id, slot, null, now);
+      return true;
+    }
+    const targets = this.targetsFor(id, card);
+    if (targets.length === 1) {
+      this.startPlay(id, slot, targets[0]!, now);
+      return true;
+    }
+    this.aiming = { slot, card, targets };
+    this.phase = 'target';
+    this.window = TARGET_MS;
+    this.deadline = now + TARGET_MS;
+    this.until = this.deadline;
+    this.emit({ type: 'target', playerId: id, card, targets });
+    return true;
+  }
+
+  /** The player picks who the aimed card hits. */
+  pickTarget(id: number, target: number, now: number): boolean {
+    const a = this.aiming;
+    if (this.phase !== 'target' || id !== this.current || !a || !a.targets.includes(target)) return false;
+    this.startPlay(id, a.slot, target, now);
+    return true;
+  }
+
+  /** Back out of aiming: the card stays in hand and the roll continues. */
+  cancelTarget(id: number, now: number): boolean {
+    if (this.phase !== 'target' || id !== this.current) return false;
+    this.aiming = null;
+    this.resumeRoll(now);
+    return true;
+  }
+
   /**
    * One binary input frame: `counter` is the phone's cumulative u16 tap counter. Taps count only
    * for the two duelists during the duel window, capped at a human tap rate.
@@ -406,8 +636,13 @@ export class UlarLogic {
   }
 
   /** Put cards on top of the deck; the last one is drawn first (tests and demos). */
-  stackDeck(cards: readonly CardId[]): void {
+  stackDeck(cards: readonly EventCardId[]): void {
     this.deck.push(...cards);
+  }
+
+  /** Put kartu rahasia on top of the bag; the last one is drawn first (tests and demos). */
+  stackBag(cards: readonly HandCardId[]): void {
+    this.bag.push(...cards);
   }
 
   /** Remember a counter without scoring it (frames that arrive while paused). */
@@ -425,7 +660,9 @@ export class UlarLogic {
       this.nextTurn(now);
       return;
     }
-    if (this.phase === 'roll' && this.current !== null && !this.players.get(this.current)?.connected) {
+    const gone = this.current !== null && !this.players.get(this.current)?.connected;
+    if ((this.phase === 'roll' || this.phase === 'target') && gone) {
+      this.aiming = null;
       this.extraRoll = false;
       this.nextTurn(now);
     }
@@ -447,6 +684,21 @@ export class UlarLogic {
       case 'roll':
         if (now < this.deadline) return false;
         this.doRoll(Math.max(this.deadline, now - CATCH_UP_MS), true);
+        return true;
+      case 'choose':
+        if (now < this.deadline) return false;
+        this.walkWith(this.bestDie(), Math.max(this.deadline, now - CATCH_UP_MS), true);
+        return true;
+      case 'target': {
+        if (now < this.deadline) return false;
+        // Time's up: the card goes to the first target (the one furthest ahead).
+        const a = this.aiming!;
+        this.startPlay(this.current!, a.slot, a.targets[0]!, at);
+        return true;
+      }
+      case 'play':
+        if (now < this.until) return false;
+        this.applyPlay(at);
         return true;
       case 'move':
         if (now < this.until) return false;
@@ -495,6 +747,8 @@ export class UlarLogic {
       connected: r.connected,
       shield: false,
       skip: false,
+      hand: [],
+      turns: 0,
       stats: emptyStats(r.id),
     });
     this.order.push(r.id);
@@ -551,54 +805,191 @@ export class UlarLogic {
   }
 
   private beginTurn(id: number, now: number, extra: boolean): void {
+    const p = this.players.get(id)!;
     this.current = id;
-    this.phase = 'roll';
-    this.deadline = now + ROLL_MS;
-    this.until = this.deadline;
     this.plan = null;
     this.card = null;
     this.duel = null;
+    this.pair = null;
+    this.play = null;
+    this.aiming = null;
+    this.cardUsed = false;
     this.emit({ type: 'turn', playerId: id, extra });
+    if (this.rules.hand && !extra) {
+      p.turns++;
+      // The first roll is a plain one; the free cards start on the second turn.
+      const n = this.rules.drawEvery;
+      if (n > 0 && p.turns >= 2 && (p.turns - 2) % n === 0) this.giveCard(id, 'turn');
+    }
+    this.openRoll(now);
+  }
+
+  /** The roll window: longer while holding kartu rahasia to think about. */
+  private openRoll(now: number): void {
+    const p = this.players.get(this.current!)!;
+    this.phase = 'roll';
+    this.window = this.rules.hand && p.hand.length && !this.cardUsed ? HAND_ROLL_MS : ROLL_MS;
+    this.deadline = now + this.window;
+    this.until = this.deadline;
+  }
+
+  /** A card's effect is over: the same player rolls now. */
+  private resumeRoll(now: number): void {
+    this.openRoll(now);
+    this.emit({ type: 'resume', playerId: this.current! });
   }
 
   private doRoll(now: number, auto: boolean): void {
     const id = this.current!;
     const p = this.players.get(id)!;
-    const dice = 1 + Math.floor(this.rng() * 6);
+    const die = () => 1 + Math.floor(this.rng() * 6);
     p.stats.rolls++;
-    if (dice === 6) p.stats.sixes++;
-    this.startMove(id, dice, 'dice', now, auto);
+    if (!this.rules.twoDice) {
+      const dice = die();
+      if (dice === 6) p.stats.sixes++;
+      this.startMove(id, dice, 'dice', now, auto);
+      return;
+    }
+    const pair: [number, number] = [die(), die()];
+    p.stats.sixes += pair.filter((v) => v === 6).length;
+    this.pair = pair;
+    this.pairAt = now;
+    if (pair[0] === pair[1]) {
+      // Doubles: nothing to choose.
+      this.startMove(id, pair[0], 'dice', now, auto);
+      return;
+    }
+    this.phase = 'choose';
+    this.window = CHOOSE_MS;
+    this.deadline = now + DICE_MS + CHOOSE_MS;
+    this.until = this.deadline;
+    this.emit({ type: 'choose', playerId: id, dice: pair, auto });
+  }
+
+  /** The die of the pair that ends furthest ahead (the automatic choice); ties take the bigger die. */
+  bestDie(): number {
+    const [a, b] = this.pair ?? [1, 1];
+    const id = this.current!;
+    const ta = this.preview(id, a).to;
+    const tb = this.preview(id, b).to;
+    return ta > tb || (ta === tb && a >= b) ? a : b;
+  }
+
+  /** Walk with the chosen die: the hops wait for the dice to settle on the main screen. */
+  private walkWith(die: number, now: number, auto: boolean): void {
+    const lead = Math.max(260, this.pairAt + DICE_MS - now);
+    this.startMove(this.current!, die, 'dice', now, auto, lead);
+  }
+
+  /** A free kartu rahasia, if the hand has room. */
+  private giveCard(id: number, from: 'turn' | 'square'): boolean {
+    const p = this.players.get(id)!;
+    if (!this.rules.hand || p.hand.length >= HAND_MAX) return false;
+    if (this.bag.length === 0) {
+      this.bag = [...this.rules.bag];
+      for (let i = this.bag.length - 1; i > 0; i--) {
+        const j = Math.floor(this.cardRng() * (i + 1));
+        [this.bag[i], this.bag[j]] = [this.bag[j]!, this.bag[i]!];
+      }
+    }
+    const card = this.bag.pop()!;
+    p.hand.push(card);
+    this.emit({ type: 'draw', playerId: id, card, from });
+    return true;
+  }
+
+  private startPlay(id: number, slot: number, target: number | null, now: number): void {
+    const p = this.players.get(id)!;
+    const card = p.hand.splice(slot, 1)[0]!;
+    p.stats.played++;
+    this.cardUsed = true;
+    this.aiming = null;
+    this.play = { playerId: id, card, target };
+    this.phase = 'play';
+    this.until = now + PLAY_MS;
+    this.emit({ type: 'play', playerId: id, card, target });
+  }
+
+  private applyPlay(now: number): void {
+    const { playerId, card, target } = this.play!;
+    const p = this.players.get(playerId)!;
+    switch (card) {
+      case 'maju':
+        this.resume = true;
+        this.startMove(playerId, HAND_STEPS, 'card', now);
+        return;
+      case 'dorong':
+        this.resume = true;
+        this.startMove(target!, -HAND_STEPS, 'card', now);
+        return;
+      case 'tukar':
+        this.resume = true;
+        this.swap(playerId, target!, now);
+        return;
+      case 'perisai':
+        p.shield = true;
+        break;
+      case 'ulang':
+        this.extraRoll = true;
+        break;
+    }
+    this.resumeRoll(now);
+  }
+
+  /** Two tokens trade squares in a few big hops (no ladder or snake: both squares are resting spots). */
+  private swap(a: number, b: number, now: number): void {
+    const pa = this.players.get(a)!;
+    const pb = this.players.get(b)!;
+    const fa = pa.pos;
+    const fb = pb.pos;
+    const sweep = (from: number, to: number): number[] => {
+      const n = Math.max(1, Math.min(SWAP_HOPS, Math.abs(to - from)));
+      return Array.from({ length: n }, (_, i) => Math.round(from + ((to - from) * (i + 1)) / n));
+    };
+    pa.pos = fb;
+    pb.pos = fa;
+    const hopStart = now + 260;
+    const plan = (id: number, from: number, to: number): MovePlan => {
+      const path = sweep(from, to);
+      const end = hopStart + path.length * HOP_MS + LAND_MS;
+      return {
+        id: ++this.planSeq,
+        playerId: id,
+        kind: 'card',
+        from,
+        dice: null,
+        path,
+        landed: to,
+        bounced: false,
+        jump: null,
+        blocked: null,
+        to,
+        start: now,
+        hopStart,
+        jumpStart: end - LAND_MS,
+        end,
+      };
+    };
+    const mine = plan(a, fa, fb);
+    const theirs = plan(b, fb, fa);
+    this.plan = mine;
+    this.phase = 'move';
+    this.until = Math.max(mine.end, theirs.end);
+    this.emit({ type: 'move', plan: mine, auto: false });
+    this.emit({ type: 'move', plan: theirs, auto: false });
   }
 
   /* ---------------------------------------------------------------- moves */
 
   /** Plan a move of `steps` squares (negative = backwards) and apply it to the player's square. */
-  planMove(id: number, steps: number, kind: MoveKind, now: number): MovePlan {
+  planMove(id: number, steps: number, kind: MoveKind, now: number, lead?: number): MovePlan {
     const p = this.players.get(id)!;
     const from = p.pos;
-    const path: number[] = [];
-    let at = from;
-    let dir = steps >= 0 ? 1 : -1;
-    let bounced = false;
-    for (let k = 0; k < Math.abs(steps); k++) {
-      if (dir > 0 && at === this.last) {
-        dir = -1;
-        bounced = true;
-      }
-      if (dir < 0 && at === 1) break;
-      at += dir;
-      path.push(at);
-    }
-    const landed = at;
-    let jump = this.board.jumpAt.get(landed) ?? null;
-    let blocked: Jump | null = null;
-    if (jump?.kind === 'snake' && p.shield) {
+    const { path, landed, bounced, jump, blocked, to } = walk(this.board, from, steps, p.shield);
+    if (blocked) {
       p.shield = false;
       p.stats.blocked++;
-      blocked = jump;
-      jump = null;
     }
-    const to = jump ? jump.to : landed;
     if (jump?.kind === 'ladder') {
       p.stats.ladders++;
       p.stats.climbed += jump.to - jump.from;
@@ -607,8 +998,7 @@ export class UlarLogic {
       p.stats.fell += jump.from - jump.to;
     }
     p.pos = to;
-    const lead = kind === 'dice' ? DICE_MS : 260;
-    const hopStart = now + lead;
+    const hopStart = now + (lead ?? (kind === 'dice' ? DICE_MS : 260));
     const hopsEnd = hopStart + path.length * HOP_MS;
     const jumpStart = hopsEnd + (jump || blocked ? LAND_MS : 0);
     const end = jumpStart + (jump ? jumpMs(this.board, jump) : 0) + LAND_MS;
@@ -631,8 +1021,15 @@ export class UlarLogic {
     };
   }
 
-  private startMove(id: number, steps: number, kind: MoveKind, now: number, auto = false): void {
-    const plan = this.planMove(id, steps, kind, now);
+  private startMove(
+    id: number,
+    steps: number,
+    kind: MoveKind,
+    now: number,
+    auto = false,
+    lead?: number,
+  ): void {
+    const plan = this.planMove(id, steps, kind, now, lead);
     this.plan = plan;
     this.phase = 'move';
     this.until = plan.end;
@@ -642,6 +1039,17 @@ export class UlarLogic {
   private afterMove(now: number): void {
     const plan = this.plan!;
     const mover = this.current!;
+    if (this.resume) {
+      // A kartu rahasia moved someone: the card player still rolls (or has just won).
+      this.resume = false;
+      if (this.players.get(mover)!.pos === this.last) {
+        this.winner = mover;
+        this.finish(now, 'finish');
+        return;
+      }
+      this.resumeRoll(now);
+      return;
+    }
     if (plan.kind === 'duel') {
       this.endTurn(now);
       return;
@@ -653,6 +1061,11 @@ export class UlarLogic {
       return;
     }
     if (plan.kind === 'dice' && !plan.jump && this.board.surprises.includes(plan.landed)) {
+      // Seru, Gila: a kartu rahasia while the hand has room, else the random event as usual.
+      if (this.giveCard(mover, 'square')) {
+        this.checkDuel(now);
+        return;
+      }
       this.drawCard(mover, now);
       return;
     }
@@ -765,6 +1178,7 @@ export class UlarLogic {
     if (reason === 'cap') this.winner = this.leader();
     this.endReason = reason;
     this.extraRoll = false;
+    this.resume = false;
     this.phase = 'finale';
     this.until = now + FINALE_MS;
     this.emit({ type: 'finale', winner: this.winner, reason });

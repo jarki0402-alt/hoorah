@@ -464,15 +464,41 @@
   box-shadow: inset 0 0 0 6px #2f7d39;
 }
 
+.ul-dice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
 .ul-die {
   width: 104px;
   height: 104px;
   filter: drop-shadow(0 6px 0 rgba(0, 0, 0, 0.28));
+  transition:
+    opacity 300ms,
+    transform 300ms;
 }
 
 .ul-turn.is-side .ul-die {
   width: 120px;
   height: 120px;
+}
+
+/* Two dice (Seru, Gila): a little smaller, the one not walked with fades. */
+.ul-dice-box.is-pair .ul-die {
+  width: 84px;
+  height: 84px;
+}
+
+.ul-turn.is-side .ul-dice-box.is-pair .ul-die {
+  width: 96px;
+  height: 96px;
+}
+
+.ul-die.is-dim {
+  opacity: 0.35;
+  transform: scale(0.86);
 }
 
 .ul-die svg {
@@ -657,6 +683,10 @@
 
 .ul-badge.is-skip {
   background: #b9e2f0;
+}
+
+.ul-badge.is-cards {
+  background: #ffd23f;
 }
 
 .ul-pbar {

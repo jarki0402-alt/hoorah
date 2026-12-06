@@ -6,6 +6,10 @@
  *
  * Paths: breadth-first search over the cells the ghost can float through (everything but walls
  * and the exit), recomputed a few times a second.
+ *
+ * Computer residents (`?demo=N` only, never in a real session): `ResidentBrain` walks to the
+ * keys, the fuse and the exit, sweeps its flashlight as it goes, shines on a ghost it spots and
+ * runs from one that gets too close.
  */
 import { bySkill } from '../common/cpu';
 import { angleDiff, lineOfSight } from './light';
@@ -19,8 +23,18 @@ function passable(m: HauntMap, x: number, y: number): boolean {
   return t !== Tile.Wall && t !== Tile.Exit;
 }
 
-/** Next cell centre on a shortest path from (sx, sy) to (tx, ty), or null when unreachable. */
-export function nextStep(m: HauntMap, sx: number, sy: number, tx: number, ty: number): Pt | null {
+/**
+ * Next cell on a shortest path from (sx, sy) to (tx, ty), or null when unreachable. `pass` says
+ * which cells the walker may enter (the ghost's by default).
+ */
+export function nextStep(
+  m: HauntMap,
+  sx: number,
+  sy: number,
+  tx: number,
+  ty: number,
+  pass: (x: number, y: number) => boolean = (x, y) => passable(m, x, y),
+): Pt | null {
   const start = sy * COLS + sx;
   const goal = ty * COLS + tx;
   if (start === goal) return { x: tx, y: ty };
@@ -42,7 +56,7 @@ export function nextStep(m: HauntMap, sx: number, sy: number, tx: number, ty: nu
       const ny = cy + dy;
       if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
       const ni = ny * COLS + nx;
-      if (prev[ni] !== -1 || !passable(m, nx, ny)) continue;
+      if (prev[ni] !== -1 || !pass(nx, ny)) continue;
       prev[ni] = cur;
       queue.push(ni);
     }
@@ -204,5 +218,176 @@ export class GhostBrain {
       }
     });
     if (best >= 0) w.slam(best);
+  }
+}
+
+/* ------------------------------------------------------------------ computer residents */
+
+/** What a resident's phone would send this frame: the stick and whether run is held. */
+export interface ResidentStick {
+  x: number;
+  y: number;
+  run: boolean;
+}
+
+const STILL: ResidentStick = { x: 0, y: 0, run: false };
+/** How far a computer resident notices the ghost (tiles, in line of sight). */
+const SENSE_D = 5;
+/** Closer than this it runs; between this and SENSE_D it turns its light on the ghost. */
+const FLEE_D = 1.9;
+/** Stick length while facing the ghost: just over the dead zone, so it turns and barely steps. */
+const FACE_PUSH = 0.22;
+/** Flashlight sweep either side of the walking direction (radians). */
+const SWEEP = 0.38;
+const RESIDENT_REPATH_S = 0.35;
+
+/** Cells a resident can walk into right now (furniture, trees, the fuse box, shut doors block). */
+export function walkable(w: HauntWorld, x: number, y: number): boolean {
+  const t = tileAt(w.map, x, y);
+  if (t === Tile.Wall || t === Tile.Prop || t === Tile.Tree || t === Tile.Fuse) return false;
+  if (t === Tile.Exit) return w.exitOpen;
+  if (t === Tile.Door) return !w.isShut(x, y);
+  return true;
+}
+
+export class ResidentBrain {
+  private t: number;
+  private readonly sweepHz: number;
+  private waypoint: Pt | null = null;
+  private repath = 0;
+  private stuck = 0;
+  private dodge = 0;
+  private dodgeAngle = 0;
+  private lastPos: Pt | null = null;
+
+  /** `order` spreads several computer residents over different keys. */
+  constructor(
+    readonly id: number,
+    private readonly order: number,
+    private readonly rnd: () => number = Math.random,
+  ) {
+    this.t = rnd() * 10;
+    this.sweepHz = 0.55 + rnd() * 0.45;
+  }
+
+  update(w: HauntWorld, dt: number): ResidentStick {
+    const r = w.resident(this.id);
+    if (!r || r.state === 'out') return STILL;
+    this.t += dt;
+    if (r.state === 'fly') return this.drift(w, r);
+
+    const g = w.ghost;
+    const gd = Math.hypot(g.x - r.x, g.y - r.y);
+    const seen = gd < SENSE_D && g.silau <= 0 && lineOfSight(w.sight(), r.x, r.y, g.x, g.y);
+    if (seen && gd < FLEE_D) return this.flee(w, r, Math.atan2(r.y - g.y, r.x - g.x));
+    if (seen && w.shining(r)) {
+      const d = Math.max(1e-3, gd);
+      return { x: ((g.x - r.x) / d) * FACE_PUSH, y: ((g.y - r.y) / d) * FACE_PUSH, run: false };
+    }
+
+    if (this.dodge > 0) {
+      this.dodge -= dt;
+      return { x: Math.cos(this.dodgeAngle), y: Math.sin(this.dodgeAngle), run: false };
+    }
+    const goal = this.goal(w, r);
+    if (!goal) return STILL;
+    const cx = Math.floor(r.x);
+    const cy = Math.floor(r.y);
+    if (cx === goal.x && cy === goal.y) {
+      // Arrived (the fuse): settle on the cell centre and stay to charge it.
+      this.lastPos = null;
+      const dx = goal.x + 0.5 - r.x;
+      const dy = goal.y + 0.5 - r.y;
+      return Math.hypot(dx, dy) < 0.2 ? STILL : { x: dx * 2, y: dy * 2, run: false };
+    }
+    if (this.isStuck(r, dt)) {
+      this.dodge = 0.45;
+      this.dodgeAngle = this.rnd() * Math.PI * 2;
+      this.waypoint = null;
+      return STILL;
+    }
+    this.repath -= dt;
+    if (this.repath <= 0 || !this.waypoint || (this.waypoint.x === cx && this.waypoint.y === cy)) {
+      this.repath = RESIDENT_REPATH_S;
+      this.waypoint = nextStep(w.map, cx, cy, goal.x, goal.y, (x, y) => walkable(w, x, y));
+    }
+    const wp = this.waypoint;
+    if (!wp) return STILL;
+    const heading = Math.atan2(wp.y + 0.5 - r.y, wp.x + 0.5 - r.x);
+    const a = heading + Math.sin(this.t * this.sweepHz * Math.PI * 2) * SWEEP;
+    return { x: Math.cos(a), y: Math.sin(a), run: w.exitOpen };
+  }
+
+  /** Where to go: a key (spread over residents), the fuse, then the exit once it opens. */
+  private goal(w: HauntWorld, r: Resident): Pt | null {
+    if (w.exitOpen) return this.nearest(r, w.map.exits);
+    const keys = w.keys
+      .filter((k) => !k.taken)
+      .sort((a, b) => Math.hypot(a.x - r.x, a.y - r.y) - Math.hypot(b.x - r.x, b.y - r.y));
+    const fuseFirst = !w.fuseOn && this.order % 3 === 2;
+    if (keys.length && !fuseFirst) return keys[this.order % keys.length] ?? null;
+    if (!w.fuseOn) return this.fuseSpot(w, r);
+    return keys[0] ?? null;
+  }
+
+  private nearest(r: Resident, pts: readonly Pt[]): Pt | null {
+    let best: Pt | null = null;
+    let bestD = Number.POSITIVE_INFINITY;
+    for (const p of pts) {
+      const d = Math.hypot(p.x + 0.5 - r.x, p.y + 0.5 - r.y);
+      if (d < bestD) {
+        best = p;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  /** The walkable cell beside the fuse box nearest this resident. */
+  private fuseSpot(w: HauntWorld, r: Resident): Pt | null {
+    const f = w.map.fuse;
+    const around: Pt[] = [];
+    for (const [dx, dy] of [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ] as const)
+      if (walkable(w, f.x + dx, f.y + dy)) around.push({ x: f.x + dx, y: f.y + dy });
+    return this.nearest(r, around);
+  }
+
+  /** Away from the ghost, turning off a wall toward the most open side. */
+  private flee(w: HauntWorld, r: Resident, away: number): ResidentStick {
+    this.waypoint = null;
+    for (const turn of [0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8]) {
+      const a = away + turn;
+      if (walkable(w, Math.floor(r.x + Math.cos(a) * 0.8), Math.floor(r.y + Math.sin(a) * 0.8)))
+        return { x: Math.cos(a), y: Math.sin(a), run: true };
+    }
+    return { x: Math.cos(away), y: Math.sin(away), run: true };
+  }
+
+  /** A caught resident's firefly circles the ghost, lighting it up for the others. */
+  private drift(w: HauntWorld, r: Resident): ResidentStick {
+    const g = w.ghost;
+    const tx = g.x + Math.cos(this.t * 1.3 + this.order) * 1.6;
+    const ty = g.y + Math.sin(this.t * 1.3 + this.order) * 1.6;
+    const d = Math.hypot(tx - r.x, ty - r.y);
+    if (d < 0.3) return STILL;
+    const k = Math.min(1, d) / d;
+    return { x: (tx - r.x) * k, y: (ty - r.y) * k, run: false };
+  }
+
+  /** Pushing but not getting anywhere for a while (a corner, a slammed door). */
+  private isStuck(r: Resident, dt: number): boolean {
+    const last = this.lastPos;
+    this.lastPos = { x: r.x, y: r.y };
+    if (!last) return false;
+    if (Math.hypot(r.x - last.x, r.y - last.y) < 0.6 * dt) this.stuck += dt;
+    else this.stuck = Math.max(0, this.stuck - dt);
+    if (this.stuck < 0.8) return false;
+    this.stuck = 0;
+    return true;
   }
 }

@@ -197,3 +197,20 @@ export const REMOTE = {
   farEndTitle: 'Sambungan berakhir',
   retry: 'Coba lagi',
 };
+
+/** Tingkat (difficulty) picker on the detail page and the Gila unlock on the results page. */
+export const LEVEL = {
+  title: 'Tingkat',
+  name: { santai: 'Santai', seru: 'Seru', gila: 'Gila' },
+  desc: {
+    santai: 'Buat pemula dan anak',
+    seru: 'Tantangan pas',
+    gila: 'Hanya untuk yang jago',
+  },
+  lockedHint: 'Selesaikan Seru untuk membuka',
+  locked: 'Tingkat Gila terkunci. Selesaikan dulu di tingkat Seru.',
+  chip: (name: string) => `Tingkat ${name}`,
+  unlocked: 'Tingkat Gila terbuka!',
+  unlockedSub: 'Tingkat Seru sudah tamat. Siap dengan yang lebih sulit?',
+  tryGila: 'Coba Gila',
+} as const;

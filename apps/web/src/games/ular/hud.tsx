@@ -29,6 +29,8 @@ export interface HudPlayer extends PlayerCard {
   offline: boolean;
   shield: boolean;
   skip: boolean;
+  /** Kartu rahasia held (the count only, never which). */
+  cards: number;
 }
 
 export interface HudModel {
@@ -46,6 +48,8 @@ export interface HudModel {
   hint: string;
   /** Show the auto-roll timer ring. */
   timer: boolean;
+  /** Two dice per roll (Seru, Gila). */
+  twoDice: boolean;
 }
 
 export type Banner =
@@ -57,6 +61,10 @@ export interface CardModel {
   key: number;
   who: PlayerCard;
   id: CardId;
+  /** A kartu rahasia played from the hand (not a kotak kejutan). */
+  played?: boolean;
+  /** Who the played card hits. */
+  target?: PlayerCard | null;
 }
 
 export interface DuelModel {
@@ -126,6 +134,7 @@ export class HudStore {
     empty: '',
     hint: '',
     timer: false,
+    twoDice: false,
   });
   readonly banner = signal<Banner | null>(null);
   readonly card = signal<CardModel | null>(null);
@@ -135,16 +144,18 @@ export class HudStore {
   readonly paused = signal(false);
 
   readonly tokens = new Map<number, HTMLDivElement>();
-  die: HTMLDivElement | null = null;
-  pips: SVGGElement | null = null;
+  /** The dice elements (the second only with two dice). */
+  readonly dies: (HTMLDivElement | null)[] = [null, null];
+  readonly pips: (SVGGElement | null)[] = [null, null];
   ring: SVGCircleElement | null = null;
   ringText: HTMLSpanElement | null = null;
   duelBar: HTMLDivElement | null = null;
   duelCount: HTMLDivElement | null = null;
 
   private readonly tokenState = new Map<number, TokenState>();
-  private face = -1;
-  private rolling: boolean | null = null;
+  private faces = [-1, -1];
+  private rolls: (boolean | null)[] = [null, null];
+  private dims: (boolean | null)[] = [null, null];
   private ringFrac = -1;
   private ringSecs = -1;
   private duelFrac = -1;
@@ -212,14 +223,29 @@ export class HudStore {
 
   /** face 0 = blank die ("?"). */
   setDie(face: number, rolling: boolean): void {
-    if (this.pips && face !== this.face) {
-      this.face = face;
-      this.pips.innerHTML = face > 0 ? diePips(face) : '';
-      this.die?.classList.toggle('is-blank', face === 0);
-    }
-    if (this.die && rolling !== this.rolling) {
-      this.rolling = rolling;
-      this.die.classList.toggle('is-rolling', rolling);
+    this.setDice([face], rolling, null);
+  }
+
+  /** One face per die (0 = blank); with two dice `pick` = the die walked with (the other fades). */
+  setDice(faces: readonly number[], rolling: boolean, pick: number | null): void {
+    for (let i = 0; i < this.dies.length; i++) {
+      const die = this.dies[i];
+      const pips = this.pips[i];
+      const face = faces[i] ?? 0;
+      if (pips && face !== this.faces[i]) {
+        this.faces[i] = face;
+        pips.innerHTML = face > 0 ? diePips(face) : '';
+        die?.classList.toggle('is-blank', face === 0);
+      }
+      if (die && rolling !== this.rolls[i]) {
+        this.rolls[i] = rolling;
+        die.classList.toggle('is-rolling', rolling);
+      }
+      const dim = pick !== null && pick !== i;
+      if (die && dim !== this.dims[i]) {
+        this.dims[i] = dim;
+        die.classList.toggle('is-dim', dim);
+      }
     }
   }
 
@@ -250,8 +276,9 @@ export class HudStore {
 
   /** Forget cached DOM values after a remount. */
   resetFrame(): void {
-    this.face = -1;
-    this.rolling = null;
+    this.faces = [-1, -1];
+    this.rolls = [null, null];
+    this.dims = [null, null];
     this.ringFrac = -1;
     this.ringSecs = -1;
     this.duelFrac = -1;
@@ -339,8 +366,8 @@ function CardOverlay({ store }: { store: HudStore }) {
   const t = CARD_TEXT[c.id];
   return (
     <div class="ul-overlay">
-      <div key={c.key} class={`ul-card ${t.good ? 'is-good' : 'is-bad'}`}>
-        <div class="ul-card-eyebrow">{STR.cardEyebrow}</div>
+      <div key={c.key} class={`ul-card ${t.good ? 'is-good' : 'is-bad'}${c.played ? ' is-played' : ''}`}>
+        <div class="ul-card-eyebrow">{c.played ? STR.playedEyebrow : STR.cardEyebrow}</div>
         <div class="ul-card-who">
           <Avatar look={c.who.look} ring={c.who.color} size={40} />
           <span>{c.who.name}</span>
@@ -348,6 +375,12 @@ function CardOverlay({ store }: { store: HudStore }) {
         <div class="display ul-card-title">{t.title}</div>
         <div class="ul-card-text">{t.text}</div>
         <div class="display ul-card-effect">{t.effect}</div>
+        {c.target && (
+          <div class="ul-card-who ul-card-target">
+            <Avatar look={c.target.look} ring={c.target.color} size={34} face="sad" />
+            <span>{STR.playedTarget(c.target.name)}</span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -418,6 +451,32 @@ function DuelOverlay({ store }: { store: HudStore }) {
   );
 }
 
+function Die({ store, index }: { store: HudStore; index: number }) {
+  return (
+    <div
+      class="ul-die is-blank"
+      ref={(el) => {
+        store.dies[index] = el;
+        store.resetFrame();
+      }}
+    >
+      <svg viewBox="0 0 100 100" aria-hidden="true">
+        <rect x="4" y="4" width="92" height="92" rx="20" fill="#FFFFFF" stroke="#111214" stroke-width="5" />
+        <text x="50" y="68" text-anchor="middle" class="ul-die-q">
+          ?
+        </text>
+        <g
+          fill="#E2543A"
+          ref={(el) => {
+            store.pips[index] = el;
+            store.resetFrame();
+          }}
+        />
+      </svg>
+    </div>
+  );
+}
+
 function TurnPanel({ store }: { store: HudStore }) {
   const m = store.model.value;
   const L = store.layout.value;
@@ -450,36 +509,10 @@ function TurnPanel({ store }: { store: HudStore }) {
         )}
         <div class="ul-hint">{m.hint}</div>
       </div>
-      <div class="ul-dice-box">
-        <div
-          class="ul-die is-blank"
-          ref={(el) => {
-            store.die = el;
-            store.resetFrame();
-          }}
-        >
-          <svg viewBox="0 0 100 100" aria-hidden="true">
-            <rect
-              x="4"
-              y="4"
-              width="92"
-              height="92"
-              rx="20"
-              fill="#FFFFFF"
-              stroke="#111214"
-              stroke-width="5"
-            />
-            <text x="50" y="68" text-anchor="middle" class="ul-die-q">
-              ?
-            </text>
-            <g
-              fill="#E2543A"
-              ref={(el) => {
-                store.pips = el;
-                store.resetFrame();
-              }}
-            />
-          </svg>
+      <div class={`ul-dice-box${m.twoDice ? ' is-pair' : ''}`}>
+        <div class="ul-dice">
+          <Die store={store} index={0} />
+          {m.twoDice && <Die store={store} index={1} />}
         </div>
         <div class={`ul-timer ${m.timer ? '' : 'is-hidden'}`}>
           <svg viewBox="0 0 48 48" aria-hidden="true">
@@ -538,6 +571,7 @@ function PlayersPanel({ store }: { store: HudStore }) {
               <span>{p.offline ? STR.offline : p.pos === m.size ? STR.finishSquare : STR.square(p.pos)}</span>
               {p.shield && <span class="ul-badge is-shield">{STR.badgeShield}</span>}
               {p.skip && <span class="ul-badge is-skip">{STR.badgeSkip}</span>}
+              {p.cards > 0 && <span class="ul-badge is-cards">{STR.badgeCards(p.cards)}</span>}
             </div>
             <div class="ul-pbar">
               <i style={{ width: `${Math.round((p.pos / m.size) * 100)}%` }} />

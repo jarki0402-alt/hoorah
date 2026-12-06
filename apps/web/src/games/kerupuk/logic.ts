@@ -8,12 +8,21 @@
  * outside it makes the player choke for a moment. Each bite speeds the swing up and narrows the
  * zone. The first player to finish the kerupuk ends the round; otherwise the time cap does and
  * whoever ate most wins it.
+ *
+ * Difficulty (PRD 6.6, `TUNING`): later rounds start faster with a bigger kerupuk; Seru and Gila
+ * narrow the zone and choke longer; on Gila gusts of wind change the swing speed at its turning
+ * points; on Seru and Gila a PAS bite makes the leading rival's kerupuk wobble (swing faster) for
+ * a moment. Every swing change is a new (start, period) pair, so phones and far screens still draw
+ * the kerupuk as a pure function of time; earlier swings are kept to judge late presses.
  */
+import { LEVEL_DEFAULT, type Level } from '../common/level';
 
 /* ------------------------------------------------------------------ Tuning */
 
-/** Bites that finish one kerupuk. */
+/** Bites that finish one kerupuk on Santai, and the number of drawn bite stages. */
 export const BITES = 7;
+/** The biggest kerupuk any level serves. */
+export const MAX_BITES = 10;
 /** Full swing period (ms) of a whole kerupuk; each bite multiplies it by PERIOD_DECAY. */
 export const BASE_PERIOD = 2200;
 export const PERIOD_DECAY = 0.925;
@@ -24,8 +33,19 @@ export const ZONE_STEP = 0.018;
 export const JUDGE_GRACE = 0.04;
 /** Inside this fraction of the zone a bite counts as PAS (dead centre). */
 export const PERFECT_FRAC = 0.4;
-/** Lockout after a missed bite. */
+/** Lockout after a missed bite (Santai; see `TUNING`). */
 export const CHOKE_MS = 1200;
+/** No bite window (one crossing of the zone) is ever shorter than this, whatever the level. */
+export const MIN_WINDOW_MS = 85;
+/** A miss this close (ms of swing) to the judged zone is a near miss ("Hampir!"). */
+export const NEAR_MS = 120;
+/** Right after a swing change, a press is judged on the better of the old and new swing. */
+export const CHANGE_GRACE_MS = 250;
+/** A wobble swings the leader's kerupuk this much faster (period factor) for two turns. */
+export const WOBBLE_SPEED = 0.7;
+/** Gila: wind changes the swing period by one of these factors at a turning point. */
+export const GUST_SPEEDS = [0.8, 0.9, 1.15, 1.3] as const;
+
 /** Presses this soon after a bite are a double tap and are ignored. */
 export const CHEW_MS = 220;
 /** Press stamps older than this (relative to arrival) are clamped: a lagging or lying phone. */
@@ -38,6 +58,8 @@ export const MAX_LAG_MS = 700;
  */
 export const FAR_MAX_LAG_MS = 1000;
 export const FAR_SETTLE_MS = 750;
+/** Earlier swings are kept this long (ms) to judge late presses. */
+const KEEP_PAST_MS = FAR_MAX_LAG_MS + 600;
 
 /** Round intro: banner, then the 3-2-1 countdown during the last COUNT_MS. */
 export const INTRO_MS = 5000;
@@ -61,6 +83,171 @@ export const SOLO_BITE = 100;
 export const SOLO_PAS = 50;
 export const SOLO_PER_SEC = 50;
 
+/* ------------------------------------------------------------------ Difficulty */
+
+/** Per-level numbers (PRD 6.6). Santai's first round is the original game. */
+export interface KerupukTuning {
+  /** Swing period of a whole kerupuk in the first and in the last round. */
+  periodFirst: number;
+  periodLast: number;
+  /** Each bite multiplies the period by this, down to `periodMin`. */
+  decay: number;
+  periodMin: number;
+  /** Drawn zone half-width of a whole kerupuk, its shrink per bite and its floor. */
+  zone: number;
+  zoneStep: number;
+  zoneMin: number;
+  /** Bites of the first and of the last round's kerupuk. */
+  bitesFirst: number;
+  bitesLast: number;
+  chokeMs: number;
+  /** Wind changes the swing speed at its turning points. */
+  gusts: boolean;
+  /** Multiplayer: a PAS bite wobbles the leading rival's kerupuk. */
+  wobble: boolean;
+}
+
+export const TUNING: Record<Level, KerupukTuning> = {
+  santai: {
+    periodFirst: BASE_PERIOD,
+    periodLast: 2000,
+    decay: PERIOD_DECAY,
+    periodMin: 1100,
+    zone: BASE_ZONE,
+    zoneStep: ZONE_STEP,
+    zoneMin: 0.24,
+    bitesFirst: BITES,
+    bitesLast: BITES,
+    chokeMs: CHOKE_MS,
+    gusts: false,
+    wobble: false,
+  },
+  seru: {
+    periodFirst: 2000,
+    periodLast: 1700,
+    decay: 0.93,
+    periodMin: 1000,
+    zone: 0.34,
+    zoneStep: 0.016,
+    zoneMin: 0.22,
+    bitesFirst: 7,
+    bitesLast: 9,
+    chokeMs: 1500,
+    gusts: false,
+    wobble: true,
+  },
+  gila: {
+    periodFirst: 1800,
+    periodLast: 1500,
+    decay: 0.935,
+    periodMin: 950,
+    zone: 0.3,
+    zoneStep: 0.014,
+    zoneMin: 0.2,
+    bitesFirst: 8,
+    bitesLast: 10,
+    chokeMs: 1800,
+    gusts: true,
+    wobble: true,
+  },
+};
+
+/** The numbers of one round: later rounds start faster and serve a bigger kerupuk. */
+export interface RoundSpec {
+  period: number;
+  decay: number;
+  periodMin: number;
+  zone: number;
+  zoneStep: number;
+  zoneMin: number;
+  /** Bites that finish this round's kerupuk. */
+  need: number;
+  chokeMs: number;
+}
+
+export function roundSpec(level: Level, round: number, rounds: number): RoundSpec {
+  const t = TUNING[level];
+  const act = rounds <= 1 ? 0 : Math.max(0, Math.min(1, (round - 1) / (rounds - 1)));
+  return {
+    period: Math.round(t.periodFirst + (t.periodLast - t.periodFirst) * act),
+    decay: t.decay,
+    periodMin: t.periodMin,
+    zone: t.zone,
+    zoneStep: t.zoneStep,
+    zoneMin: t.zoneMin,
+    need: Math.min(MAX_BITES, Math.round(t.bitesFirst + (t.bitesLast - t.bitesFirst) * act)),
+    chokeMs: t.chokeMs,
+  };
+}
+
+/** The original game (Santai, first round): what the legacy helpers below describe. */
+export const SANTAI_SPEC: RoundSpec = roundSpec('santai', 1, 1);
+
+const clampBites = (spec: RoundSpec, bites: number) => Math.max(0, Math.min(spec.need, bites));
+
+/** Swing period of a kerupuk with `bites` taken, at normal speed. */
+export function periodFor(spec: RoundSpec, bites: number): number {
+  return Math.max(spec.periodMin, spec.period * spec.decay ** clampBites(spec, bites));
+}
+
+/** Drawn zone half-width of a kerupuk with `bites` taken. */
+export function zoneFor(spec: RoundSpec, bites: number): number {
+  return Math.max(spec.zoneMin, spec.zone - spec.zoneStep * clampBites(spec, bites));
+}
+
+/**
+ * Judged zone half-width: the drawn zone plus JUDGE_GRACE, and never a window (one crossing)
+ * shorter than MIN_WINDOW_MS at this swing period.
+ */
+export function judgedZone(spec: RoundSpec, bites: number, period: number): number {
+  const floor = Math.sin(Math.min(Math.PI / 2, (Math.PI * MIN_WINDOW_MS) / Math.max(1, period)));
+  return Math.min(1, Math.max(zoneFor(spec, bites) + JUDGE_GRACE, floor));
+}
+
+export function judgeIn(offset: number, spec: RoundSpec, bites: number, period: number): Judgement {
+  const a = Math.abs(offset);
+  if (a <= zoneFor(spec, bites) * PERFECT_FRAC) return 'perfect';
+  if (a <= judgedZone(spec, bites, period)) return 'bite';
+  return 'miss';
+}
+
+/** Drawn bite stage (texture) for `bites` of a kerupuk that takes `need`. */
+export function biteStage(bites: number, need: number): number {
+  return Math.max(0, Math.min(BITES - 1, Math.floor((bites * BITES) / Math.max(1, need))));
+}
+
+/** Next time strictly after t when the kerupuk turns (|offset| = 1, standing still). */
+export function nextTurn(s: Swing, t: number): number {
+  const c = (t - s.start) / s.period;
+  const k = Math.floor((c - 0.25) * 2) + 1;
+  return s.start + (0.25 + k / 2) * s.period;
+}
+
+/** How far (ms of swing) a press at t was outside a zone, and whether it came early. */
+export interface NearMiss {
+  ms: number;
+  /** The kerupuk was still on its way to the mouth: pressed too early. */
+  early: boolean;
+}
+
+export function missBy(s: Swing, t: number, zone: number): NearMiss {
+  const th = ((t - s.start) / s.period) * Math.PI * 2;
+  const off = Math.sin(th);
+  const a = Math.asin(Math.min(1, Math.abs(off)));
+  const edge = Math.asin(Math.min(1, Math.max(0, zone)));
+  const ms = Math.max(0, Math.round(((a - edge) / (Math.PI * 2)) * s.period));
+  return { ms, early: off * Math.cos(th) < 0 };
+}
+
+/** Deterministic value in [0, 1) for a seed and three small integers. */
+export function hash01(seed: number, a: number, b: number, c: number): number {
+  let h = (Math.abs(Math.floor(seed)) ^ Math.imul(a + 1, 0x9e3779b1) ^ Math.imul(b + 7, 0x85ebca6b)) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) ^ Math.imul(c + 13, 0x297a2d39);
+  h = Math.imul(h ^ (h >>> 12), 0x297a2d39) >>> 0;
+  h = (h ^ (h >>> 15)) >>> 0;
+  return h / 4294967296;
+}
+
 /* ------------------------------------------------------------------ Types */
 
 export interface Swing {
@@ -69,12 +256,32 @@ export interface Swing {
   period: number;
 }
 
+/** An earlier swing of a lane, in use from `from` until the next one (or the current swing). */
+export interface PastSwing {
+  from: number;
+  swing: Swing;
+}
+
 export interface Lane {
   id: number;
   /** Slot on the main screen, left to right. */
   index: number;
   bites: number;
   swing: Swing;
+  /** Game time the current swing took over. */
+  swingFrom: number;
+  /** Earlier swings, oldest first, kept to judge late presses. */
+  past: PastSwing[];
+  /** Period factor of the current swing (1 = normal; wind or a wobble change it). */
+  speed: number;
+  /** Next scheduled swing change (a turning point), Infinity when none. */
+  changeAt: number;
+  /** A rival's PAS made this kerupuk wobble; it calms down at `changeAt`. */
+  wobbly: boolean;
+  /** Gusts so far this round (seeds the next one). */
+  gusts: number;
+  /** PAS bites in a row this round. */
+  combo: number;
   /** Presses handled this round (also ignored ones): lets the phone get a fresh button. */
   presses: number;
   /** Choking until this game time (only meaningful while `choking`). */
@@ -119,6 +326,8 @@ export interface RoundEndInfo {
   time: number | null;
   placements: Placement[];
   lastRound: boolean;
+  /** Bites that finished this round's kerupuk. */
+  need: number;
 }
 
 export type Phase = 'intro' | 'play' | 'roundEnd' | 'finale' | 'ended';
@@ -129,8 +338,12 @@ export type KerupukEvent =
   | { type: 'intro'; round: number }
   | { type: 'go'; round: number }
   | { type: 'bite'; id: number; bites: number; perfect: boolean; at: number }
-  | { type: 'choke'; id: number; at: number; until: number }
+  | { type: 'choke'; id: number; at: number; until: number; near?: NearMiss }
   | { type: 'recover'; id: number }
+  /** A rival's PAS bite (`by`) made this kerupuk wobble. */
+  | { type: 'wobble'; id: number; by: number }
+  /** A lane's swing changed on its own (wind, a wobble calming down). */
+  | { type: 'swing'; id: number }
   | { type: 'warn' }
   | { type: 'roundEnd'; info: RoundEndInfo }
   | { type: 'finale' }
@@ -143,13 +356,14 @@ export interface RosterEntry {
 
 /* ------------------------------------------------------------------ Pure helpers */
 
+/** Santai first-round swing period (the original game). */
 export function swingPeriod(bites: number): number {
-  return BASE_PERIOD * PERIOD_DECAY ** Math.max(0, Math.min(BITES, bites));
+  return periodFor(SANTAI_SPEC, bites);
 }
 
-/** Drawn zone half-width for a kerupuk with `bites` taken. */
+/** Drawn zone half-width for a kerupuk with `bites` taken (Santai first round). */
 export function swingZone(bites: number): number {
-  return BASE_ZONE - ZONE_STEP * Math.max(0, Math.min(BITES, bites));
+  return zoneFor(SANTAI_SPEC, bites);
 }
 
 /** Horizontal offset of the kerupuk, -1 (left) .. 1 (right). */
@@ -166,13 +380,12 @@ export function rephase(s: Swing, t: number, period: number): Swing {
 
 export type Judgement = 'perfect' | 'bite' | 'miss';
 
+/** Santai first-round judgement (the original game). */
 export function judge(offset: number, bites: number): Judgement {
-  const a = Math.abs(offset);
-  const zone = swingZone(bites);
-  if (a <= zone * PERFECT_FRAC) return 'perfect';
-  if (a <= zone + JUDGE_GRACE) return 'bite';
-  return 'miss';
+  return judgeIn(offset, SANTAI_SPEC, bites, swingPeriod(bites));
 }
+
+const JUDGE_RANK: Record<Judgement, number> = { miss: 0, bite: 1, perfect: 2 };
 
 /** Spread lanes' phases with the golden ratio so no two kerupuk swing together. */
 export function phaseFraction(index: number, round: number): number {
@@ -275,10 +488,19 @@ export interface KerupukOptions {
   rounds: number;
   roster: readonly RosterEntry[];
   now: number;
+  /** Difficulty (PRD 6.6); default Seru. */
+  level?: Level;
+  /** Seeds the wind on Gila; same seed, same gusts. */
+  seed?: number;
 }
 
 export class KerupukLogic {
   readonly rounds: number;
+  readonly level: Level;
+  readonly tuning: KerupukTuning;
+  /** The running round's numbers. */
+  spec: RoundSpec;
+  private readonly seed: number;
   phase: Phase = 'intro';
   round = 1;
   /** Lanes of the current round, by slot. */
@@ -310,6 +532,10 @@ export class KerupukLogic {
 
   constructor(opts: KerupukOptions) {
     this.rounds = Math.max(1, Math.floor(opts.rounds));
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    this.tuning = TUNING[this.level];
+    this.seed = opts.seed ?? 1;
+    this.spec = roundSpec(this.level, 1, this.rounds);
     this.setRoster(opts.roster, opts.now);
     this.startRound(opts.now);
   }
@@ -318,6 +544,16 @@ export class KerupukLogic {
 
   get participants(): number[] {
     return this.lanes.map((l) => l.id);
+  }
+
+  /** Bites that finish the running round's kerupuk. */
+  get need(): number {
+    return this.spec.need;
+  }
+
+  /** Drawn zone half-width of a lane now (the phone draws it too). */
+  zoneOf(id: number): number {
+    return zoneFor(this.spec, this.lane(id)?.bites ?? 0);
   }
 
   /** Exactly one person has played this game: score attack, no rivals (PRD 6.4). */
@@ -392,6 +628,8 @@ export class KerupukLogic {
     if (this.phase !== 'play') return 'ignored';
     const l = this.lane(id);
     if (!l || l.finishedAt !== null) return 'ignored';
+    // Wind due by now first: a press is judged on the swing everyone saw at its stamp.
+    this.advanceSwings(now);
     l.presses++;
     const t = pressTime(at, now, this.maxLagMs);
     if (t < this.goAt || t >= this.roundEndsAt) return 'ignored';
@@ -400,22 +638,34 @@ export class KerupukLogic {
     if (t < l.chokeUntil) return 'ignored';
     if (t < l.lastBiteAt + CHEW_MS || t < l.lastPressAt) return 'ignored';
     l.lastPressAt = t;
-    const verdict = judge(swingOffset(l.swing, t), l.bites);
+    const verdict = this.judgeAt(l, t);
     const s = this.stats.get(id)!;
     if (verdict === 'miss') {
       l.choking = true;
-      l.chokeUntil = t + CHOKE_MS;
+      l.chokeUntil = t + this.spec.chokeMs;
+      l.combo = 0;
       s.chokes++;
-      this.emit({ type: 'choke', id, at: t, until: l.chokeUntil });
+      const near = this.nearMiss(l, t);
+      this.emit(
+        near
+          ? { type: 'choke', id, at: t, until: l.chokeUntil, near }
+          : { type: 'choke', id, at: t, until: l.chokeUntil },
+      );
       return 'choke';
     }
     l.bites++;
     l.lastBiteAt = t;
+    l.combo = verdict === 'perfect' ? l.combo + 1 : 0;
     s.bites++;
     if (verdict === 'perfect') s.perfect++;
-    l.swing = rephase(l.swing, t, swingPeriod(l.bites));
+    // A bite calms any wind or wobble: the kerupuk swings at the speed for its new size.
+    l.speed = 1;
+    l.wobbly = false;
+    this.changeSwing(l, t, periodFor(this.spec, l.bites));
+    l.changeAt = this.tuning.gusts ? this.gustAfter(l, t) : Number.POSITIVE_INFINITY;
     this.emit({ type: 'bite', id, bites: l.bites, perfect: verdict === 'perfect', at: t });
-    if (l.bites >= BITES) {
+    if (verdict === 'perfect' && l.bites < this.need) this.wobbleLeader(l, now);
+    if (l.bites >= this.need) {
       l.finishedAt = t;
       const time = t - this.goAt;
       s.bestTime = s.bestTime === null ? time : Math.min(s.bestTime, time);
@@ -441,6 +691,103 @@ export class KerupukLogic {
     this.events.push(e);
   }
 
+  /* ---------------- swings */
+
+  /** The swing in use at time t, when it took over, and the one before it. */
+  private segmentAt(l: Lane, t: number): { swing: Swing; from: number; prev: Swing | null } {
+    if (t >= l.swingFrom) return { swing: l.swing, from: l.swingFrom, prev: l.past.at(-1)?.swing ?? null };
+    for (let i = l.past.length - 1; i >= 0; i--) {
+      const p = l.past[i]!;
+      if (t >= p.from) return { swing: p.swing, from: p.from, prev: l.past[i - 1]?.swing ?? null };
+    }
+    const first = l.past[0];
+    return first
+      ? { swing: first.swing, from: first.from, prev: null }
+      : { swing: l.swing, from: l.swingFrom, prev: null };
+  }
+
+  /** Where the kerupuk was at t decides; right after a change the better of both swings counts. */
+  private judgeAt(l: Lane, t: number): Judgement {
+    const seg = this.segmentAt(l, t);
+    let v = judgeIn(swingOffset(seg.swing, t), this.spec, l.bites, seg.swing.period);
+    if (v !== 'perfect' && seg.prev && t - seg.from < CHANGE_GRACE_MS) {
+      const w = judgeIn(swingOffset(seg.prev, t), this.spec, l.bites, seg.prev.period);
+      if (JUDGE_RANK[w] > JUDGE_RANK[v]) v = w;
+    }
+    return v;
+  }
+
+  private nearMiss(l: Lane, t: number): NearMiss | null {
+    const seg = this.segmentAt(l, t);
+    const m = missBy(seg.swing, t, judgedZone(this.spec, l.bites, seg.swing.period));
+    return m.ms <= NEAR_MS ? m : null;
+  }
+
+  /** From time x the lane swings with `period`, continuing from where it was at x. */
+  private changeSwing(l: Lane, x: number, period: number): void {
+    const seg = this.segmentAt(l, x);
+    l.past = l.past.filter((p) => p.from < x);
+    if (l.swingFrom < x) l.past.push({ from: l.swingFrom, swing: l.swing });
+    l.swing = rephase(seg.swing, x, period);
+    l.swingFrom = x;
+    const keep = x - KEEP_PAST_MS;
+    while (l.past.length && (l.past[1]?.from ?? l.swingFrom) <= keep) l.past.shift();
+  }
+
+  /** When the wind next changes this lane's speed: two or three turning points from t. */
+  private gustAfter(l: Lane, t: number): number {
+    const turns = 2 + Math.floor(hash01(this.seed, this.round, l.index, 1000 + l.gusts) * 2);
+    let at = t;
+    for (let i = 0; i < turns; i++) at = nextTurn(l.swing, at + 1);
+    return at;
+  }
+
+  /** Scheduled changes due by `now`: wind on Gila, a wobble calming down. */
+  private advanceSwings(now: number): void {
+    if (this.phase !== 'play') return;
+    for (const l of this.lanes) {
+      for (let guard = 0; guard < 16; guard++) {
+        if (l.finishedAt !== null || l.changeAt > now || l.changeAt >= this.roundEndsAt) break;
+        const at = l.changeAt;
+        const pick = hash01(this.seed, this.round, l.index, l.gusts++);
+        const speed = this.tuning.gusts ? GUST_SPEEDS[Math.floor(pick * GUST_SPEEDS.length)]! : 1;
+        l.wobbly = false;
+        l.speed = speed;
+        this.changeSwing(l, at, periodFor(this.spec, l.bites) * speed);
+        l.changeAt = this.tuning.gusts ? this.gustAfter(l, at) : Number.POSITIVE_INFINITY;
+        this.emit({ type: 'swing', id: l.id });
+      }
+    }
+  }
+
+  /**
+   * Seru/Gila multiplayer: a PAS bite makes the rival with the most bites (if they are level
+   * with or ahead of the biter) swing faster until two turning points from now.
+   */
+  private wobbleLeader(me: Lane, now: number): void {
+    if (!this.tuning.wobble || this.lanes.length < 2) return;
+    let target: Lane | null = null;
+    for (const l of this.lanes) {
+      if (l.id === me.id || l.finishedAt !== null || !this.connected.has(l.id)) continue;
+      if (
+        !target ||
+        l.bites > target.bites ||
+        (l.bites === target.bites && l.lastBiteAt < target.lastBiteAt)
+      ) {
+        target = l;
+      }
+    }
+    if (!target || target.wobbly || target.bites < me.bites) return;
+    const at = Math.max(now, target.swingFrom);
+    target.wobbly = true;
+    target.speed = WOBBLE_SPEED;
+    this.changeSwing(target, at, periodFor(this.spec, target.bites) * WOBBLE_SPEED);
+    let end = at;
+    for (let i = 0; i < 2; i++) end = nextTurn(target.swing, end + 1);
+    target.changeAt = end;
+    this.emit({ type: 'wobble', id: target.id, by: me.id });
+  }
+
   private advance(now: number): boolean {
     switch (this.phase) {
       case 'intro':
@@ -449,6 +796,7 @@ export class KerupukLogic {
         this.emit({ type: 'go', round: this.round });
         return true;
       case 'play': {
+        this.advanceSwings(now);
         for (const l of this.lanes) {
           if (l.choking && now >= l.chokeUntil) {
             l.choking = false;
@@ -501,6 +849,7 @@ export class KerupukLogic {
   private startRound(at: number): void {
     this.phase = 'intro';
     this.finish = null;
+    this.spec = roundSpec(this.level, this.round, this.rounds);
     this.goAt = at + INTRO_MS;
     this.roundEndsAt = this.goAt + ROUND_MS;
     this.phaseEndsAt = this.goAt;
@@ -513,12 +862,20 @@ export class KerupukLogic {
   private buildLanes(): void {
     const ids = this.order.filter((id) => this.connected.has(id));
     this.lanes = ids.map((id, index) => {
-      const period = swingPeriod(0);
-      return {
+      const period = periodFor(this.spec, 0);
+      const swing = { start: this.goAt - phaseFraction(index, this.round) * period, period };
+      const lane: Lane = {
         id,
         index,
         bites: 0,
-        swing: { start: this.goAt - phaseFraction(index, this.round) * period, period },
+        swing,
+        swingFrom: Number.NEGATIVE_INFINITY,
+        past: [],
+        speed: 1,
+        changeAt: Number.POSITIVE_INFINITY,
+        wobbly: false,
+        gusts: 0,
+        combo: 0,
         presses: 0,
         chokeUntil: 0,
         choking: false,
@@ -526,6 +883,8 @@ export class KerupukLogic {
         lastBiteAt: Number.NEGATIVE_INFINITY,
         finishedAt: null,
       };
+      if (this.tuning.gusts) lane.changeAt = this.gustAfter(lane, this.goAt);
+      return lane;
     });
   }
 
@@ -550,6 +909,7 @@ export class KerupukLogic {
       time,
       placements,
       lastRound: this.round >= this.rounds,
+      need: this.need,
     };
     this.lastRoundEnd = info;
     this.phase = 'roundEnd';

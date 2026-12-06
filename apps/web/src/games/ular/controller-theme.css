@@ -112,3 +112,20 @@ html[data-game="ular"] .tap-info {
   border-radius: 18px;
   padding: 12px 14px 14px;
 }
+
+/* Seru and Gila hand: dice, cards and targets are labelled in full, so no letter disc. */
+html[data-game="ular"] .choice-view .answer .letter {
+  display: none;
+}
+
+html[data-game="ular"] .choice-view .answer {
+  border: 3px solid #3a2410;
+  justify-content: center;
+  text-align: center;
+}
+
+html[data-game="ular"] .choice-view .prompt {
+  font-family: var(--font-display);
+  font-weight: 800;
+  text-align: center;
+}

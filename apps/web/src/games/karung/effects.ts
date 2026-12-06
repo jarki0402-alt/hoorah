@@ -14,12 +14,18 @@ export class StageEffects {
     private readonly hud: Hud,
   ) {}
 
-  /** A racer tripped: fall over and 'GUBRAK!'. */
-  stumble(id: number, durMs: number): void {
+  /** A small callout over a racer: HAMPIR! for a near miss, LOLOS! for a cleared hole. */
+  callout(id: number, text: string, color: string): void {
+    const a = this.scene.headAnchor(id, this.anchor);
+    if (a) this.hud.float(text, a.x + 10, a.y - 34, { kind: 'plain', size: 24, color, rotate: -4, rise: 36 });
+  }
+
+  /** A racer tripped: fall over and 'GUBRAK!' (or why, when the Host knows it). */
+  stumble(id: number, durMs: number, text: string = STR.stumbleFloat): void {
     this.scene.stumble(id, durMs);
     const a = this.scene.headAnchor(id, this.anchor);
     if (a)
-      this.hud.float(STR.stumbleFloat, a.x, a.y - 26, {
+      this.hud.float(text, a.x, a.y - 26, {
         kind: 'stumble',
         size: 30,
         color: '#F2453D',

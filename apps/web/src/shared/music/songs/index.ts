@@ -11,6 +11,7 @@ import { dapur } from './dapur';
 import { eja } from './eja';
 import { es } from './es';
 import { hantu } from './hantu';
+import { iklan } from './iklan';
 import { juragan } from './juragan';
 import { karung } from './karung';
 import { kata } from './kata';
@@ -72,6 +73,7 @@ export const SONGS = {
   'siluman-malam': silumanMalam,
   warna,
   hantu,
+  iklan,
 } satisfies Record<string, Song>;
 
 export type Track = keyof typeof SONGS;

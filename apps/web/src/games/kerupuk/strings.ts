@@ -1,6 +1,8 @@
 /** Every player-facing Makan Kerupuk string (Indonesian) lives here. */
 
 const secs = (ms: number) => (ms / 1000).toFixed(1).replace('.', ',');
+/** 60 -> "0,06" seconds (two decimals, comma). */
+const secs2 = (ms: number) => (Math.max(0, ms) / 1000).toFixed(2).replace('.', ',');
 /** 1650 -> "1.650" (Indonesian thousands separator). */
 export const num = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 
@@ -16,15 +18,20 @@ export const STR = {
 
   /* Overlays */
   introTitle: (round: number, rounds: number) => (rounds > 1 ? `RONDE ${round}` : 'AYO MAKAN!'),
-  introSub: (round: number, rounds: number, solo = false) =>
+  /** Later rounds are faster with a bigger kerupuk: say so before they start. */
+  introSub: (round: number, rounds: number, solo = false, need = 7) =>
     rounds > 1
       ? round === rounds
-        ? `Ronde terakhir dari ${rounds}`
-        : `dari ${rounds} ronde`
+        ? `Ronde terakhir! Paling cepat, ${need} gigitan`
+        : round > 1
+          ? `Makin cepat! Kerupuk ${need} gigitan`
+          : `dari ${rounds} ronde · ${need} gigitan`
       : solo
-        ? 'Habiskan kerupuk secepat mungkin!'
+        ? `Habiskan ${need} gigitan secepat mungkin!`
         : 'Siapa paling cepat menghabiskan kerupuk?',
   introHint: 'Tangan di belakang! Gigit saat kerupuk tepat di depan mulut.',
+  introHintWind: 'Awas angin! Kecepatan kerupuk bisa berubah. Gigit saat tepat di depan mulut.',
+  introHintWobble: 'Gigitan PAS bikin kerupuk lawan yang memimpin bergoyang!',
   countGo: 'GIGIT!',
   waitingTitle: 'Menunggu pemain',
   waitingHint: 'Scan QR di layar utama untuk ikut lomba.',
@@ -44,13 +51,19 @@ export const STR = {
   popBite: 'KRES!',
   popPerfect: 'PAS!',
   popChoke: 'UHUK!',
+  popNear: 'HAMPIR!',
   popFinish: 'HABIS!',
+  popWobble: 'GOYANG!',
+  popCombo: (n: number) => `PAS x${n}!`,
 
   /* Commentary (bold part + rest) */
   cGo: ['Kerupuk sudah bergoyang.', ' Ayo gigit!'] as const,
   cFirst: (name: string) => [name, ' gigitan pertama!'] as const,
   cPerfect: (name: string) => [name, ' menggigit pas di tengah!'] as const,
   cChoke: (name: string) => [name, ' tersedak! Minum dulu, minum!'] as const,
+  cNear: (name: string) => [name, ' hampir kena! Meleset sedikit.'] as const,
+  cCombo: (name: string, n: number) => [name, ` PAS ${n} kali beruntun!`] as const,
+  cWobble: (by: string, name: string) => [by, ` bikin kerupuk ${name} bergoyang!`] as const,
   cLast: (name: string) => [name, ' tinggal satu gigitan lagi!'] as const,
   cHalf: (name: string) => [name, ' sudah makan separuh kerupuk.'] as const,
   cWarn: ['Sepuluh detik lagi!', ' Habiskan kerupuknya!'] as const,
@@ -74,19 +87,22 @@ export const STR = {
   /* Phone views */
   phoneEyebrow: (round: number, rounds: number) =>
     rounds > 1 ? `RONDE ${round} DARI ${rounds}` : 'RONDE KILAT',
-  phoneBiteTitle: (bites: number, total: number, last: 'perfect' | 'bite' | null) =>
+  phoneBiteTitle: (bites: number, total: number, last: 'perfect' | 'bite' | null, combo = 0) =>
     bites === 0
       ? `Kerupuk utuh, ${total} gigitan lagi`
       : last === 'perfect'
-        ? `PAS! Tinggal ${total - bites} gigitan`
+        ? `${combo >= 2 ? `PAS x${combo}!` : 'PAS!'} Tinggal ${total - bites} gigitan`
         : `Kres! Tinggal ${total - bites} gigitan`,
   phoneBiteLabel: 'GIGIT',
   phoneBiteHint: 'Ketuk saat kerupuk di tengah, tepat di depan mulut.',
+  phoneWobbleHint: 'Kerupukmu digoyang lawan! Sebentar lagi tenang.',
   phoneIntroTitle: 'Siap-siap!',
   phoneIntroSub: 'Tangan di belakang. Gigit saat kerupuk tepat di depan mulut.',
   phoneChokeTitle: 'Tersedak!',
   phoneChokeBig: 'Uhuk!',
   phoneChokeSub: 'Meleset. Minum dulu, sebentar lagi bisa gigit.',
+  phoneChokeNear: (ms: number, early: boolean) =>
+    `Hampir! ${early ? 'Terlalu cepat' : 'Telat'} ${secs2(ms)} detik. Minum dulu sebentar.`,
   phoneProgressChip: (bites: number, total: number) => `Gigitan ${bites}/${total}`,
   phoneWatchTitle: 'Ikut ronde berikutnya',
   phoneWatchSub: 'Lomba sedang berjalan. Tonton di layar utama dulu ya.',

@@ -44,4 +44,17 @@ describe('obby phone views', () => {
     const f = viewFor(ctx(m, 2));
     expect(f.kind === 'message' && f.reactions).toBe(true);
   });
+
+  it('says how far a fall set the runner back, and "Hampir!" just before a save pad', () => {
+    const m = new ObbyMatch({ racers, tracks: 3, seed: 1 });
+    for (let i = 0; i < 8 * 60 && m.phase !== 'race'; i++) m.tick(1 / 60);
+    m.racer(1)!.lastFall = { back: 23.4, close: true };
+    const v = viewFor({ ...ctx(m, 1), sinceFall: 0.3 });
+    expect(v.kind === 'pad' && v.alert?.title).toBe('Hampir!');
+    expect(v.kind === 'pad' && v.alert?.body).toContain('Mundur 23 m');
+    m.racer(1)!.lastFall = { back: 8, close: false };
+    const w = viewFor({ ...ctx(m, 1), sinceFall: 0.3 });
+    expect(w.kind === 'pad' && w.alert?.title).toBe('Jatuh!');
+    expect(w.kind === 'pad' && w.eyebrow).toBe('Lintasan 1/3');
+  });
 });

@@ -1,7 +1,7 @@
 import { type AppConfig, DEFAULT_CONFIG, type RoomAccess } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import { GAMES } from '../shared/games';
-import { AdPlanner, showcaseGames } from './ads';
+import { AD_FAVORITES, AD_NEW, AdPlanner, adReel, adSceneAt, adTimeline, isNewInAd } from './ads';
 
 const MIN = 60_000;
 const T0 = 1_000_000;
@@ -100,16 +100,55 @@ describe('AdPlanner', () => {
   });
 });
 
-describe('showcaseGames', () => {
-  it('shows three newest wave 3 games, never the next game', () => {
-    const list = showcaseGames('hantu');
-    expect(list).toHaveLength(3);
-    expect(list).not.toContain('hantu');
-    for (const id of list) expect(GAMES[id].wave).toBe(3);
-    expect(new Set(list).size).toBe(3);
+describe('adReel', () => {
+  it('shows two favourites then one new game, never the next game', () => {
+    for (const next of ['bom', 'tali', 'kuis'] as const) {
+      for (let round = 0; round < 6; round++) {
+        const reel = adReel(next, round);
+        expect(reel).toHaveLength(3);
+        expect(reel).not.toContain(next);
+        expect(AD_FAVORITES).toContain(reel[0]);
+        expect(AD_FAVORITES).toContain(reel[1]);
+        expect(isNewInAd(reel[2]!)).toBe(true);
+        expect(new Set(reel).size).toBe(3);
+        for (const id of reel) expect(GAMES[id].available).toBe(true);
+      }
+    }
   });
 
-  it('rotates between breaks', () => {
-    expect(showcaseGames('kuis', 0)).not.toEqual(showcaseGames('kuis', 1));
+  it('rotates between breaks and covers every clip', () => {
+    expect(adReel('kuis', 0)).not.toEqual(adReel('kuis', 1));
+    const seen = new Set<string>();
+    for (let round = 0; round < 12; round++) for (const id of adReel('kuis', round)) seen.add(id);
+    expect(seen).toEqual(new Set([...AD_FAVORITES, ...AD_NEW]));
+  });
+});
+
+describe('adTimeline', () => {
+  it('splits the default 15 s into logo, three clips and the Pass card', () => {
+    const t = adTimeline(15_000, 3);
+    expect(t.intro).toBe(1500);
+    expect(t.outro).toBe(3500);
+    expect(t.intro + t.clip * 3 + t.outro).toBeCloseTo(15_000);
+    expect(adSceneAt(t, 0)).toEqual({ kind: 'intro', at: 0 });
+    expect(adSceneAt(t, 1500)).toEqual({ kind: 'clip', index: 0, at: 0 });
+    const mid = adSceneAt(t, 1500 + t.clip * 1.5);
+    expect(mid).toMatchObject({ kind: 'clip', index: 1 });
+    expect(mid.at).toBeCloseTo(t.clip / 2);
+    expect(adSceneAt(t, 11_500)).toEqual({ kind: 'outro', at: 0 });
+    expect(adSceneAt(t, 99_000).kind).toBe('outro');
+  });
+
+  it('shrinks the logo and the card for short breaks', () => {
+    const t = adTimeline(5000, 3);
+    expect(t.intro).toBe(500);
+    expect(t.outro).toBe(1250);
+    expect(t.clip).toBeGreaterThan(1000);
+  });
+
+  it('shows only the logo and the card without clips', () => {
+    const t = adTimeline(10_000, 0);
+    expect(adSceneAt(t, 500).kind).toBe('intro');
+    expect(adSceneAt(t, 2000).kind).toBe('outro');
   });
 });

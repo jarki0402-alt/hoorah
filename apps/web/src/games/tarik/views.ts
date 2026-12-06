@@ -11,6 +11,8 @@ export const TEAM_COLOR: Record<Team, string> = { red: '#F2453D', blue: '#2F8CFF
 
 /** Phone meters treat 10 taps/s as full power. */
 export const FULL_RATE = 10;
+/** How long the phone keeps saying HAMPIR! after a near-miss super (server ms). */
+export const NEAR_SHOW_MS = 700;
 
 function opponents(match: TarikMatch, team: Team): number[] {
   return match
@@ -40,7 +42,7 @@ export function waitingView(match: TarikMatch, id: number): ControllerView {
 }
 
 function countdownSubtitle(match: TarikMatch, team: Team): string {
-  if (match.history.length === 0) return STR.countdownFirst;
+  if (match.history.length === 0) return match.rules.stamina ? STR.countdownBreath : STR.countdownFirst;
   if (match.isDecider()) return STR.countdownFinal;
   const last = match.history[match.history.length - 1];
   if (last === null || last === undefined) return STR.countdownDraw;
@@ -64,36 +66,70 @@ export function leadLabel(match: TarikMatch): string {
   return lead ? STR.leadShort(lead) : STR.even;
 }
 
+/** Big button text: out of breath and Licin first, then a fresh near miss, else TARIK!. */
+function tapLabel(match: TarikMatch, m: Member, server: number): string {
+  if (m.winded) return STR.labelWinded;
+  if (match.slick === 'on') return STR.labelSlick;
+  if (server - m.nearAt < NEAR_SHOW_MS) return STR.labelNear;
+  return STR.go;
+}
+
+/** Line above the meter: breath warnings and Licin beat the lead. */
+function tapHint(match: TarikMatch, m: Member): string {
+  const st = match.rules.stamina;
+  if (st && m.winded) return STR.hintWinded;
+  if (match.slick === 'on') return STR.hintSlick;
+  if (match.slick === 'soon') return STR.hintSlickSoon;
+  if (st && m.stamina < st.lowAt) return STR.hintLow;
+  return leadLabel(match);
+}
+
+/**
+ * The tap pad. With napas (Seru/Gila) the meter shows breath, so the player sees it drain while
+ * mashing and refill while easing off; without it the meter shows tap rate as before.
+ */
 export function tapView(match: TarikMatch, m: Member & { team: Team }, server: number): ControllerView {
   const rate = match.playerRate(m.id);
+  const meter = match.rules.stamina ? m.stamina : Math.min(1, rate / FULL_RATE);
   return {
     kind: 'tap',
     teamName: STR.teamUpper(m.team),
     teamColor: TEAM_COLOR[m.team],
-    label: STR.go,
+    label: tapLabel(match, m, server),
     round: STR.phoneRound(match.round, formatClock(match.timeLeft())),
-    ring: { start: match.ringStart, period: match.tuning.ringPeriodMs },
+    ring: { start: match.ringStart, period: match.ringPeriod },
     rate: formatRate(rate),
-    power: Math.round(Math.min(1, rate / FULL_RATE) * 100) / 100,
+    power: Math.round(meter * 10) / 10,
     combo: match.comboOf(m.id, server),
-    lead: leadLabel(match),
+    lead: tapHint(match, m),
   };
+}
+
+/** Why the round went the way it did, for someone who lost it. */
+function lostTip(match: TarikMatch, m: Member): string | null {
+  if (match.rules.stamina && m.roundWinded > 0) return STR.betweenWindedTip(m.roundWinded);
+  if (m.roundSupers === 0) return STR.betweenNoSuperTip;
+  return null;
 }
 
 export function betweenView(match: TarikMatch, m: Member & { team: Team }): ControllerView {
   const winner = match.lastWinner;
   const won = winner === m.team;
+  const score = STR.betweenScore(match.wins.red, match.wins.blue);
+  const tip = won ? null : lostTip(match, m);
+  const stats: { label: string; value: string }[] = [
+    { label: STR.statTaps, value: String(m.roundTaps) },
+    { label: STR.statSupers, value: String(m.roundSupers) },
+  ];
+  if (match.rules.stamina) stats.push({ label: STR.statWinded, value: String(m.roundWinded) });
   return {
     kind: 'message',
     eyebrow: STR.roundEyebrow(match.round),
     title: winner === null ? STR.betweenDraw : won ? STR.betweenWon : STR.betweenLost,
-    subtitle: STR.betweenScore(match.wins.red, match.wins.blue),
+    subtitle: tip ? `${score}. ${tip}` : score,
     tone: winner === null ? 'neutral' : won ? 'good' : 'bad',
     avatarOf: m.id,
-    stats: [
-      { label: STR.statTaps, value: String(m.roundTaps) },
-      { label: STR.statSupers, value: String(m.roundSupers) },
-    ],
+    stats,
   };
 }
 

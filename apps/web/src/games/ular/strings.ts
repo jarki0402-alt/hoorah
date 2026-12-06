@@ -49,6 +49,31 @@ export const CARD_TEXT: Record<CardId, CardText> = {
     effect: 'Kebal ular 1x',
     good: true,
   },
+  maju: { title: 'Jalan pintas', text: 'Lewat gang tikus, langsung di depan.', effect: 'Maju 3', good: true },
+  dorong: {
+    title: 'Dorong lawan',
+    text: 'Senggol sedikit, lawan mundur ke belakang.',
+    effect: 'Lawan mundur 3',
+    good: false,
+  },
+  perisai: {
+    title: 'Sepatu bot rahasia',
+    text: 'Gigitan ular berikutnya tidak mempan.',
+    effect: 'Kebal ular 1x',
+    good: true,
+  },
+  ulang: {
+    title: 'Dadu cadangan',
+    text: 'Habis giliran ini, lempar sekali lagi.',
+    effect: 'Lempar lagi',
+    good: true,
+  },
+  tukar: {
+    title: 'Tukar posisi',
+    text: 'Dua bidak bertukar kotak dalam sekejap.',
+    effect: 'Tukar kotak',
+    good: false,
+  },
 };
 
 export const STR = {
@@ -58,6 +83,8 @@ export const STR = {
   /** Row badges: holding the boots card (never just "BOT", which would read like a computer label). */
   badgeShield: 'SEPATU',
   badgeSkip: 'ZZZ',
+  /** Row badge: how many kartu rahasia a player holds (never which). */
+  badgeCards: (n: number) => `KARTU ${n}`,
   boardLabel: (size: number) => `Papan ${size} kotak`,
   round: (r: number, max: number) => `Putaran ${r}/${max}`,
   lastRound: 'Putaran terakhir!',
@@ -73,6 +100,9 @@ export const STR = {
   turnHint: 'Lempar dadu dari HP',
   turnAuto: (s: number) => `Dadu dilempar otomatis dalam ${s} dtk`,
   rolled: (n: number) => `Dapat ${n}!`,
+  choosing: (a: number, b: number) => `Dapat ${a} dan ${b}: pilih satu di HP`,
+  aiming: 'Memilih sasaran kartu...',
+  playing: 'Kartu rahasia dimainkan!',
   waitingTitle: 'Menunggu pemain',
   waitingHint: 'Belum ada pemain yang tersambung.',
 
@@ -91,6 +121,14 @@ export const STR = {
 
   /* Card */
   cardEyebrow: 'KOTAK KEJUTAN',
+  playedEyebrow: 'KARTU RAHASIA!',
+  playedTarget: (name: string) => `Sasaran: ${name}`,
+  shoutDraw: 'KARTU RAHASIA!',
+  shoutDrawSub: (name: string) => `${name} menyimpan satu kartu`,
+  shoutComeback: 'BALIK KEADAAN!',
+  shoutComebackSub: (name: string) => `${name} sekarang memimpin`,
+  shoutNear: 'NYARIS!',
+  shoutNearSub: (n: number) => `Digigit ular, padahal tinggal ${n} kotak lagi`,
 
   /* Duel */
   duelTitle: 'DUEL KILAT!',
@@ -106,6 +144,8 @@ export const STR = {
   introSub: (size: number, rounds: number) => `Papan ${size} kotak · maksimal ${rounds} putaran`,
   introFirst: (name: string) => `Giliran pertama: ${name}`,
   introRules: 'Kaki tangga membawa naik, kepala ular membawa turun. Harus pas di kotak terakhir!',
+  introRulesHand:
+    'Dua dadu: pilih satu. Simpan kartu rahasia di HP, mainkan sebelum melempar. Harus pas di kotak terakhir!',
   finaleWinner: (name: string) => `${name} juara!`,
   finaleTie: 'Hasilnya seri!',
   finaleFinish: (last: number) => `Sampai duluan di kotak ${last}`,
@@ -121,6 +161,31 @@ export const STR = {
   phoneRollTitle: (pos: number, last: number) => `Kotak ${pos} · tujuan ${last}`,
   phoneRollLabel: 'LEMPAR',
   phoneRollHint: 'Ketuk untuk melempar dadu. Kalau diam, dadu dilempar otomatis.',
+  phoneRollHintPair: 'Dua dadu dilempar, kamu pilih satu. Kalau diam, dilempar otomatis.',
+  phoneHandPrompt: (pos: number) => `Kotak ${pos} · main kartu atau langsung lempar`,
+  phoneHandRoll: 'LEMPAR DADU',
+  phoneHandCard: (title: string, effect: string) => `${effect} · ${title}`,
+  phoneChooseTitle: 'PILIH DADU',
+  phoneChoosePrompt: (a: number, b: number) => `Dapat ${a} dan ${b}`,
+  phoneChooseLadder: (die: number, from: number, to: number) => `Pakai ${die}: kotak ${from}, naik ke ${to}!`,
+  phoneChooseSnake: (die: number, from: number, to: number) => `Pakai ${die}: kotak ${from}, turun ke ${to}`,
+  phoneChooseBlocked: (die: number, at: number) => `Pakai ${die}: kotak ${at}, sepatu menahan ular`,
+  phoneChooseWin: (die: number) => `Pakai ${die}: FINIS!`,
+  phoneChooseCard: (die: number, at: number) => `Pakai ${die}: kotak ${at}, kotak kejutan`,
+  phoneChooseDuel: (die: number, at: number, name: string) =>
+    `Pakai ${die}: kotak ${at}, duel dengan ${name}`,
+  phoneChoosePlain: (die: number, at: number) => `Pakai ${die}: kotak ${at}`,
+  phoneTargetTitle: 'PILIH SASARAN',
+  phoneTargetPrompt: (effect: string) => `${effect}: siapa sasarannya?`,
+  phoneTargetOption: (name: string, pos: number) => `${name} · kotak ${pos}`,
+  phoneTargetBack: 'Batal, simpan kartunya',
+  phoneHand: 'Kartu rahasiamu',
+  phoneHandNone: 'Belum ada',
+  phoneDrawTitle: 'Kartu rahasia baru!',
+  phoneDrawSub: (text: string) => `${text} Hanya kamu yang tahu. Mainkan sebelum melempar.`,
+  phoneDrawFull: 'Tanganmu penuh (2 kartu): kotak kejutan berikutnya jadi kartu acak.',
+  phonePlayedTitle: 'Kartumu dimainkan!',
+  phoneHitTitle: (name: string) => `Kena kartu ${name}!`,
   phoneWaitEyebrow: 'SEKARANG GILIRAN',
   phonePos: 'Posisimu',
   phoneRank: 'Peringkat',
@@ -172,6 +237,7 @@ export const STR = {
   phoneLadders: 'Tangga',
   phoneSnakes: 'Ular',
   phoneDuels: 'Duel menang',
+  phonePlayed: 'Kartu dimainkan',
 
   /* Results */
   resultSubFinish: (rounds: number) => `Selesai dalam ${rounds} putaran`,
@@ -188,6 +254,8 @@ export const STR = {
   awardSnakeDesc: (n: number) => `Digigit ular ${n} kali, tetap semangat`,
   awardBoots: 'Kebal Bisa',
   awardBootsDesc: 'Sepatu bot menahan gigitan ular',
+  awardCards: 'Ahli Strategi',
+  awardCardsDesc: (n: number) => `Memainkan ${n} kartu rahasia`,
   awardTraveler: 'Penjelajah Kampung',
   awardTravelerDesc: (n: number) => `Sampai di kotak ${n}`,
 

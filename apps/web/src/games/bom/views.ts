@@ -1,11 +1,13 @@
 /**
  * Bom Oper phone views (pure, testable): the Host's arena picker (others watch it locked), the
- * landscape pad (joystick + one big OPER button that lights up "Dekat!" when someone is in reach),
- * BUM and round cards, the waiting view with cheer buttons once out of lives, and the result.
+ * landscape pad (joystick + one big OPER button that lights up "Dekat!" when someone is in reach,
+ * plus NGEBUT where the level has it), BUM and round cards, the waiting view with cheer buttons
+ * once out of lives, and the result. On Gila only the holder's own phone hints the fuse left.
  */
 import type { ControllerView, GuestPlayer, MenuOption, PadButton } from '@hoorah/protocol';
 import { ARENAS, type ArenaId } from './arena';
-import { type BomMatch, RULES, type Runner } from './logic';
+import type { BomMatch, Runner } from './logic';
+import { placeWhy } from './results';
 import { directionWord, STR } from './strings';
 
 const ARENA_COLOR: Record<ArenaId, string> = { halaman: '#22B35E', pasar: '#FF8A3D', atap: '#2F8CFF' };
@@ -45,7 +47,7 @@ export interface ViewContext {
   titles: ReadonlyMap<number, string>;
 }
 
-const hearts = (n: number) => `${'♥'.repeat(Math.max(0, n))}${'♡'.repeat(Math.max(0, RULES.lives - n))}`;
+const hearts = (n: number, max: number) => `${'♥'.repeat(Math.max(0, n))}${'♡'.repeat(Math.max(0, max - n))}`;
 
 function holders(m: BomMatch): Runner[] {
   return m.bombs
@@ -102,35 +104,56 @@ function fleeHint(m: BomMatch, r: Runner): { hint: string; close: boolean } {
 }
 
 export function padView(m: BomMatch, r: Runner): ControllerView {
-  const holding = !!m.bombOf(r.id);
-  const reach = holding && m.phase === 'play' && !!m.passTarget(r.id);
+  const bomb = m.bombOf(r.id);
+  const holding = !!bomb;
+  const locked = holding && m.passLocked(r) > 0;
+  const reach = holding && !locked && m.phase === 'play' && !!m.passTarget(r.id);
   const button: PadButton = {
     id: 'pass',
     label: STR.pass,
-    sub: holding ? (reach ? STR.passNear : STR.passFar) : STR.passIdle,
+    sub: holding ? (locked ? STR.passLocked : reach ? STR.passNear : STR.passFar) : STR.passIdle,
     icon: 'throw',
-    tone: holding ? (reach ? 'orange' : 'yellow') : 'cream',
+    tone: holding && !locked ? (reach ? 'orange' : 'yellow') : 'cream',
     press: 'tap',
     big: true,
   };
+  const buttons: PadButton[] = [button];
+  const rule = m.cfg.dash;
+  if (rule) {
+    buttons.push({
+      id: 'dash',
+      label: STR.dash,
+      sub: holding ? STR.dashChase : STR.dashDodge,
+      icon: 'run',
+      tone: 'yellow',
+      press: 'tap',
+      cooldownMs: Math.round(rule.cooldown * 1000),
+    });
+  }
   const names = holders(m)
     .filter((h) => h.id !== r.id)
     .map((h) => h.name);
+  const stats: { label: string; value: string }[] = [
+    { label: STR.statLives, value: hearts(r.lives, m.cfg.lives) },
+    { label: STR.statRound, value: `${m.roundNo + 1}/${m.rounds}` },
+  ];
+  // Gila: the fuse hint lives only on the holder's own phone (nobody else sees it).
+  const band = bomb ? m.fuseBand(bomb) : null;
+  if (band) stats.push({ label: STR.statFuse, value: STR.fuseBand[band] });
+  else if (r.stats.streak >= 2) stats.push({ label: STR.statStreak, value: STR.streakValue(r.stats.streak) });
   const view: ControllerView = {
     kind: 'pad',
     mode: 'stick',
     color: r.color,
     eyebrow: STR.roundOf(m.roundNo, m.rounds),
     title: holding ? STR.holdTitle : STR.runTitle(names),
-    stats: [
-      { label: STR.statLives, value: hearts(r.lives) },
-      { label: STR.statRound, value: `${m.roundNo + 1}/${m.rounds}` },
-    ],
-    buttons: [button],
+    stats,
+    buttons,
   };
   if (holding) {
-    view.hint = chaseHint(m, r);
+    view.hint = locked ? STR.lockedHint : band === 'long' ? STR.fuseSecret : chaseHint(m, r);
     if (reach) view.alert = { title: STR.nearAlert, tone: 'yellow' };
+    else if (band === 'short') view.alert = { title: STR.fuseAlert, tone: 'red' };
   } else {
     const f = fleeHint(m, r);
     view.hint = f.hint;
@@ -155,16 +178,17 @@ export function viewFor(ctx: ViewContext): ControllerView {
   }
   const withGuests = (v: ControllerView): ControllerView =>
     ctx.guests.length > 0 ? { ...v, guests: ctx.guests } : v;
-  const lives = [{ label: STR.statLives, value: hearts(r.lives) }];
+  const lives = [{ label: STR.statLives, value: hearts(r.lives, m.cfg.lives) }];
   if (m.phase === 'done') {
-    const rank = m.standings().indexOf(r) + 1;
+    const order = m.standings();
+    const rank = order.indexOf(r) + 1;
     const title = ctx.titles.get(id);
     const view: ControllerView = {
       kind: 'result',
       tone: rank === 1 ? 'win' : rank <= 3 ? 'good' : 'neutral',
       title: STR.resultPhoneTitle(rank),
       big: STR.resultPhoneBig(r.lives),
-      subtitle: STR.resultPhoneSub(r.stats.passes),
+      subtitle: placeWhy(order, rank - 1) ?? STR.resultPhoneSub(r.stats.passes),
       stats: [
         { label: STR.statPasses, value: String(r.stats.passes) },
         { label: STR.statNear, value: String(r.stats.nearMisses) },
@@ -190,7 +214,7 @@ export function viewFor(ctx: ViewContext): ControllerView {
         kind: 'countdown',
         value: String(m.roundNo + 1),
         title: STR.introPhoneTitle(m.roundNo),
-        subtitle: STR.introPhoneSub(m.finalRound && m.alive().length >= 3),
+        subtitle: STR.introPhoneSub(m.roundNote, m.roundBombs),
         color: r.color,
         opponents: m
           .alive()
@@ -230,7 +254,10 @@ export function viewFor(ctx: ViewContext): ControllerView {
         kind: 'message',
         eyebrow: STR.roundOf(m.roundNo, m.rounds),
         title: STR.scorePhone(m.roundNo),
-        subtitle: STR.scorePhoneSub(r.lives),
+        subtitle:
+          r.stats.streak >= 2 && !m.lastBoom.includes(id)
+            ? STR.scorePhoneStreak(r.stats.streak)
+            : STR.scorePhoneSub(r.lives),
         tone: 'neutral',
         avatarOf: id,
         stats: lives,

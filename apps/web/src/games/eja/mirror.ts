@@ -8,12 +8,16 @@
  */
 
 import { parseLook } from '@hoorah/protocol';
+import { isLevel, type Level } from '../common/level';
 import {
+  type Announce,
+  type EjaRules,
   type EjaScene,
   type NearKind,
   type Phase,
   phaseLengthOf,
   rankSeats,
+  rulesFor,
   type SceneSeat,
   type Verdict,
 } from './logic';
@@ -23,6 +27,7 @@ import type { Lang, Tier } from './words';
 const PHASES: readonly Phase[] = ['setup', 'intro', 'spell', 'reveal', 'final', 'ended'];
 const VERDICTS: readonly Verdict[] = ['correct', 'near', 'wrong', 'none'];
 const NEARS: readonly NearKind[] = ['missing', 'extra', 'swap', 'typo'];
+const ANNOUNCES: readonly Announce[] = ['sedang', 'sulit', 'maut'];
 const MAX_SEATS = 32;
 const MAX_WORD = 40;
 const MAX_DEF = 400;
@@ -37,6 +42,8 @@ export interface MirrorSeat {
   vd: Verdict;
   nr: NearKind | null;
   g: number;
+  /** Points lost on this word (a wrong Kata Maut). */
+  ls: number;
   lv: number;
   st: number;
   sc: number;
@@ -50,6 +57,11 @@ export interface MirrorSeat {
 export interface EjaMirror {
   v: 1;
   ph: Phase;
+  /** Difficulty level: the far screen derives the clock length, lives and hidden count from it. */
+  lvl: Level;
+  an: Announce | null;
+  /** Solo: the screen's best streak before this run. */
+  bst: number | null;
   lang: Lang;
   solo: boolean;
   i: number;
@@ -79,6 +91,7 @@ export interface MirrorInput {
   reads: number;
   hostId: number | null;
   record: FinalRecord | null;
+  best: number | null;
   info: (id: number) => SeatInfo | undefined;
 }
 
@@ -93,6 +106,9 @@ export function toMirror(x: MirrorInput): EjaMirror {
   return {
     v: 1,
     ph: m.phase,
+    lvl: m.level,
+    an: m.announce,
+    bst: x.best,
     lang: m.lang,
     solo: m.solo,
     i: m.index,
@@ -112,6 +128,7 @@ export function toMirror(x: MirrorInput): EjaMirror {
       vd: s.verdict,
       nr: s.near,
       g: s.gained,
+      ls: s.lost,
       lv: s.lives,
       st: s.streak,
       sc: s.score,
@@ -141,7 +158,7 @@ const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T =>
 function parseSeat(v: unknown): MirrorSeat | null {
   if (!isObj(v) || !isInt(v.id) || !isBool(v.p) || !isBool(v.iw) || !isBool(v.lk)) return null;
   if (!oneOf(VERDICTS, v.vd) || (v.nr !== null && !oneOf(NEARS, v.nr))) return null;
-  if (!isNat(v.g) || !isNat(v.lv) || !isNat(v.st) || !isInt(v.sc)) return null;
+  if (!isNat(v.g) || !isNat(v.ls) || !isNat(v.lv) || !isNat(v.st) || !isInt(v.sc)) return null;
   if (!isNat(v.sp) || !isNat(v.bs) || !isNat(v.c)) return null;
   return {
     id: v.id,
@@ -151,6 +168,7 @@ function parseSeat(v: unknown): MirrorSeat | null {
     vd: v.vd,
     nr: v.nr,
     g: v.g,
+    ls: v.ls,
     lv: v.lv,
     st: v.st,
     sc: v.sc,
@@ -182,6 +200,8 @@ export function applyMirror(json: unknown): EjaMirror | null {
   if (!isObj(json) || json.v !== 1) return null;
   const j = json;
   if (!oneOf(PHASES, j.ph) || (j.lang !== 'id' && j.lang !== 'en')) return null;
+  if (!isLevel(j.lvl) || (j.an !== null && !oneOf(ANNOUNCES, j.an))) return null;
+  if (j.bst !== null && !isNat(j.bst)) return null;
   if (j.tier !== 1 && j.tier !== 2 && j.tier !== 3) return null;
   if (!isBool(j.solo) || !isBool(j.held) || !isInt(j.i) || j.i < -1) return null;
   if (!isNat(j.w) || !isNat(j.n) || !isNat(j.mul) || !isNat(j.reads)) return null;
@@ -203,6 +223,9 @@ export function applyMirror(json: unknown): EjaMirror | null {
   return {
     v: 1,
     ph: j.ph,
+    lvl: j.lvl,
+    an: j.an,
+    bst: j.bst,
     lang: j.lang,
     solo: j.solo,
     i: j.i,
@@ -232,6 +255,7 @@ const seatOf = (s: MirrorSeat): SceneSeat => ({
   verdict: s.vd,
   near: s.nr,
   gained: s.g,
+  lost: s.ls,
   lives: s.lv,
   streak: s.st,
   score: s.sc,
@@ -306,13 +330,35 @@ export class MirrorScene implements EjaScene {
   get roster(): readonly SceneSeat[] {
     return this.seats;
   }
+  private get rules(): EjaRules {
+    return rulesFor(this.state.lvl);
+  }
+  get level(): Level {
+    return this.state.lvl;
+  }
+  get maxLives(): number {
+    return this.rules.lives;
+  }
+  get maut(): boolean {
+    const s = this.state;
+    return !s.solo && s.i >= 0 && s.i === s.w - 1;
+  }
+  get hidden(): boolean {
+    return this.rules.hideLength.includes(this.state.tier);
+  }
+  get announce(): Announce | null {
+    return this.state.an;
+  }
+  get mautPenalty(): number {
+    return this.rules.mautPenalty;
+  }
 
   msLeft(): number {
     return this.frozenLeft ?? this.liveLeft();
   }
 
   phaseLength(): number {
-    return phaseLengthOf(this.state.ph, this.state.tier);
+    return phaseLengthOf(this.state.ph, this.state.tier, this.rules);
   }
 
   standings(): { seat: SceneSeat; rank: number }[] {

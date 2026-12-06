@@ -28,7 +28,7 @@ function make(n: number) {
 }
 
 function input(m: EjaMatch, now: number, over: Partial<MirrorInput> = {}): MirrorInput {
-  return { scene: m, now, held: m.held, reads: 0, hostId: 1, record: null, info, ...over };
+  return { scene: m, now, held: m.held, reads: 0, hostId: 1, record: null, best: null, info, ...over };
 }
 
 function wire(state: EjaMirror): EjaMirror {
@@ -129,8 +129,47 @@ describe('eja mirror', () => {
       { ...good, pl: [{ id: 1, name: 'A', color: '#000' }] },
       { ...good, rec: { best: 'x', isNew: true } },
       { ...good, left: -5 },
+      { ...good, lvl: 'edan' },
+      { ...good, an: 'boss' },
+      { ...good, bst: -1 },
+      { ...good, se: [{ ...seat, ls: -2 }] },
     ];
     for (const b of bad) expect(applyMirror(b)).toBeNull();
+  });
+
+  it('carries the level rules, the Kata Maut and the solo record', () => {
+    let now = 1_000;
+    const m = new EjaMatch({ words: 4, seed: 7, now, players: players(2), level: 'gila' });
+    m.start(now);
+    const step = (ms: number) => {
+      for (let left = ms; left > 0; left -= 500) {
+        now += Math.min(500, left);
+        m.tick(now);
+      }
+    };
+    for (let i = 0; i < 3; i++) {
+      step(TIMING.introMs + 50);
+      m.submit(1, m.word!.word, now);
+      m.submit(2, m.word!.word, now);
+      step(TIMING.revealMs + 50);
+    }
+    expect(m.maut).toBe(true);
+    const scene = new MirrorScene(wire(toMirror(input(m, now, { best: 7 }))), () => now);
+    expect(scene.level).toBe('gila');
+    expect(scene.maut).toBe(true);
+    expect(scene.announce).toBe('maut');
+    expect(scene.hidden).toBe(m.hidden);
+    expect(scene.maxLives).toBe(m.maxLives);
+    expect(scene.mautPenalty).toBe(m.mautPenalty);
+    expect(scene.multiplier).toBe(m.multiplier);
+    expect(scene.mirror.bst).toBe(7);
+    step(TIMING.introMs + 50);
+    m.submit(1, 'qqq', now);
+    m.submit(2, m.word!.word, now);
+    const after = new MirrorScene(wire(toMirror(input(m, now))), () => now);
+    expect(after.phaseLength()).toBe(m.phaseLength());
+    expect(after.roster.map((s) => s.lost)).toEqual(m.roster.map((s) => s.lost));
+    expect(after.roster[0]!.lost).toBeGreaterThan(0);
   });
 
   it('stays small for a full room', () => {

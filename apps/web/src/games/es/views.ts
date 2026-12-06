@@ -5,7 +5,7 @@
  */
 import type { ControllerView, GuestPlayer, SlingMap } from '@hoorah/protocol';
 import { type EsMatch, REACH, type Skater, TIMING } from './logic';
-import { STR } from './strings';
+import { STR, windWord } from './strings';
 
 export interface ViewContext {
   match: EsMatch;
@@ -50,9 +50,17 @@ function slingView(ctx: ViewContext, p: Skater): ControllerView {
   };
   if (aiming && ctx.deadline > 0) view.deadline = ctx.deadline;
   if (p.aim) view.aim = { x: p.aim.x, y: p.aim.y };
-  if (aiming) view.hint = STR.phoneHint;
+  if (aiming) view.hint = aimHint(m);
   else view.locked = true;
   return view;
+}
+
+/** What to keep in mind this shot: blind aims (Gila), the wind, the hole or the rocks. */
+function aimHint(m: EsMatch): string {
+  const L = m.layout;
+  if (L.wind.x !== 0 || L.wind.y !== 0) return STR.phoneWind(windWord(L.wind.x, L.wind.y));
+  if (m.cfg.hideAims) return STR.phoneHintBlind;
+  return STR.phoneTwist[L.kind] ?? STR.phoneHint;
 }
 
 export function viewFor(ctx: ViewContext): ControllerView {
@@ -77,7 +85,11 @@ export function viewFor(ctx: ViewContext): ControllerView {
         kind: 'countdown',
         value: String(Math.max(1, Math.ceil(TIMING.intro - m.phaseT))),
         title: STR.introTitle(m.round, m.roundCount),
-        subtitle: m.isFinal ? STR.introSubFinal : STR.introSub,
+        subtitle: m.isFinal
+          ? `${STR.introSubFinal} ${STR.introArena(m.layout.kind)}`
+          : m.layout.kind === 'open'
+            ? STR.introSub
+            : STR.introArena(m.layout.kind),
         color: p.color,
         opponents: m
           .contestants()
@@ -102,8 +114,13 @@ export function viewFor(ctx: ViewContext): ControllerView {
         return {
           kind: 'message',
           eyebrow: STR.roundOf(m.round, m.roundCount),
-          title: STR.outTitle,
-          subtitle: STR.outSub(m.round + 1 < m.roundCount),
+          title: p.fell?.cause === 'crack' ? STR.outCrackTitle : STR.outTitle,
+          subtitle: [
+            p.fell ? STR.outWhy(p.fell.cause, m.player(p.fell.by ?? 0)?.name ?? '') : '',
+            STR.outSub(m.round + 1 < m.roundCount),
+          ]
+            .filter((x) => x)
+            .join(' '),
           tone: 'bad',
           avatarOf: id,
           stats: [
@@ -122,7 +139,7 @@ export function viewFor(ctx: ViewContext): ControllerView {
         kind: 'message',
         eyebrow: STR.roundOf(m.round, m.roundCount),
         title: STR.endTitle(pts),
-        subtitle: won ? STR.endWin : STR.endSub,
+        subtitle: won ? (p.stats.winStreak >= 2 ? STR.endStreak(p.stats.winStreak) : STR.endWin) : STR.endSub,
         tone: won ? 'good' : 'neutral',
         avatarOf: id,
         stats: [

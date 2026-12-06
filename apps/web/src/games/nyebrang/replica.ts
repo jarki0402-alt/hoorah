@@ -16,11 +16,21 @@ import { celebrate } from '../../shared/confetti';
 import { StageEffects } from './effects';
 import type { Hud } from './hud';
 import { type MapId, World } from './lanes';
-import { type DeathKind, type Dir, type Hop, type Phase, type Posed, poseAt, TUNING } from './logic';
+import {
+  type DeathKind,
+  type Dir,
+  type Hop,
+  LEVEL_RULES,
+  type Phase,
+  type Posed,
+  poseAt,
+  TUNING,
+} from './logic';
 import {
   applyMirror,
   camAt,
   DEATHS,
+  levelOf,
   MarkReader,
   MatchClock,
   type MirrorAction,
@@ -212,7 +222,7 @@ export class NyebrangReplica implements StageModel {
           r.from = null;
           this.place(r);
         }
-        this.fx.death(a.kind, a.x, a.row, s.mo);
+        this.fx.death(a.kind, a.x, a.row, s.mo, LEVEL_RULES[levelOf(s)]);
         return;
       }
       case 'respawn': {
@@ -225,7 +235,7 @@ export class NyebrangReplica implements StageModel {
         const r = this.shown.get(a.id);
         if (r) {
           const p = poseAt(r, this.t);
-          this.fx.near(p.x, p.row);
+          this.fx.near(p.x, p.row, a.streak, a.points);
         }
         return;
       }

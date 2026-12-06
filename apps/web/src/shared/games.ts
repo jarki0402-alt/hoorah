@@ -78,6 +78,8 @@ export interface GameInfo {
    * While one watches, only these games start (staged rollout).
    */
   remote?: boolean;
+  /** Difficulty picker (Santai, Seru, Gila) on the detail page; the game reads `settings.level`. */
+  levels?: boolean;
   logoColor: string;
   howTo: { t: string; d: string }[];
   track?: Track;
@@ -98,6 +100,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'lomba',
     mood: 'heboh',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -125,18 +128,19 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'kuis',
     mood: 'otak',
     available: true,
+    levels: true,
     remote: true,
     badge: 'FAVORIT',
     logoColor: '#FFFFFF',
     howTo: [
       { t: 'Baca soal di layar', d: 'Soal tampil besar di layar utama.' },
       { t: 'Jawab di HP', d: 'Pilih A, B, C, atau D secepat mungkin.' },
-      { t: 'Kejar beruntun', d: '3 benar berturut-turut = poin dobel.' },
+      { t: 'Berani taruhan?', d: 'Soal-soal akhir: pasang taruhan rahasia ×1, ×2, atau ×3 di HP.' },
     ],
     track: 'kuis',
     tips: [
       'Waktu menjawab dihitung di HP-mu, jadi sinyal lambat tidak merugikan.',
-      'Beruntun 3 kali menggandakan poin soal berikutnya.',
+      'Di level Seru dan Gila jawaban salah mengurangi poin. Ragu? Lebih baik pikir dulu.',
     ],
   },
   rusun: {
@@ -197,7 +201,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     title: 'Jago Masak',
     tagline: 'Masak cepat, rapi, enak!',
     description:
-      'Masak hidangan Nusantara langkah demi langkah: potong, ulek, aduk, dan balik. Gerakkan jari di HP seperti memasak sungguhan. Makin cepat dan rapi, makin banyak bintangnya.',
+      'Masak hidangan Nusantara langkah demi langkah: potong, ulek, aduk, dan balik. Gerakkan jari di HP seperti memasak sungguhan. Makin cepat dan rapi, makin banyak bintangnya. Hidangan terakhir dinilai juri, poinnya dobel.',
     minPlayers: 1,
     maxPlayers: 8,
     control: 'Gerakan jari',
@@ -205,22 +209,30 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'ramai',
     available: true,
+    levels: true,
     badge: 'BARU',
     logoColor: '#FF5A1F',
     howTo: [
       { t: 'Lihat langkahnya', d: 'Layar utama menunjukkan langkah masak berikutnya.' },
       { t: 'Gerakkan jari', d: 'Ketuk untuk memotong, putar untuk mengaduk, usap untuk membalik.' },
-      { t: 'Kejar bintang', d: 'Cepat dan tepat dapat bintang tiga.' },
+      {
+        t: 'Kejar bintang',
+        d: 'Hidangan terakhir dinilai juri: poin dobel. Di level Seru dan Gila, gagal mengurangi poin.',
+      },
     ],
     track: 'masak',
-    tips: ['Jangan kelamaan menggoreng, nanti gosong!', 'Bintang tiga butuh kecepatan dan ketepatan.'],
+    tips: [
+      'Jangan kelamaan menggoreng, nanti gosong!',
+      'Bintang tiga butuh kecepatan dan ketepatan.',
+      'Sempurna 3 kali beruntun meniup asap ke dapur lawan yang memimpin!',
+    ],
   },
   ular: {
     id: 'ular',
     title: 'Ular Tangga',
-    tagline: 'Lempar dadu, naik tangga, awas ular!',
+    tagline: 'Dua dadu, kartu rahasia, awas ular!',
     description:
-      'Permainan papan klasik dengan kejutan. Lempar dadu dari HP, panjat tangga, hindari ular. Kotak kejutan dan duel kilat bikin posisi bisa berbalik kapan saja.',
+      'Ular tangga dengan strategi. Mode Seru dan Gila: lempar dua dadu lalu pilih satu, simpan kartu rahasia di HP (Maju 3, Dorong lawan, Perisai ular, Lempar lagi, Tukar posisi di Gila) dan mainkan sebelum melempar. Santai: ular tangga klasik.',
     minPlayers: 1,
     maxPlayers: 6,
     control: 'Lempar dadu',
@@ -228,14 +240,21 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'papan',
     mood: 'santai',
     available: true,
+    levels: true,
     remote: true,
     long: true,
     badge: 'BARU',
     logoColor: '#FFC928',
     howTo: [
-      { t: 'Lempar dadu', d: 'Saat giliranmu, ketuk tombol dadu di HP.' },
-      { t: 'Naik dan turun', d: 'Kaki tangga membawamu naik, kepala ular membawamu turun.' },
-      { t: 'Sampai paling atas', d: 'Yang pertama tiba di kotak terakhir menang.' },
+      {
+        t: 'Pilih dadu',
+        d: 'Seru dan Gila: dua dadu dilempar, pilih yang membawamu ke tangga, bukan ke ular.',
+      },
+      {
+        t: 'Kartu rahasia',
+        d: 'Simpan sampai 2 kartu di HP. Mainkan satu sebelum melempar: maju sendiri atau dorong lawan.',
+      },
+      { t: 'Sampai paling atas', d: 'Yang pertama tiba pas di kotak terakhir menang.' },
     ],
     track: 'ular',
     tips: ['Kotak kejutan bisa menolong atau menjebak.', 'Mendarat di kotak lawan memicu duel kilat!'],
@@ -280,18 +299,24 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'lomba',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FF5A1F',
     howTo: [
       { t: 'Tunggu ayunannya', d: 'Kerupuk bergoyang di tali, ikuti di layar utama.' },
       { t: 'Gigit pas', d: 'Ketuk GIGIT saat kerupuk tepat di depan mulut.' },
-      { t: 'Habiskan duluan', d: 'Yang pertama menghabiskan kerupuk menang.' },
+      {
+        t: 'Habiskan duluan',
+        d: 'Tiap ronde makin cepat dan kerupuknya makin besar. Yang pertama menghabiskan kerupuk menang.',
+      },
     ],
     track: 'kerupuk',
     tips: [
       'Gigitan meleset bikin kamu tersedak sebentar.',
       'Makin sedikit kerupuknya, makin kencang goyangnya.',
+      'Gigitan PAS bikin kerupuk lawan yang memimpin bergoyang!',
+      'Level Gila: angin bisa mengubah kecepatan kerupuk.',
     ],
   },
   karung: {
@@ -307,6 +332,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'lomba',
     mood: 'heboh',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -334,6 +360,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'kuis',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFFFFF',
@@ -342,11 +369,14 @@ export const GAMES: Record<GameId, GameInfo> = {
       { t: 'Tebak isi kepala teman', d: 'Pilih jawaban yang menurutmu dipilih kebanyakan orang.' },
       {
         t: 'Kumpulkan poin',
-        d: 'Sama dengan mayoritas dapat poin. Berdua, sama-sama dapat poin kalau kompak.',
+        d: 'Sama dengan mayoritas dapat poin, soal akhir bernilai lebih. Awas ronde Beda Sendiri!',
       },
     ],
     track: 'kompak',
-    tips: ['Jangan jawab maumu sendiri, tebak jawaban teman.', 'Jawaban unik sendirian tidak dapat poin.'],
+    tips: [
+      'Jangan jawab maumu sendiri, tebak jawaban teman.',
+      'Jawaban unik sendirian tidak dapat poin, kecuali di ronde Beda Sendiri.',
+    ],
   },
   ludo: {
     id: 'ludo',
@@ -361,16 +391,20 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'papan',
     mood: 'santai',
     available: true,
+    levels: true,
     remote: true,
     long: true,
     badge: 'BARU',
     logoColor: '#FFC928',
     howTo: [
-      { t: 'Lempar dadu', d: 'Dapat 6 untuk mengeluarkan bidak dari kandang.' },
-      { t: 'Pilih bidak', d: 'Pilih bidak yang mau dijalankan langsung di HP.' },
+      { t: 'Lempar dadu', d: 'Dapat 6 untuk mengeluarkan bidak. Seru dan Gila: dua dadu sekaligus.' },
+      {
+        t: 'Atur langkahmu',
+        d: 'Seru: pilih satu dadu dan bidaknya. Gila: pakai kedua dadu, boleh dibagi dua bidak.',
+      },
       {
         t: 'Makan dan pulang',
-        d: 'Mendarat di bidak lawan mengirimnya pulang. Bawa semua bidakmu ke tengah.',
+        d: 'Makan lawan dapat lempar lagi. Panah +3 melompat, perisai bikin kebal. Bawa semua bidak ke tengah.',
       },
     ],
     track: 'ludo',
@@ -477,6 +511,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'heboh',
     available: true,
+    levels: true,
     badge: 'BARU',
     logoColor: '#FFC928',
     howTo: [
@@ -500,6 +535,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'kuis',
     mood: 'otak',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFFFFF',
@@ -599,6 +635,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'heboh',
     available: true,
+    levels: true,
     badge: 'BARU',
     logoColor: '#FFC928',
     howTo: [
@@ -610,7 +647,11 @@ export const GAMES: Record<GameId, GameInfo> = {
       },
     ],
     track: 'obby',
-    tips: ['Palang berputar bisa dilompati.', 'Lari penuh sebelum menginjak pegas supaya terlempar jauh.'],
+    tips: [
+      'Palang berputar bisa dilompati.',
+      'Lari penuh sebelum menginjak pegas supaya terlempar jauh.',
+      'Di Seru titik simpan cuma tiap 2 rintangan, di Gila tiap 3: jatuh bisa mundur jauh.',
+    ],
   },
   tali: {
     id: 'tali',
@@ -658,6 +699,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'heboh',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -679,7 +721,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     title: 'Lantai Runtuh',
     tagline: 'Aturan berganti, petak yang salah runtuh!',
     description:
-      'Panggung kuis malam tanpa soal tertulis. Tiap babak layar menyebut aturan baru: warna, simbol, angka, jangan diam, gelombang, sampai lampu padam. Pindah ke petak yang benar sebelum waktu habis, petak yang salah runtuh ke jurang. DORONG lawan di dekatmu, tapi tombolnya perlu jeda. Yang jatuh ikut lagi babak berikutnya, dan babak terakhir berpoin ganda.',
+      'Panggung kuis malam tanpa soal tertulis. Tiap babak layar menyebut aturan baru: warna, simbol, angka, jangan diam, gelombang, campur, sampai lampu padam. Pindah ke petak yang benar sebelum waktu habis, petak yang salah runtuh ke jurang. DORONG lawan di dekatmu, tapi tombolnya perlu jeda. Yang jatuh ikut lagi babak berikutnya, dan babak terakhir berpoin ganda.',
     minPlayers: 1,
     maxPlayers: 8,
     control: 'Joystick + DORONG',
@@ -687,6 +729,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -700,7 +743,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     ],
     track: 'runtuh',
     tips: [
-      'Jatuh tidak lama: poinmu tetap, dan kamu ikut lagi di babak berikutnya.',
+      'Jatuh tidak lama: kamu ikut lagi di babak berikutnya. Di Santai poinmu tetap, di Seru dan Gila poin babak itu hangus.',
       'Babak Gelap berpoin ganda. Ingat petak yang menyala!',
     ],
   },
@@ -717,6 +760,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'heboh',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#EEF8FC',
@@ -752,6 +796,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -782,6 +827,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'heboh',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -839,6 +885,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'kuis',
     mood: 'otak',
     available: true,
+    levels: true,
     remote: true,
     wave: 3,
     badge: 'BARU',

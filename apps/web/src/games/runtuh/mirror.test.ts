@@ -46,7 +46,8 @@ const seats = (n: number) =>
 
 /** A match in the first round (Kotak acak) a few seconds into play: tiles are crumbling. */
 function playing(n: number, seconds = 3): RuntuhMatch {
-  const m = new RuntuhMatch({ players: seats(n), seed: 7 });
+  // Santai opens with Kotak acak: tiles are already crumbling a few seconds in.
+  const m = new RuntuhMatch({ players: seats(n), seed: 7, level: 'santai' });
   for (const p of m.players) m.steer(p.id, 0.6, -0.3);
   for (let i = 0; i < (TIMING.intro + seconds) * 60; i++) m.tick(1 / 60);
   m.drainEvents();
@@ -91,6 +92,8 @@ describe('toMirror / applyMirror', () => {
     log.push({ k: 'fall', id: 1, at: { x: 1.23456, y: -3.0001, z: -2.3333 }, by: -3, next: 1 }, m.sim.t);
     log.push({ k: 'near', id: -3, gap: 0.123456 }, m.sim.t);
     log.push({ k: 'push', id: 2, target: null }, m.sim.t);
+    log.push({ k: 'almost', id: 2, late: 0.0987654 }, m.sim.t);
+    log.push({ k: 'lastCall' }, m.sim.t);
     const s = snapshot(m, T0, log);
     expect(s.ph).toBe('play');
     expect(s.rl).toHaveLength(7);
@@ -98,6 +101,12 @@ describe('toMirror / applyMirror', () => {
     expect(s.tg.length).toBeGreaterThan(0);
     expect(s.ev[0]!.e).toEqual({ k: 'fall', id: 1, at: { x: 1.23, y: -3, z: -2.33 }, by: -3, next: 1 });
     expect(s.ev[1]!.e).toEqual({ k: 'near', id: -3, gap: 0.123 });
+    expect(s.ev[3]!.e).toEqual({ k: 'almost', id: 2, late: 0.099 });
+    const back = applyMirror(wire(s))!;
+    expect(back.ev.map((e) => e.e.k)).toEqual(['fall', 'near', 'push', 'almost', 'lastCall']);
+    // The combined round's rule travels like any other; a Gila lineup fits the wire.
+    const gila = new RuntuhMatch({ players: seats(2), seed: 3, level: 'gila' });
+    expect(applyMirror(wire(snapshot(gila, T0)))!.rl).toContain('campur');
     expect(applyMirror(wire(s))).toEqual(s);
   });
 

@@ -9,7 +9,7 @@ import { useEffect } from 'preact/hooks';
 import type { Face } from '../../shared/art/fruits';
 import { Avatar, Icon } from '../../shared/ui';
 import { CHEF_RECT, type Rect } from './layout';
-import type { Grade, GradeReason, Phase } from './logic';
+import type { Callout, Grade, GradeReason, NearMiss, Phase } from './logic';
 import { DISH_COLOR, type DishId, type StepDef } from './recipes';
 import { STR } from './strings';
 
@@ -30,6 +30,12 @@ export interface HudStation extends HudPlayer {
   /** Showcase only. */
   stars: number | null;
   dishPoints: number | null;
+  /** How close a non-Sempurna grade came. */
+  near: NearMiss | null;
+  /** Name of the rival whose smoke covers this station right now. */
+  smokeFrom: string | null;
+  /** Name of the rival this station's streak sent smoke to this step. */
+  smokeTo: string | null;
 }
 
 export interface FinalRow extends HudPlayer {
@@ -45,8 +51,12 @@ export interface HudModel {
   dishCount: number;
   stepIndex: number;
   step: StepDef;
-  steps: StepDef[];
+  steps: readonly StepDef[];
   chefLine: string | null;
+  /** Escalation chip on the ready card ("MAKIN CEPAT!"). */
+  callout?: Callout | null;
+  /** The current dish is the Hidangan Juri (double points). */
+  judge?: boolean;
   stations: HudStation[];
   rects: Rect[];
   players: HudPlayer[];
@@ -181,6 +191,7 @@ function Header({ m, store }: { m: HudModel; store: HudStore }) {
             <span class="mk-dish-chip" style={{ background: DISH_COLOR[m.dish] }}>
               {STR.dish(m.dish)}
             </span>
+            {m.judge && <span class="mk-judge-chip">{STR.judgeChip}</span>}
             <span class="mk-eyebrow">
               {m.phase === 'showcase'
                 ? STR.dishOf(m.dishIndex + 1, m.dishCount)
@@ -289,10 +300,16 @@ function Station({
         <div key={`${m.stepIndex}-${s.grade}`} class={`mk-stamp ${GRADE_CLASS[s.grade]}`}>
           <div class="mk-stamp-word display outline-text">{STR.gradeShort(s.grade)}</div>
           <div class="mk-stamp-sub">
-            {s.reason ? STR.reason(s.reason, over) : ''}
+            {s.near ? STR.near(s.near) : s.reason ? STR.reason(s.reason, over) : ''}
             <b>{STR.popup(s.points)}</b>
           </div>
           {s.streak >= 2 && s.grade === 'sempurna' && <div class="mk-streak">{STR.streak(s.streak)}</div>}
+          {s.smokeTo && <div class="mk-streak">{STR.smokeSent(s.smokeTo)}</div>}
+        </div>
+      )}
+      {s.smokeFrom && m.phase === 'cook' && (
+        <div class="mk-smoke">
+          <div class="mk-smoke-word display outline-text">{STR.smokeOn(s.smokeFrom)}</div>
         </div>
       )}
       {!s.connected && <div class="mk-off">{STR.offline}</div>}
@@ -363,6 +380,7 @@ function ReadyCard({ m }: { m: HudModel }) {
           <Icon name={st.icon ?? 'hand'} size={22} stroke={2.4} />
           {STR.modeCue(st.mode, st.dir, over)}
         </div>
+        {m.callout && <div class="mk-callout display">{STR.callout(m.callout)}</div>}
       </div>
     </div>
   );
@@ -385,7 +403,10 @@ function IntroPanel({ m }: { m: HudModel }) {
         </div>
       )}
       <div key={`i${m.dishIndex}`} class="mk-card mk-intro">
-        <div class="mk-eyebrow">{STR.dishOf(m.dishIndex + 1, m.dishCount)}</div>
+        <div class="mk-eyebrow">
+          {STR.dishOf(m.dishIndex + 1, m.dishCount)}
+          {m.judge && <span class="mk-judge-chip">{STR.judgeChip}</span>}
+        </div>
         <div class="mk-intro-name display" style={{ color: DISH_COLOR[m.dish] }}>
           {STR.dish(m.dish)}
         </div>

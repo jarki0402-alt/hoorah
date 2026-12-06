@@ -5,7 +5,7 @@
  */
 import type { ControllerView, GuestPlayer, PadButton } from '@hoorah/protocol';
 import { type Contestant, type RuntuhMatch, TIMING } from './logic';
-import { formatSeconds, STR } from './strings';
+import { formatGap, formatSeconds, STR } from './strings';
 
 export const PUSH_BUTTON: PadButton = {
   id: 'push',
@@ -85,11 +85,17 @@ export function viewFor(ctx: ViewContext): ControllerView {
       if (!p.out) return padView(m, p);
       const fresh = p.rounds.length < m.round;
       const next = m.round + 1 < m.rules.length ? m.rules[m.round + 1]! : null;
+      const almost = !fresh && p.almost !== null ? p.almost : null;
+      const fell = STR.fellSub(next, m.round, m.tuning.fallKeeps);
       return {
         kind: 'message',
         eyebrow: STR.roundOf(m.round, m.rules.length),
-        title: fresh ? STR.waitTitle : STR.fellTitle,
-        subtitle: fresh ? STR.waitSub : STR.fellSub(next, m.round),
+        title: fresh ? STR.waitTitle : almost !== null ? STR.almostTitle : STR.fellTitle,
+        subtitle: fresh
+          ? STR.waitSub
+          : almost !== null
+            ? `${STR.almostSub(formatGap(almost))} ${fell}`
+            : fell,
         tone: fresh ? 'neutral' : 'bad',
         avatarOf: id,
         stats: [
@@ -105,7 +111,7 @@ export function viewFor(ctx: ViewContext): ControllerView {
         kind: 'message',
         eyebrow: STR.roundOf(m.round, m.rules.length),
         title: STR.endTitle(pts),
-        subtitle: STR.endSub(!p.out),
+        subtitle: STR.endSub(!p.out, p.streak, m.tuning.fallKeeps),
         tone: p.out ? 'neutral' : 'good',
         avatarOf: id,
         stats: [

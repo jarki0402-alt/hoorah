@@ -25,11 +25,12 @@ import type { GameResult, HoorahGame, MusicIntensity } from '@hoorah/sdk';
 import type * as Phaser from 'phaser';
 import { celebrate } from '../../shared/confetti';
 import { cpuSkill, isCpu, reportSoloResult, soloOpponents } from '../common/cpu';
+import { levelFrom } from '../common/level';
 import { submitRecord } from '../common/records';
 import { fieldSkills, HopBrain, TAKEOVER_SKILL } from './brain';
 import { StageEffects } from './effects';
 import type { BoardRow, Hud, Overlay, ScoreRow } from './hud';
-import { type Dir, type NyebrangEvent, NyebrangMatch, type Runner, TUNING } from './logic';
+import { type Dir, LEVEL_RULES, type NyebrangEvent, NyebrangMatch, type Runner } from './logic';
 import { MIRROR_IDLE_MS, MIRROR_LIVE_MS, toMirror } from './mirror';
 import { buildResult, soloOutcome } from './results';
 import type { NyebrangScene, RunnerLook } from './scene';
@@ -68,6 +69,9 @@ export class Driver {
   private anchor: number | null = null;
   private horns = 0;
   private hornRow = -1;
+  /** New dangers explained once per match on the main screen. */
+  private taughtSink = false;
+  private taughtFastTrain = false;
 
   constructor(
     private readonly game: HoorahGame,
@@ -78,11 +82,12 @@ export class Driver {
     seed: number,
   ) {
     this.cpus = soloOpponents(game.players, SOLO_OPPONENTS);
-    const skills = fieldSkills(cpuSkill(GAME_ID), this.cpus.length);
+    const level = levelFrom(game.settings);
+    const skills = fieldSkills(cpuSkill(GAME_ID) + LEVEL_RULES[level].cpuBoost, this.cpus.length);
     this.cpus.forEach((cpu, i) => {
       this.brains.set(cpu.id, new HopBrain(skills[i] ?? 0.5));
     });
-    this.match = new NyebrangMatch({ rounds, seed, runners: this.runnerList() });
+    this.match = new NyebrangMatch({ rounds, seed, runners: this.runnerList(), level });
     this.fx = new StageEffects(scene, hud);
     this.syncLooks();
   }
@@ -329,11 +334,11 @@ export class Driver {
         case 'death': {
           const r = m.runner(e.id);
           if (!r) break;
-          if (e.kind === 'water' || e.kind === 'drift') this.game.sfx('splash');
+          if (e.kind === 'water' || e.kind === 'drift' || e.kind === 'sink') this.game.sfx('splash');
           else if (e.kind === 'edge') this.game.sfx('stinger-fall');
           else this.game.sfx(e.kind === 'train' ? 'explode' : 'hit');
           if (!isCpu(e.id)) this.game.vibrate(e.id, [80, 40, 80]);
-          this.fx.death(e.kind, r.deathX, r.deathRow, m.mode);
+          this.fx.death(e.kind, r.deathX, r.deathRow, m.mode, m.rules);
           break;
         }
         case 'respawn':
@@ -342,7 +347,7 @@ export class Driver {
         case 'near': {
           this.game.sfx('perfect');
           if (!isCpu(e.id)) this.game.vibrate(e.id, 25);
-          this.fx.near(e.x, e.row);
+          this.fx.near(e.x, e.row, e.streak, e.points);
           break;
         }
         case 'finish': {
@@ -354,6 +359,17 @@ export class Driver {
         }
         case 'train':
           this.game.sfx('bell');
+          if (e.fast && !this.taughtFastTrain) {
+            this.taughtFastTrain = true;
+            this.flash({ kind: 'banner', text: STR.trainFast, tone: 'red' });
+          }
+          break;
+        case 'sinking':
+          if (!this.taughtSink) {
+            this.taughtSink = true;
+            this.game.sfx('tension');
+            this.flash({ kind: 'banner', text: STR.sinkWarn, tone: 'red' });
+          }
           break;
         case 'level':
           this.game.sfx('whistle');
@@ -380,6 +396,13 @@ export class Driver {
       case 'run':
         this.game.sfx('go');
         this.flash({ kind: 'go' }, 700);
+        // Later rondes start denser on Seru and Gila: say so once the go has shown.
+        if (m.round > 0 && m.rules.dRonde > 0) {
+          window.setTimeout(() => {
+            if (!this.ended && m.phase === 'run')
+              this.flash({ kind: 'banner', text: STR.harderRound(m.round + 1), tone: 'yellow' });
+          }, 800);
+        }
         break;
       case 'roundEnd': {
         if (this.hurry) {
@@ -393,7 +416,10 @@ export class Driver {
         const humans = m.roster.filter((r) => !r.cpu);
         if (this.cpus.length > 0 && humans.length === 1) {
           const best = Math.max(0, humans[0]!.best - 1);
-          const rec = submitRecord(GAME_ID, `${m.mode}-${m.map}`, best);
+          // Santai keeps the original record; Seru and Gila keep their own.
+          const variant =
+            m.difficulty === 'santai' ? `${m.mode}-${m.map}` : `${m.mode}-${m.map}-${m.difficulty}`;
+          const rec = submitRecord(GAME_ID, variant, best);
           this.record = rec.isNew ? STR.record : null;
         }
         break;
@@ -508,7 +534,7 @@ export class Driver {
         color: look?.color ?? '#FFC928',
         dist: Math.max(0, r.best - 1),
         state: r.state,
-        back: Math.max(1, Math.ceil(TUNING.respawnS - (m.t - r.deadAt))),
+        back: Math.max(1, Math.ceil(m.rules.respawnS - (m.t - r.deadAt))),
         place: r.place,
       };
     });
@@ -521,6 +547,7 @@ export class Driver {
       round: m.round + 1,
       rounds: m.rounds,
       final: m.isFinal,
+      difficulty: m.difficulty,
       clock: formatClock(m.timeLeft),
       urgent: m.phase === 'run' && m.timeLeft <= 10,
       level: m.level,

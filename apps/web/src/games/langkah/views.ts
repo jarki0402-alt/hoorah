@@ -5,7 +5,7 @@
  */
 import type { ControllerView, GuestPlayer, MenuOption, ViewStat } from '@hoorah/protocol';
 import { type LangkahMatch, STAGES, TIMING, type Walker } from './logic';
-import { ARROW, STAGE_INFO, STR } from './strings';
+import { cueGlyph, STAGE_INFO, STR } from './strings';
 
 export interface ViewContext {
   match: LangkahMatch;
@@ -79,10 +79,10 @@ function padView(ctx: ViewContext, p: Walker): ControllerView {
   const stats: ViewStat[] = [];
   const cue = m.cueFor(p);
   const visible = cue && (cue.hide === null || cue.hide > m.t) && m.stage !== 'ingat';
-  if (ctx.preview && visible && cue) stats.push({ label: STR.statNow, value: ARROW[cue.dir] });
+  if (ctx.preview && visible && cue) stats.push({ label: STR.statNow, value: cueGlyph(cue) });
   const next = m.nextCueFor(p);
   if (ctx.preview && next && m.stage !== 'ingat' && m.stage !== 'gua')
-    stats.push({ label: STR.statNext, value: ARROW[next.dir] });
+    stats.push({ label: STR.statNext, value: cueGlyph(next) });
   stats.push({ label: STR.statStreak, value: String(p.streak) });
   if (stats.length < 3) stats.push({ label: STR.statPoints, value: String(p.total + p.babakPoints) });
   const view: ControllerView = {

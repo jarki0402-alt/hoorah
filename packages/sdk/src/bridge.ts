@@ -78,7 +78,11 @@ export type SfxName =
   | 'flip'
   | 'ding'
   | 'pour'
-  | 'splash';
+  | 'splash'
+  // Promo break between games (main screen only)
+  | 'ad-jingle'
+  | 'ad-whoosh'
+  | 'ad-pass';
 
 const SFX_NAMES: ReadonlySet<string> = new Set<SfxName>([
   'tick',
@@ -139,6 +143,9 @@ const SFX_NAMES: ReadonlySet<string> = new Set<SfxName>([
   'ding',
   'pour',
   'splash',
+  'ad-jingle',
+  'ad-whoosh',
+  'ad-pass',
 ]);
 
 export function isSfxName(name: unknown): name is SfxName {

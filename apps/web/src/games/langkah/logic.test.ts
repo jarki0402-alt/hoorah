@@ -1,5 +1,6 @@
 import { lookAt, lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
+import { LEVELS, type Level } from '../common/level';
 import {
   type Cue,
   dirsOf,
@@ -7,14 +8,19 @@ import {
   isChoice,
   type LangkahEvent,
   LangkahMatch,
+  LEVEL_RULES,
+  OPPOSITE,
   type PlayerInfo,
   POINTS,
   planBabak,
   rng,
   STAGES,
+  STREAK_CALL,
   type Stage,
+  spanOf,
   speedAt,
   TIMING,
+  wantedDir,
 } from './logic';
 import { pickAwards } from './results';
 import { setupView, viewFor } from './views';
@@ -51,8 +57,8 @@ function runUntil(m: LangkahMatch, done: (e: LangkahEvent[]) => boolean, max = 1
   throw new Error('condition not reached');
 }
 
-function started(stage: Stage, n = 2, rounds = 4): LangkahMatch {
-  const m = new LangkahMatch({ players: players(n), rounds, seed: 3 });
+function started(stage: Stage, n = 2, rounds = 4, level?: Level): LangkahMatch {
+  const m = new LangkahMatch({ players: players(n), rounds, seed: 3, ...(level ? { level } : {}) });
   m.choose(stage);
   m.start();
   run(m, TIMING.intro + 0.02);
@@ -190,7 +196,7 @@ describe('judging', () => {
   });
 
   it('shows a memory sequence, then takes it back from memory', () => {
-    const m = started('ingat');
+    const m = started('ingat', 2, 4, 'santai');
     const ev = runUntil(m, (e) => e.some((x) => x.k === 'memorize'));
     expect(ev.find((e) => e.k === 'memorize')).toMatchObject({ length: 3 });
     expect(m.memoCues().length).toBe(3);
@@ -287,5 +293,163 @@ describe('phone views', () => {
     const fell = viewFor({ match: m, id: 1, hostId: 1, guests: [], titles: new Map(), preview: true });
     expect(fell).toMatchObject({ kind: 'message', reactions: true });
     expect(fell.kind === 'message' && fell.subtitle).toContain('2');
+  });
+});
+
+describe('match levels', () => {
+  /** Runs until a cue of `kind` is everyone's current cue (all press every other cue right). */
+  function untilKind(m: LangkahMatch, id: number, kind: Cue['kind']): Cue {
+    for (let i = 0; i < 60 * 60; i++) {
+      const c = m.cueFor(m.player(id)!);
+      if (c && c.kind === kind) return c;
+      for (const p of m.players) {
+        const q = m.cueFor(p);
+        if (q && q.kind !== 'stop' && m.t >= q.at) m.press(p.id, wantedDir(q)!, q.at);
+        if (p.fallen) throw new Error('fell');
+      }
+      m.tick(1 / 60);
+      m.drainEvents();
+    }
+    throw new Error(`no ${kind} cue`);
+  }
+
+  it('starts every babak faster on Seru and Gila and climbs every babak', () => {
+    const step = (level: Level, b: number) => LEVEL_RULES[level].step(b, false);
+    expect([0, 1, 2, 3].map((b) => step('santai', b))).toEqual([0, 0, 1, 1]);
+    for (const level of ['seru', 'gila'] as const)
+      for (let b = 1; b < 4; b++) expect(step(level, b)).toBeGreaterThan(step(level, b - 1));
+    for (const s of STAGES) {
+      const iv = (level: Level, t: number) => intervalAt(s, t, step(level, 0), LEVEL_RULES[level]);
+      expect(iv('seru', 0)).toBeLessThan(iv('santai', 0));
+      expect(iv('gila', 0)).toBeLessThan(iv('seru', 0));
+      expect(iv('gila', 20)).toBeLessThan(iv('santai', 20));
+    }
+  });
+
+  it('keeps Santai pressable from the moment the arrow shows', () => {
+    const m = started('eskalator', 2, 4, 'santai');
+    const c = waitCue(m, 1);
+    expect(c.open).toBe(c.show);
+  });
+
+  it('on Seru only counts a press close to the beat', () => {
+    const m = started('eskalator', 2, 4, 'seru');
+    let c = m.cueFor(m.player(1)!);
+    while (!c) {
+      m.tick(1 / 60);
+      c = m.cueFor(m.player(1)!);
+    }
+    expect(c.open).toBeGreaterThan(c.show);
+    expect(m.press(1, c.dir, (c.show + c.open) / 2)).toBe('fall');
+    expect(m.player(1)!.why).toBe('early');
+    const d = waitCue(m, 2);
+    expect(m.press(2, d.dir, d.at)).toBe('pas');
+  });
+
+  it('never makes a window narrower than 100 ms, even at the fastest Gila tempo', () => {
+    for (const s of STAGES) {
+      const iv = intervalAt(s, 60, 12, LEVEL_RULES.gila);
+      const g = LEVEL_RULES.gila;
+      expect(spanOf(g.before!, iv)).toBeGreaterThanOrEqual(0.1);
+      expect(spanOf(g.after, iv)).toBeGreaterThanOrEqual(0.1);
+      expect(iv).toBeGreaterThan(spanOf(g.before!, iv) + spanOf(g.after, iv));
+    }
+  });
+
+  it('has no special cues on Santai and both kinds on Gila', () => {
+    // Nobody walks, so the babak runs its full minute.
+    const count = (level: Level) => {
+      const m = new LangkahMatch({ players: [], rounds: 4, seed: 5, level });
+      m.choose('eskalator');
+      m.start();
+      run(m, TIMING.intro + 50);
+      expect(m.babak).toBe(0);
+      return {
+        stop: m.cues.filter((c) => c.kind === 'stop').length,
+        flip: m.cues.filter((c) => c.kind === 'flip').length,
+      };
+    };
+    expect(count('santai')).toEqual({ stop: 0, flip: 0 });
+    const gila = count('gila');
+    expect(gila.stop).toBeGreaterThan(0);
+    expect(gila.flip).toBeGreaterThan(0);
+    const seru = count('seru');
+    expect(seru.stop).toBeGreaterThan(0);
+    expect(seru.flip).toBe(0);
+  });
+
+  it('never places two special cues in a row, nor one in the calm opening', () => {
+    for (const seed of [1, 2, 3, 4]) {
+      const m = new LangkahMatch({ players: [], rounds: 4, seed, level: 'gila' });
+      m.choose('titian');
+      m.start();
+      run(m, TIMING.intro + 50);
+      expect(m.babak).toBe(0);
+      m.cues.forEach((c, i) => {
+        if (c.kind === 'step') return;
+        expect(c.at).toBeGreaterThanOrEqual(LEVEL_RULES.gila.calm);
+        expect(m.cues[i - 1]!.kind).toBe('step');
+        if (c.kind === 'flip') expect(dirsOf('titian')).toContain(OPPOSITE[c.dir]);
+      });
+    }
+  });
+
+  it('drops a walker who presses on "JANGAN!" and passes one who holds still', () => {
+    const m = started('eskalator', 2, 4, 'gila');
+    const c = untilKind(m, 1, 'stop');
+    // Walker 2 is on the same cue (both pressed everything right so far).
+    expect(m.player(2)!.next).toBe(c.i);
+    expect(m.press(1, c.dir, Math.max(c.show, c.at - 0.05))).toBe('fall');
+    expect(m.player(1)!.why).toBe('trap');
+    const before = m.player(2)!.step;
+    const ev: LangkahEvent[] = [];
+    while (m.t <= c.close + m.grace + 0.02) {
+      m.tick(1 / 60);
+      ev.push(...m.drainEvents());
+    }
+    expect(m.player(2)!.fallen).toBe(false);
+    expect(m.player(2)!.step).toBe(before + 1);
+    expect(ev).toContainEqual(expect.objectContaining({ k: 'step', id: 2, i: c.i, held: true }));
+  });
+
+  it('passes a held "JANGAN!" when the next press comes after its window', () => {
+    const m = started('eskalator', 1, 4, 'gila');
+    const c = untilKind(m, 1, 'stop');
+    const next = m.cues[c.i + 1];
+    while (!m.cues[c.i + 1]) m.tick(1 / 60);
+    const n = next ?? m.cues[c.i + 1]!;
+    expect(n.show).toBeGreaterThan(c.close);
+    while (m.t < n.at) m.tick(1 / 60);
+    // Pressed on the next beat before the grace ran out: the stop is passed, then this one counts.
+    expect(m.press(1, wantedDir(n) ?? n.dir, n.at)).not.toBe('fall');
+    expect(m.player(1)!.step).toBeGreaterThanOrEqual(2);
+    expect(m.player(1)!.next).toBe(n.i + 1);
+  });
+
+  it('wants the opposite arrow on a reversed cue', () => {
+    const a = started('eskalator', 2, 4, 'gila');
+    const c = untilKind(a, 1, 'flip');
+    while (a.t < c.at) a.tick(1 / 60);
+    expect(wantedDir(c)).toBe(OPPOSITE[c.dir]);
+    expect(a.press(1, c.dir, c.at)).toBe('fall');
+    expect(a.player(1)!.why).toBe('wrong');
+    expect(a.press(2, OPPOSITE[c.dir], c.at)).toBe('pas');
+  });
+
+  it('calls out every ten PAS in a row', () => {
+    const m = started('eskalator', 1, 4, 'santai');
+    const ev: LangkahEvent[] = [];
+    for (let k = 0; k < STREAK_CALL; k++) {
+      const c = waitCue(m, 1);
+      while (m.t < c.at) m.tick(1 / 60);
+      expect(m.press(1, c.dir, c.at)).toBe('pas');
+      ev.push(...m.drainEvents());
+    }
+    expect(ev).toContainEqual({ k: 'streak', id: 1, n: STREAK_CALL });
+  });
+
+  it('makes computer walkers sharper on Gila', () => {
+    for (const level of LEVELS) expect(LEVEL_RULES[level].cpuBoost).toBeGreaterThanOrEqual(0);
+    expect(LEVEL_RULES.gila.cpuBoost).toBeGreaterThan(LEVEL_RULES.seru.cpuBoost);
   });
 });

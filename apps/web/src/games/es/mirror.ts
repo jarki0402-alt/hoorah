@@ -7,12 +7,13 @@
  * 15 times a second. `aimSecondsNow` reads the aim countdown at server time (what the Host judges
  * locks by, not the delayed floe).
  *
- * The floe size (edge and the rim about to break) travels as state, so a far-away screen that
- * missed a state still breaks the rim and starts each round on the right floe.
+ * The floe size (edge and the rim about to break) and its layout (rocks, hole, wind) travel as
+ * state, so a far-away screen that missed a state still breaks the rim and starts each round on
+ * the right floe. On Gila (hidden aims) no aim leaves the Host before the launch.
  */
 import { type Fruit, isFruit, type Look, parseLook } from '@hoorah/protocol';
 import type { EndRow, FinalRow, IntroCard } from './hud';
-import { type EsMatch, PHYS, type Phase, TIMING, type Vec } from './logic';
+import { type ArenaKind, type Disc, type EsMatch, type Layout, PHYS, type Phase, type Vec } from './logic';
 import { PlayoutClock, sinceStamp } from './playout';
 import type { ShowEvent } from './show';
 
@@ -31,6 +32,8 @@ export const EVENT_KEEP_S = 3;
 const BUFFER = 8;
 
 const PHASES: readonly Phase[] = ['intro', 'aim', 'slide', 'settle', 'end', 'final', 'done'];
+const KINDS: readonly ArenaKind[] = ['open', 'rocks', 'hole', 'wind', 'storm'];
+const MAX_ROCKS = 6;
 const MAX_SKATERS = 8;
 const MAX_ROUNDS = 9;
 /** Largest floe radius any lineup starts on (m), with room to spare. */
@@ -44,6 +47,14 @@ const STUN_S = 0.55;
 
 /** id, x, y, vx, vy, aim x, aim y (locked or live, see flags), falling s (-1 = not), score, flags. */
 export type SkaterRow = [number, number, number, number, number, number, number, number, number, number];
+/** Floe layout: kind, rocks [x, y, r], hole [x, y, r] or null, wind [x, y], friction factor. */
+export interface LayoutWire {
+  k: ArenaKind;
+  r: [number, number, number][];
+  h: [number, number, number] | null;
+  w: [number, number];
+  s: number;
+}
 /** End-of-round row: id, points, winner. */
 export type EndWire = [number, number, 0 | 1];
 /** Final table row: id, points per round, total, rank. */
@@ -92,6 +103,7 @@ export interface EsMirror {
   /** First-shot help line. */
   hp: boolean;
   ev: EventEntry[];
+  lo: LayoutWire;
 }
 
 export interface MirrorSource {
@@ -148,14 +160,38 @@ export class EventLog {
   }
 }
 
+const disc = (d: Disc): [number, number, number] => [r2(d.x), r2(d.y), r2(d.r)];
+
+export function layoutWire(l: Layout): LayoutWire {
+  return {
+    k: l.kind,
+    r: l.rocks.slice(0, MAX_ROCKS).map(disc),
+    h: l.hole ? disc(l.hole) : null,
+    w: [r2(l.wind.x), r2(l.wind.y)],
+    s: r2(l.slick),
+  };
+}
+
+export function layoutOf(w: LayoutWire): Layout {
+  return {
+    kind: w.k,
+    rocks: w.r.map(([x, y, r]) => ({ x, y, r })),
+    hole: w.h ? { x: w.h[0], y: w.h[1], r: w.h[2] } : null,
+    wind: { x: w.w[0], y: w.w[1] },
+    slick: w.s,
+  };
+}
+
 function skaterRow(m: EsMatch, id: number, offline: boolean): SkaterRow | null {
   const p = m.player(id);
   if (!p) return null;
-  const aim = p.aim ?? p.live;
+  // Gila: aims stay on the Host until the launch (only "locked" travels).
+  const hidden = m.cfg.hideAims && m.phase === 'aim';
+  const aim = hidden ? null : (p.aim ?? p.live);
   const flags =
     (p.inRound ? FLAG.inRound : 0) |
     (p.out ? FLAG.out : 0) |
-    (p.aim ? FLAG.locked : p.live ? FLAG.live : 0) |
+    (p.aim ? FLAG.locked : p.live && !hidden ? FLAG.live : 0) |
     (p.bumped < STUN_S ? FLAG.stunned : 0) |
     (offline ? FLAG.offline : 0);
   return [
@@ -204,6 +240,7 @@ export function toMirror(src: MirrorSource): EsMirror {
       : null,
     hp: src.help,
     ev: [...src.events],
+    lo: layoutWire(m.layout),
   };
 }
 
@@ -287,6 +324,22 @@ function parseFinal(v: unknown): EsMirror['fi'] | undefined {
   return r ? { c: v.c, r } : undefined;
 }
 
+function parseDisc(v: unknown): [number, number, number] | null {
+  if (!Array.isArray(v) || v.length !== 3) return null;
+  const [x, y, r] = v as unknown[];
+  return isCoord(x) && isCoord(y) && isNum(r) && r > 0 && r <= 5 ? [x, y, r] : null;
+}
+
+function parseLayout(v: unknown): LayoutWire | null {
+  if (!isObj(v) || !oneOf(KINDS, v.k) || !isNum(v.s) || v.s < 0.3 || v.s > 1.5) return null;
+  const r = parseList(v.r, parseDisc, MAX_ROCKS);
+  const h = v.h === null ? null : parseDisc(v.h);
+  if (!r || (v.h !== null && !h) || !Array.isArray(v.w) || v.w.length !== 2) return null;
+  const [wx, wy] = v.w as unknown[];
+  if (!isNum(wx) || !isNum(wy) || Math.hypot(wx, wy) > 5) return null;
+  return { k: v.k, r, h, w: [wx, wy], s: v.s };
+}
+
 function parseVec(v: unknown): Vec | null {
   return isObj(v) && isCoord(v.x) && isCoord(v.y) ? { x: v.x, y: v.y } : null;
 }
@@ -303,9 +356,9 @@ function parseShow(v: unknown): ShowEvent | null {
     }
     case 'fall': {
       const at = parseVec(v.at);
-      if (!at || !isId(v.id) || !isBool(v.crack)) return null;
+      if (!at || !isId(v.id) || !isBool(v.crack) || !isBool(v.hole)) return null;
       if (v.by !== null && !isId(v.by)) return null;
-      return { k: 'fall', id: v.id, by: v.by, crack: v.crack, at };
+      return { k: 'fall', id: v.id, by: v.by, crack: v.crack, hole: v.hole, at };
     }
     case 'nearMiss':
       return isId(v.id) && isNum(v.gap) && v.gap >= 0 && v.gap <= PHYS.nearGap
@@ -338,7 +391,8 @@ export function applyMirror(json: unknown): EsMirror | null {
   const en = parseEnd(j.en);
   const fi = parseFinal(j.fi);
   const ev = parseList(j.ev, parseEvent, MAX_EVENTS);
-  if (!pl || !sk || ic === undefined || en === undefined || fi === undefined || !ev) return null;
+  const lo = parseLayout(j.lo);
+  if (!pl || !sk || ic === undefined || en === undefined || fi === undefined || !ev || !lo) return null;
   return {
     v: 1,
     at: j.at,
@@ -358,6 +412,7 @@ export function applyMirror(json: unknown): EsMirror | null {
     fi,
     hp: j.hp,
     ev,
+    lo,
   };
 }
 
@@ -501,8 +556,8 @@ export class MirrorTimeline {
  * on screen (at least 1, as the Host shows it; 1 once the Host has moved on to the slide). Stands
  * still while the Host is paused.
  */
-export function aimSecondsNow(s: EsMirror, now: number): number {
+export function aimSecondsNow(s: EsMirror, now: number, aimTime: number): number {
   if (s.ph !== 'aim') return 1;
   const phaseT = s.pt + (s.pz ? 0 : sinceStamp(s.at, now) / 1000);
-  return Math.max(1, Math.ceil(TIMING.aim - phaseT - 1e-6));
+  return Math.max(1, Math.ceil(aimTime - phaseT - 1e-6));
 }

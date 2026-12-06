@@ -13,6 +13,7 @@ import type { TickerLine } from './commentary';
 import type { HudMember } from './hud';
 import type { Phase, RoundReason, Team } from './logic';
 import { PlayoutClock, sinceStamp } from './playout';
+import type { Act, SlickPhase } from './rules';
 
 const PHASES: readonly Phase[] = [
   'waiting',
@@ -25,6 +26,9 @@ const PHASES: readonly Phase[] = [
 ];
 const REASONS: readonly RoundReason[] = ['line', 'time', 'draw'];
 const SIDES: readonly Team[] = ['red', 'blue'];
+const SLICKS: readonly SlickPhase[] = ['none', 'soon', 'on'];
+const ACTS: readonly Act[] = [1, 2, 3];
+const SLICK_MUL_MAX = 5;
 const MAX_PLAYERS = 32;
 const MAX_ROUNDS = 9;
 const MAX_HISTORY = 64;
@@ -117,6 +121,10 @@ export interface TarikMirror {
   /** Countdown: ms until the pull starts and one step (ms), null outside the countdown. */
   cd: [number, number] | null;
   hold: boolean;
+  /** Escalation act of the round, Licin moment and its tap multiplier. */
+  ac: Act;
+  sl: SlickPhase;
+  sm: number;
 }
 
 const roundTo = (v: number, digits: number): number => {
@@ -174,6 +182,9 @@ export function toMirror(src: MirrorSource): TarikMirror {
     ring: [Math.round(src.ringStart), src.ringPeriod],
     cd: f.phase === 'countdown' ? [Math.max(0, Math.round(src.countLeft)), Math.round(src.countStep)] : null,
     hold: src.held,
+    ac: f.act,
+    sl: f.slick,
+    sm: roundTo(f.slickMul, 2),
   };
 }
 
@@ -267,6 +278,11 @@ export function applyMirror(json: unknown): TarikMirror | null {
   const red = parseList(j.tm[0], idOrNull);
   const blue = parseList(j.tm[1], idOrNull);
   if (!red || !blue) return null;
+  // Escalation fields: a Host on an older build sends none, which plays as act 1 without Licin.
+  const ac = j.ac === undefined ? 1 : ACTS.find((a) => a === j.ac);
+  const sl = j.sl === undefined ? 'none' : oneOf(SLICKS, j.sl) ? j.sl : undefined;
+  const sm = j.sm === undefined ? 1 : isNum(j.sm) && j.sm >= 1 && j.sm <= SLICK_MUL_MAX ? j.sm : undefined;
+  if (ac === undefined || sl === undefined || sm === undefined) return null;
   // Every id drawn must come with a name and a look.
   const known = new Set(pl.map(([id]) => id));
   if (![...red, ...blue, ...(wt ?? [])].every((id) => known.has(id))) return null;
@@ -300,6 +316,9 @@ export function applyMirror(json: unknown): TarikMirror | null {
     ring,
     cd,
     hold: j.hold,
+    ac,
+    sl,
+    sm,
   };
 }
 
@@ -378,6 +397,9 @@ export function mirrorFacts(s: TarikMirror, live: Sampled, clocks: Clocks): Boar
     lastReason: s.lr,
     matchWinner: s.mw,
     decider: s.dec,
+    act: s.ac,
+    slick: clocks.phase === 'pull' ? s.sl : 'none',
+    slickMul: s.sm,
   };
 }
 

@@ -8,11 +8,12 @@ import type { GameResult, HoorahGame } from '@hoorah/sdk';
 import { signal } from '@preact/signals';
 import type { Sfx } from '../../shared/audio';
 import { celebrate } from '../../shared/confetti';
-import { cpuSkill, isCpu, reportSoloResult } from '../common/cpu';
+import { cpuSkill, isCpu, reportSoloResult, SKILL_MAX, SKILL_MIN } from '../common/cpu';
+import { byLevel, type Level, levelFrom } from '../common/level';
 import { type BrainMove, decide, kataOpponents } from './brain';
 import { GameClock } from './clock';
 import { Lexicon } from './lexicon';
-import { clampLives, type KataEvent, KataMatch, type Presence } from './logic';
+import { clampLives, type KataEvent, KataMatch, minLettersFor, type Presence } from './logic';
 import { buildResult } from './results';
 import { type Banner, burstOver, FrameBus, type LogEntry, type ScreenModel } from './screen';
 import { STR } from './strings';
@@ -25,6 +26,10 @@ const LOG_MAX = 40;
 const BANNER_MS = 2600;
 /** Words this long earn the big cheer. */
 const LONG_WORD = 9;
+/** A streak this long (and every one after it) gets a callout. */
+const STREAK_CALLOUT = 3;
+/** The solo computer players think sharper on Gila and a little gentler on Santai. */
+const SKILL_SHIFT: Readonly<Record<Level, number>> = { santai: -0.1, seru: 0, gila: 0.2 };
 
 function randomSeed(): number {
   const buf = new Uint32Array(1);
@@ -50,12 +55,15 @@ export class KataDriver implements ScreenModel {
   private interval = 0;
   private ended = false;
   private soloReported = false;
+  private duelSoon = false;
   private seq = 0;
 
   constructor(private readonly game: HoorahGame) {
     this.clock = new GameClock(() => game.now());
     this.cpus = kataOpponents(game.players);
-    this.skill = cpuSkill(game.gameId);
+    const level = levelFrom(game.settings);
+    const skill = cpuSkill(game.gameId) + byLevel(level, SKILL_SHIFT);
+    this.skill = Math.min(SKILL_MAX, Math.max(SKILL_MIN, skill));
     this.connected = new Set(game.players.map((p) => p.id));
     const seats: Presence[] = [
       ...game.players.map((p) => ({ id: p.id, connected: true })),
@@ -68,6 +76,7 @@ export class KataDriver implements ScreenModel {
       seed: randomSeed(),
       now: this.clock.now(),
       computers: new Set(this.cpus.map((p) => p.id)),
+      level,
     });
     // Dev-only hook for local harnesses (never in builds).
     if (import.meta.env.DEV) (window as unknown as { __kata?: KataMatch }).__kata = this.match;
@@ -185,6 +194,8 @@ export class KataDriver implements ScreenModel {
         used: m.used,
         skill: this.skill,
         turnMs: m.turnMs,
+        minLetters: m.minLetters,
+        minOptions: m.rules.minOptions,
       });
       this.plan = {
         turn: m.turnNo,
@@ -205,6 +216,12 @@ export class KataDriver implements ScreenModel {
     const events = this.match.drain();
     if (!events.length) return;
     for (const e of events) this.handle(e);
+    if (this.duelSoon) {
+      // After the other callouts of this moment, so the final duel is the one on screen.
+      this.duelSoon = false;
+      this.showBanner(STR.duelBanner);
+      window.setTimeout(() => this.sfx('gong'), 900);
+    }
     this.bump();
     this.syncViews();
   }
@@ -232,8 +249,12 @@ export class KataDriver implements ScreenModel {
           last.after = { prefix: e.prefix, stuck: e.kind === 'stuck' };
         }
         if (e.newRound) {
-          this.showBanner(STR.newRound(e.round, Math.round(m.turnMs / 1000)));
-          this.sfx('whistle');
+          const longer = m.minLetters > minLettersFor(e.round - 1, m.rules);
+          const secs = Math.round(m.turnMs / 1000);
+          this.showBanner(
+            longer ? STR.newRoundLonger(e.round, secs, m.minLetters) : STR.newRound(e.round, secs),
+          );
+          this.sfx(longer ? 'round' : 'whistle');
         } else {
           this.sfx(e.kind === 'stuck' ? 'reveal' : 'tick');
         }
@@ -244,6 +265,21 @@ export class KataDriver implements ScreenModel {
         this.pushLog({ kind: 'word', key: `w${e.link.turn}`, link: e.link });
         this.sfx(e.link.word.length >= LONG_WORD ? 'super' : 'correct');
         this.buzz(e.attempt.by, 30);
+        if (e.trap) {
+          this.showBanner(STR.trapBanner(this.name(e.attempt.by), e.trap.prefix, e.trap.options));
+          window.setTimeout(() => this.sfx('tension'), 300);
+        } else if (e.streak >= STREAK_CALLOUT) {
+          this.showBanner(STR.streakBanner(this.name(e.attempt.by), e.streak));
+        }
+        break;
+      case 'sprung':
+        this.showBanner(STR.sprungBanner(this.name(e.by), e.gained));
+        window.setTimeout(() => this.sfx('cheer'), 400);
+        this.buzz(e.by, [30, 30, 30]);
+        break;
+      case 'escaped':
+        this.showBanner(STR.escapedBanner(this.name(e.id)));
+        window.setTimeout(() => this.sfx('clap'), 300);
         break;
       case 'refused':
         this.pushLog({ kind: 'miss', key: `m${e.attempt.turn}`, attempt: e.attempt });
@@ -252,6 +288,7 @@ export class KataDriver implements ScreenModel {
         break;
       case 'out':
         if (!e.left) window.setTimeout(() => this.sfx('collapse'), 350);
+        if (m.seats.length > 2 && m.alive.length === 2 && m.winner === null) this.duelSoon = true;
         break;
       case 'cue':
         this.sfx('count');

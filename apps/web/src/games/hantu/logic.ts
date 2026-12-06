@@ -88,6 +88,10 @@ export interface MatchOptions {
   /** Id of the computer ghost (negative). */
   cpuId: number;
   rnd?: () => number;
+  /** Seconds of the role reveal before each hunt (REVEAL_S unless shortened, e.g. the demo). */
+  revealS?: number;
+  /** The computer haunts every round and everyone is a resident (the offline demo). */
+  cpuGhost?: boolean;
 }
 
 export class HauntMatch {
@@ -108,6 +112,8 @@ export class HauntMatch {
   private readonly offset: number;
   readonly cpuId: number;
   private readonly rnd: () => number;
+  private readonly revealS: number;
+  private readonly cpuGhost: boolean;
   /** Speed multiplier given to the computer ghost (set by the driver from its skill). */
   cpuSpeed = 1;
 
@@ -116,6 +122,8 @@ export class HauntMatch {
     this.offset = opts.offset;
     this.cpuId = opts.cpuId;
     this.rnd = opts.rnd ?? Math.random;
+    this.revealS = Math.max(0, opts.revealS ?? REVEAL_S);
+    this.cpuGhost = opts.cpuGhost === true;
   }
 
   setPeople(people: readonly Person[]): void {
@@ -183,7 +191,7 @@ export class HauntMatch {
   private beginRound(): void {
     const here = this.connected().map((p) => p.id);
     const ids = here.length ? here : this.people.slice(0, 1).map((p) => p.id);
-    const ghostId = ghostFor(ids, this.round, this.offset, this.cpuId);
+    const ghostId = this.cpuGhost ? this.cpuId : ghostFor(ids, this.round, this.offset, this.cpuId);
     const residents = ids.filter((id) => id !== ghostId);
     const skins = SKINS[this.map];
     const skin = skins[Math.floor(this.rnd() * skins.length)] ?? skins[0]!;
@@ -211,7 +219,7 @@ export class HauntMatch {
     this.phaseT += step;
     switch (this.phase) {
       case 'reveal':
-        if (this.phaseT >= REVEAL_S) this.setPhase('hunt');
+        if (this.phaseT >= this.revealS) this.setPhase('hunt');
         return;
       case 'hunt': {
         const w = this.world;

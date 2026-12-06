@@ -162,7 +162,10 @@ describe('Nyebrang mirror wire', () => {
     expect(runner((r) => (r[7] = 1.5))).toBeNull();
     expect(runner((r) => (r[8] = [0, 0, 0]))).toBeNull();
     expect(runner((r) => (r[8] = [0, 1, 0, 2, 3, 9]))).toBeNull();
-    expect(runner((r) => (r[10] = 5))).toBeNull();
+    expect(runner((r) => (r[10] = 6))).toBeNull();
+    expect(runner((r) => (r[20] = -1))).toBeNull();
+    expect(bad((j) => ((j.w as unknown[])[3] = 3))).toBeNull();
+    expect(bad((j) => (j.w = (j.w as unknown[]).slice(0, 3)))).toBeNull();
     expect(runner((r) => (r[17] = -1))).toBeNull();
   });
 
@@ -349,7 +352,7 @@ describe('Nyebrang mirror replay', () => {
     next.hn = [1, 6];
     expect(reader.read(applyMirror(next)!)).toEqual([
       { type: 'death', id: 2, kind: 'water', x: 4.5, row: 7 },
-      { type: 'near', id: 2 },
+      { type: 'near', id: 2, streak: 1, points: TUNING.nearPoints },
       { type: 'finish', id: 2, place: 1 },
       { type: 'horn', row: 6 },
     ]);

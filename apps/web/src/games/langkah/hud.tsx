@@ -10,7 +10,7 @@ import { signal } from '@preact/signals';
 import { THUMBS } from '../../controller/thumbs/langkah';
 import { svgUrl } from '../../shared/art/svg';
 import { Avatar } from '../../shared/ui';
-import type { Dir } from './logic';
+import type { CueKind, Dir } from './logic';
 import { ARROW, STR } from './strings';
 
 export interface Chip {
@@ -29,17 +29,20 @@ export interface SetupCard {
 
 export interface CueTile {
   dir: Dir;
+  kind: CueKind;
   word: string;
   /** The arrow has gone dark (cave): show a question mark. */
   hidden: boolean;
   /** 0..1 of the window left. */
   left: number;
+  /** The press window is open (Seru, Gila: only close to the beat). */
+  ready: boolean;
 }
 
 export interface CueStrip {
   mode: 'walk' | 'memo' | 'recall' | 'wait';
   now: CueTile | null;
-  next: Dir[];
+  next: { dir: Dir; kind: CueKind }[];
   memo: Dir[];
   memoSeconds: number;
   recallLen: number;
@@ -110,6 +113,8 @@ export class HudStore {
   readonly toasts = signal<Toast[]>([]);
   readonly banner = signal<{ key: number; text: string } | null>(null);
   readonly help = signal(false);
+  readonly helpText = signal('');
+  readonly levelName = signal('');
   readonly paused = signal(false);
   private key = 0;
 
@@ -179,7 +184,9 @@ function Strip({ cue }: { cue: CueStrip }) {
     <div class="lm-strip">
       <div class="lm-now">
         <div class="lm-strip-label">{STR.now}</div>
-        <span class={`lm-tile is-now display ${cue.now.hidden ? 'is-dark' : ''}`}>
+        <span
+          class={`lm-tile is-now display is-${cue.now.kind} ${cue.now.hidden ? 'is-dark' : ''} ${cue.now.ready ? '' : 'is-early'}`}
+        >
           {cue.now.hidden ? '?' : ARROW[cue.now.dir]}
         </span>
         <span class="lm-word">{cue.now.hidden ? '' : cue.now.word}</span>
@@ -192,8 +199,8 @@ function Strip({ cue }: { cue: CueStrip }) {
           <div class="lm-strip-label">{STR.next}</div>
           <div class="lm-next-row">
             {cue.next.map((d, i) => (
-              <span key={i} class="lm-tile is-next display">
-                {ARROW[d]}
+              <span key={i} class={`lm-tile is-next display is-${d.kind}`}>
+                {ARROW[d.dir]}
               </span>
             ))}
           </div>
@@ -237,6 +244,7 @@ export function Hud({ store }: { store: HudStore }) {
           <span class="lm-title">
             {store.title.value}
             {store.double.value && <span class="lm-x2">{STR.double}</span>}
+            {store.levelName.value && <span class="lm-level">{store.levelName.value}</span>}
           </span>
           {store.record.value && <span class="lm-record">{store.record.value}</span>}
         </div>
@@ -390,7 +398,7 @@ export function Hud({ store }: { store: HudStore }) {
           </table>
         </div>
       )}
-      {store.help.value && playing && <div class="lm-help">{STR.help}</div>}
+      {store.help.value && playing && <div class="lm-help">{store.helpText.value || STR.help}</div>}
     </div>
   );
 }

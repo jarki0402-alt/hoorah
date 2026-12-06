@@ -14,6 +14,11 @@ export function formatSeconds(ms: number): string {
 
 export const LETTERS = ['A', 'B', 'C', 'D'] as const;
 
+/** Names of the levels and of the three secret bets (×1, ×2, ×3). */
+const LEVEL_NAMES = { santai: 'Santai', seru: 'Seru', gila: 'Gila' } as const;
+export const BET_NAMES = ['Aman', 'Yakin', 'Nekat'] as const;
+const betName = (bet: number) => BET_NAMES[bet - 1] ?? BET_NAMES[0];
+
 export const STR = {
   logo: 'KUIS NUSANTARA',
   questionChip: (n: number, total: number) => `SOAL ${n} / ${total}`,
@@ -28,7 +33,30 @@ export const STR = {
   timeUp: 'WAKTU HABIS',
   howToTitle: 'CARA MAIN',
   howToText: 'Jawab di HP. Makin cepat benar, makin besar poinnya.',
-  streakTipText: '3 benar beruntun? Poin soal berikutnya dobel!',
+  streakTipText: 'Benar beruntun menambah bonus, sampai +300 per soal!',
+  wrongTipText: (loss: number) => `Jawaban salah: minus ${formatNumber(loss)} poin. Ragu? Pikir dulu.`,
+  betTipText: 'Taruhan semua pemain dibuka bersama jawaban.',
+  levelChip: (level: keyof typeof LEVEL_NAMES) => `LEVEL ${LEVEL_NAMES[level].toUpperCase()}`,
+  bannerTitle: { faster: 'WAKTU MAKIN SINGKAT', bets: 'BABAK TARUHAN', final: 'SOAL PENENTU' },
+  bannerText: {
+    faster: 'Mulai sekarang waktu menjawab terus berkurang.',
+    bets: 'Sebelum soal, pasang taruhan rahasia di HP. Salah, poin taruhan hilang!',
+    final: 'Satu soal terakhir. Semua masih bisa berbalik!',
+  },
+  betEyebrow: (n: number, total: number) => `TARUHAN · SOAL ${n} DARI ${total}`,
+  betTitle: 'Pasang taruhan di HP!',
+  betText: (category: string) => `Soal berikutnya: ${category}. Seberapa yakin kamu?`,
+  betRule: (bet: number, loss: number) =>
+    loss > 0
+      ? `${betName(bet)} ×${bet} · salah −${formatNumber(loss)}`
+      : `${betName(bet)} ×${bet} · tanpa risiko`,
+  betCaption: 'TARUHAN',
+  betTag: (bet: number) => `${betName(bet).toUpperCase()} ×${bet}`,
+  betLostTag: (bet: number) => `×${bet} HANGUS`,
+  statusBetting: 'MENIMBANG…',
+  statusBet: 'SUDAH PASANG',
+  recordChase: (gap: number) => `Butuh ${formatNumber(gap)} poin lagi untuk rekor!`,
+  recordAhead: 'Sudah di atas rekor. Jaga sampai akhir!',
   factTitle: 'TAHUKAH KAMU?',
   startEyebrow: (total: number) => `${total} SOAL · JAWAB DARI HP`,
   startTitle: 'Siap-siap!',
@@ -42,9 +70,9 @@ export const STR = {
   statusNext: 'IKUT SOAL BERIKUT',
   statusCorrect: (sec: string) => `BENAR · ${sec} DTK`,
   statusCorrectShort: (sec: string) => `${sec} DTK`,
-  statusWrong: 'HAMPIR!',
+  statusWrong: 'SALAH',
+  statusLoss: (n: number) => `SALAH · −${formatNumber(n)}`,
   statusMissed: 'WAKTU HABIS',
-  doubleTag: 'DOBEL',
   fastestTag: 'TERCEPAT',
   finalTitle: 'Klasemen Akhir',
   finalSubtitle: (total: number) => `${total} soal selesai. Ini dia juaranya!`,
@@ -71,6 +99,15 @@ export const STR = {
   phoneStartTitle: 'Bersiap!',
   phoneStartText: (total: number) => `${total} soal. Makin cepat benar, makin besar poinnya.`,
   phoneIntroText: 'Lihat soalnya di layar!',
+  finalQuestion: 'Soal Penentu',
+  questionWithBet: (title: string, bet: number) => `${title} · ×${bet}`,
+  betChoiceTitle: (title: string) => `Taruhan · ${title}`,
+  betPrompt: (category: string) => `Soal berikutnya: ${category}. Seberapa yakin kamu?`,
+  betOption: (bet: number, loss: number) =>
+    loss > 0 ? `${betName(bet)}: salah −${formatNumber(loss)}` : `${betName(bet)}: tanpa risiko`,
+  betName,
+  betLockedTitle: 'Taruhan terkunci!',
+  betLockedChip: 'Rahasia sampai jawaban dibuka',
   lockedTitle: 'Terkunci!',
   seconds: (sec: string) => `${sec} detik`,
   fastestSoFar: 'Tercepat sejauh ini',
@@ -85,7 +122,11 @@ export const STR = {
   chipBase: (n: number) => `Benar +${formatNumber(n)}`,
   chipSpeed: (n: number) => `Kecepatan +${formatNumber(n)}`,
   chipStreak: (n: number) => `Beruntun +${formatNumber(n)}`,
-  chipDouble: 'Dobel ×2',
+  chipBet: (bet: number) => `Taruhan ×${bet}`,
+  chipLoss: (n: number) => `Salah −${formatNumber(n)}`,
+  chipBetLost: (bet: number, n: number) => `Taruhan ×${bet} hangus −${formatNumber(n)}`,
+  chipBehind: (sec: string) => `${sec} dtk di belakang yang tercepat`,
+  chipFastest: 'Paling cepat!',
   statRank: 'Peringkat',
   statRankValue: (rank: number, of: number) => `${rank} dari ${of}`,
   statStreak: 'Beruntun',
@@ -93,13 +134,15 @@ export const STR = {
   statCorrect: 'Jawaban benar',
   statCorrectValue: (correct: number, asked: number) => `${correct} dari ${asked}`,
   statBestStreak: 'Beruntun terbaik',
-  streakNeed: (left: number) =>
-    left === 1 ? '1 benar lagi, poin soal berikutnya dobel!' : `${left} benar lagi untuk poin dobel!`,
-  streakHot: 'Beruntun! Poin soal berikutnya dobel!',
+  streakNeed: (bonus: number) => `Benar lagi: bonus beruntun +${formatNumber(bonus)}`,
+  streakHot: 'Bonus beruntun maksimal, +300 tiap soal benar!',
   streakBroken: 'Beruntun putus. Ayo mulai lagi!',
   finalWin: 'Juara kuis!',
   finalRank: (rank: number) => `Peringkat ${rank}`,
   finalTotal: 'Total skor',
+  finalGap: (gap: number) => `Kurang ${formatNumber(gap)} poin dari juara`,
+  statBets: 'Taruhan menang',
+  statBetsValue: (won: number, lost: number) => `${won} menang, ${lost} hangus`,
 
   /* Game result */
   resultTitleOne: (name: string) => `${name} juara kuis!`,

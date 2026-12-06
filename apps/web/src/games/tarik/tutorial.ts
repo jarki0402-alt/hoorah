@@ -60,7 +60,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'tap', label: 'TARIK!' },
     },
     {
-      text: 'Ketukan berirama lebih kuat daripada ketukan asal cepat.',
+      text: 'Jangan asal cepat: napas habis bikin lemas. Atur ritme, kejar super!',
       scene: () =>
         scene(
           SKY,

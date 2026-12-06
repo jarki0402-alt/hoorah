@@ -4,7 +4,7 @@
  */
 
 import type { ControllerView } from '@hoorah/protocol';
-import { computeAwards, type KuisMatch, SCORING, type SoloRecord } from './logic';
+import { BETS, type Bet, computeAwards, isBet, type KuisMatch, SCORING, type SoloRecord } from './logic';
 import { formatNumber, formatSeconds, LETTERS, STR } from './strings';
 
 export interface OptionColor {
@@ -26,11 +26,41 @@ export function optionIndex(id: string | undefined): number {
   return (LETTERS as readonly string[]).indexOf(id.trim().toUpperCase());
 }
 
+/** Progress toward the capped streak bonus (+100 per correct in a row, up to +300). */
 function streakMeter(streak: number): { done: number; total: number; label: string } {
-  const total = SCORING.doubleFrom;
+  const total = SCORING.streakFull;
   if (streak <= 0) return { done: 0, total, label: STR.streakBroken };
   if (streak >= total) return { done: total, total, label: STR.streakHot };
-  return { done: streak, total, label: STR.streakNeed(total - streak) };
+  return {
+    done: streak,
+    total,
+    label: STR.streakNeed(Math.min(SCORING.streakCap, SCORING.streakStep * streak)),
+  };
+}
+
+/** Phone colours of the three bets: calm grey, yellow, hot orange. */
+export const BET_COLORS: readonly OptionColor[] = [
+  { color: '#C4C7CC', dark: '#8C9096' },
+  { color: '#FFC928', dark: '#C99A12' },
+  { color: '#FF8A3D', dark: '#C9601E' },
+];
+
+/** Action id of a bet button ("×2"). */
+export const betKey = (bet: Bet) => `×${bet}`;
+
+/** The bet a phone action names ("×1".."×3", or a bare "1".."3"); null if not a bet. */
+export function betFromAction(id: string | undefined): Bet | null {
+  if (!id) return null;
+  const n = Number(id.trim().replace(/^[×xX]/, ''));
+  return isBet(n) ? n : null;
+}
+
+/** Points the winner is ahead of this player; 0 for the winner. */
+function gapToTop(match: KuisMatch, playerId: number): number {
+  const ranking = match.ranking();
+  const top = ranking[0]?.score ?? 0;
+  const mine = ranking.find((r) => r.playerId === playerId)?.score ?? 0;
+  return Math.max(0, top - mine);
 }
 
 /**
@@ -48,6 +78,15 @@ export function viewFor(
   const n = match.round + 1;
   const total = match.total;
   const q = match.question;
+  const title = match.finalRound ? STR.finalQuestion : STR.questionOf(n, total);
+  const spectator = (): ControllerView => ({
+    kind: 'message',
+    eyebrow: title,
+    title: STR.spectatorTitle,
+    subtitle: STR.spectatorText,
+    avatarOf: playerId,
+    tone: 'neutral',
+  });
 
   switch (match.phase) {
     case 'start':
@@ -60,31 +99,57 @@ export function viewFor(
         tone: 'neutral',
       };
 
-    case 'intro':
+    case 'intro': {
+      const banner = match.banner;
       return {
         kind: 'message',
-        eyebrow: STR.questionOf(n, total),
-        title: q.category,
-        subtitle: STR.phoneIntroText,
-        tone: 'neutral',
+        eyebrow: title,
+        title: banner ? STR.bannerTitle[banner] : q.category,
+        subtitle: banner ? STR.bannerText[banner] : STR.phoneIntroText,
+        tone: banner ? 'warn' : 'neutral',
       };
+    }
 
-    case 'question': {
-      if (!match.isParticipant(playerId)) {
+    case 'bet': {
+      if (!match.isParticipant(playerId)) return spectator();
+      const mine = match.bets.get(playerId);
+      const loss = match.rules.loss;
+      if (mine === undefined) {
         return {
-          kind: 'message',
-          eyebrow: STR.questionOf(n, total),
-          title: STR.spectatorTitle,
-          subtitle: STR.spectatorText,
-          avatarOf: playerId,
-          tone: 'neutral',
+          kind: 'choice',
+          title: STR.betChoiceTitle(title),
+          prompt: STR.betPrompt(q.category),
+          progress: { done: match.round, total },
+          deadline: Math.round(match.clock.server(match.phaseEnd, now)),
+          streak: rec.streak,
+          options: BETS.map((bet) => ({
+            id: betKey(bet),
+            label: STR.betOption(bet, loss[bet - 1] ?? 0),
+            color: BET_COLORS[bet - 1]!.color,
+            dark: BET_COLORS[bet - 1]!.dark,
+          })),
         };
       }
+      return {
+        kind: 'locked',
+        label: STR.betOption(mine, loss[mine - 1] ?? 0),
+        key: betKey(mine),
+        color: BET_COLORS[mine - 1]!.color,
+        dark: BET_COLORS[mine - 1]!.dark,
+        title: STR.betLockedTitle,
+        chips: [STR.betLockedChip],
+        waitingFor: match.waitingForBets(),
+      };
+    }
+
+    case 'question': {
+      if (!match.isParticipant(playerId)) return spectator();
+      const bet = match.betOf(playerId);
       const mine = match.answers.get(playerId);
       if (!mine) {
         return {
           kind: 'choice',
-          title: STR.questionOf(n, total),
+          title: match.betRound ? STR.questionWithBet(title, bet) : title,
           prompt: q.q,
           progress: { done: match.round, total },
           deadline: Math.round(match.deadlineServer(now)),
@@ -99,6 +164,7 @@ export function viewFor(
       }
       const chips = [STR.seconds(formatSeconds(mine.timeMs))];
       if (match.participants.length > 1 && match.fastestAnswer() === playerId) chips.push(STR.fastestSoFar);
+      if (bet > 1) chips.push(STR.chipBet(bet));
       return {
         kind: 'locked',
         label: q.options[mine.option] ?? '',
@@ -116,7 +182,7 @@ export function viewFor(
       if (!outcome) {
         return {
           kind: 'message',
-          eyebrow: STR.questionOf(n, total),
+          eyebrow: title,
           title: STR.spectatorRevealTitle,
           subtitle: STR.spectatorRevealText,
           avatarOf: playerId,
@@ -134,7 +200,16 @@ export function viewFor(
       if (s.correct) {
         const chips = [STR.chipBase(s.base), STR.chipSpeed(s.speed)];
         if (s.streakBonus > 0) chips.push(STR.chipStreak(s.streakBonus));
-        if (s.doubled) chips.push(STR.chipDouble);
+        if (s.bet > 1) chips.push(STR.chipBet(s.bet));
+        // Near miss, honestly measured: how far behind the fastest correct answer this one was.
+        const fastest = match.outcomes.find((o) => o.playerId === match.fastestCorrect);
+        if (match.outcomes.length > 1 && fastest && outcome.timeMs !== null && fastest.timeMs !== null) {
+          chips.push(
+            fastest.playerId === playerId
+              ? STR.chipFastest
+              : STR.chipBehind(formatSeconds(outcome.timeMs - fastest.timeMs)),
+          );
+        }
         return {
           kind: 'result',
           tone: 'good',
@@ -145,12 +220,15 @@ export function viewFor(
           streak: streakMeter(rec.streak),
         };
       }
+      const chips: string[] = [];
+      if (s.penalty > 0) chips.push(s.bet > 1 ? STR.chipBetLost(s.bet, s.penalty) : STR.chipLoss(s.penalty));
       return {
         kind: 'result',
         tone: 'bad',
         title: outcome.option === null ? STR.resultMissed : STR.resultWrong,
-        big: '+0',
+        big: s.total < 0 ? formatNumber(s.total) : '+0',
         subtitle: STR.resultAnswer(LETTERS[q.answer] ?? '', q.options[q.answer] ?? ''),
+        ...(chips.length ? { chips } : {}),
         stats,
         streak: streakMeter(rec.streak),
       };
@@ -160,6 +238,10 @@ export function viewFor(
     case 'ended': {
       const rank = match.rankOf(playerId)?.rank ?? 1;
       const awards = computeAwards(match.awardStats()).filter((a) => a.playerId === playerId);
+      const betStat =
+        rec.betsWon + rec.betsLost > 0
+          ? [{ label: STR.statBets, value: STR.statBetsValue(rec.betsWon, rec.betsLost) }]
+          : [];
       if (match.solo && record) {
         return {
           kind: 'result',
@@ -171,20 +253,23 @@ export function viewFor(
           stats: [
             { label: STR.statCorrect, value: STR.statCorrectValue(rec.correct, rec.asked) },
             { label: STR.statBestStreak, value: String(rec.bestStreak) },
+            ...betStat,
           ],
         };
       }
+      const gap = gapToTop(match, playerId);
       return {
         kind: 'result',
         tone: rank === 1 ? 'win' : 'lose',
         title: rank === 1 ? STR.finalWin : STR.finalRank(rank),
         big: formatNumber(rec.score),
-        subtitle: STR.finalTotal,
+        subtitle: rank === 1 || gap === 0 ? STR.finalTotal : STR.finalGap(gap),
         chips: awards.map((a) => a.title),
         stats: [
           { label: STR.statRank, value: STR.statRankValue(rank, match.roster.length) },
           { label: STR.statCorrect, value: STR.statCorrectValue(rec.correct, rec.asked) },
           { label: STR.statBestStreak, value: String(rec.bestStreak) },
+          ...betStat,
         ],
       };
     }

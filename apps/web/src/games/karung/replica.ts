@@ -86,6 +86,7 @@ export class KarungReplica {
     this.shown = s;
     this.scene.trackLength = s.tl;
     this.scene.hopMs = s.hm;
+    this.scene.setHoles(s.ho);
     this.scene.setRoster(mirrorRoster(s));
     if (!before || before.ph !== s.ph || before.r !== s.r) this.onPhase(before?.ph ?? null, s, now);
     for (const action of this.reader.read(s)) this.play(action);

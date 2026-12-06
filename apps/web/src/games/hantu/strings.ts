@@ -158,4 +158,8 @@ export const STR = {
   awardRunnerDesc: (n: number) => `Kabur ${n}×`,
   awardFly: 'Kunang Penolong',
   awardFlyDesc: (s: number) => `Menerangi ${s} dtk`,
+
+  // Offline demo (`?demo=N`)
+  demoNames: ['Rina', 'Budi', 'Sari', 'Joko', 'Dewi', 'Agus', 'Wati', 'Yudi'],
+  unknownPlayer: 'Pemain',
 };

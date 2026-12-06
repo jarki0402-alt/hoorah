@@ -1,15 +1,18 @@
 import { GESTURE_HOLD } from '@hoorah/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Level } from '../common/level';
 import { submitRecord } from '../common/records';
 import { gridShape, stationRects } from './layout';
 import {
   ALL_DONE_GRACE_MS,
   BURN_GRACE_MS,
+  countNear,
   dishStars,
   GameClock,
   GRADE_POINTS,
   gradeCount,
   gradeHold,
+  holdNear,
   INPUT_GRACE_MS,
   INTRO_FIRST_MS,
   INTRO_MS,
@@ -19,18 +22,32 @@ import {
   READY_MS,
   REVEAL_MS,
   SHOWCASE_MS,
+  SMOKE_MS,
   STAR_BONUS,
   streakBonus,
 } from './logic';
-import { DISHES, type DishId, dishOrder } from './recipes';
+import { DISHES, type DishId, dishOrder, heatCurve, MIN_WINDOW_MS, TUNING, tuneStep } from './recipes';
 import { buildResult, pickAwards, rankStandings, recordKind, soloRecord } from './results';
 import { finalView } from './views';
 
 const EGG = DISHES.nasgor.steps[4]!.hold!;
 
-/** A game clock driven by hand. */
-function game(ids: number[] = [1, 2], dishes: DishId[] = ['nasgor'], opts: { prime?: boolean } = {}) {
-  const L = new MasakLogic({ dishes, roster: ids.map((id) => ({ id, connected: true })), now: 0 });
+/**
+ * A game clock driven by hand. Santai by default: it plays the base recipes, which the older
+ * rule tests below check; the difficulty tests pass Seru or Gila.
+ */
+function game(
+  ids: number[] = [1, 2],
+  dishes: DishId[] = ['nasgor'],
+  opts: { prime?: boolean; level?: Level; seed?: number } = {},
+) {
+  const L = new MasakLogic({
+    dishes,
+    roster: ids.map((id) => ({ id, connected: true })),
+    now: 0,
+    level: opts.level ?? 'santai',
+    seed: opts.seed ?? 7,
+  });
   const log: MasakEvent[] = [];
   let t = 0;
   const taps = new Map<number, number>(ids.map((id) => [id, 100]));
@@ -126,9 +143,12 @@ describe('recipes', () => {
       expect(new Set(d.steps.map((s) => s.mode)).size).toBeGreaterThanOrEqual(3);
     }
   });
-  it('dish order: full menu for 3, seeded distinct picks below', () => {
-    expect(dishOrder(3, 1)).toEqual(['nasgor', 'sate', 'martabak']);
+  it('dish order: seeded and shuffled, the full menu for 3, distinct picks below', () => {
+    expect([...dishOrder(3, 1)].sort()).toEqual(['martabak', 'nasgor', 'sate']);
     expect(dishOrder(9, 1)).toHaveLength(3);
+    const firsts = new Set<string>();
+    for (let s = 0; s < 40; s++) firsts.add(dishOrder(3, s)[0]!);
+    expect(firsts.size).toBe(3);
     const seen = new Set<string>();
     for (let s = 0; s < 40; s++) {
       const one = dishOrder(1, s);
@@ -251,7 +271,12 @@ describe('count steps', () => {
   });
 
   it('u16 counter wrap counts correctly', () => {
-    const L = new MasakLogic({ dishes: ['nasgor'], roster: [{ id: 1, connected: true }], now: 0 });
+    const L = new MasakLogic({
+      dishes: ['nasgor'],
+      roster: [{ id: 1, connected: true }],
+      now: 0,
+      level: 'santai',
+    });
     L.tick(INTRO_FIRST_MS + READY_MS);
     const t = INTRO_FIRST_MS + READY_MS + 2000;
     L.input(1, { taps: 65534, buttons: 0, at: t }, t);
@@ -687,5 +712,246 @@ describe('layout', () => {
       expect(right).toBeLessThanOrEqual(W - 16);
       expect(right).toBeGreaterThanOrEqual(W - 16 - 4);
     }
+  });
+});
+
+/* ------------------------------------------------------------------ difficulty (PRD 6.6) */
+
+type Game = ReturnType<typeof game>;
+
+/** Finish the current count step as Sempurna for every id (a little faster than needed). */
+function perfectRun(g: Game, ids: number[]) {
+  const step = g.L.step;
+  const gap = Math.floor((step.perfectMs / step.target) * 0.9);
+  for (let i = 0; i < step.target; i++) {
+    g.advance(gap);
+    for (const id of ids) g.tap(id);
+  }
+}
+
+describe('difficulty', () => {
+  const all = Object.values(DISHES).flatMap((d) => d.steps);
+  const LEVELS: Level[] = ['santai', 'seru', 'gila'];
+
+  it('Santai plays the base recipes', () => {
+    for (const st of all) {
+      const x = tuneStep(st, TUNING.santai, 1, true, 1);
+      expect(x.timeMs).toBe(st.timeMs);
+      if (!st.hold) {
+        expect(x.target).toBe(st.target);
+        expect(x.perfectMs).toBe(st.perfectMs);
+        continue;
+      }
+      const h = x.hold!;
+      for (const k of ['fillMs', 'lo', 'hi', 'sweet', 'perfect', 'burn'] as const) {
+        expect(h[k]).toBeCloseTo(st.hold[k], 9);
+      }
+    }
+  });
+
+  it('Seru and Gila need a clearly faster hand on count steps', () => {
+    for (const st of all) {
+      if (st.hold) continue;
+      const rate = (l: Level) => {
+        const x = tuneStep(st, TUNING[l], 0, false, 0);
+        return x.target / x.perfectMs;
+      };
+      expect(rate('seru')).toBeGreaterThan(rate('santai') * 1.3);
+      expect(rate('gila')).toBeGreaterThan(rate('seru') * 1.1);
+    }
+  });
+
+  it('hold windows tighten per level but never under MIN_WINDOW_MS; Seru/Gila burn right after', () => {
+    for (const st of all) {
+      if (!st.hold) continue;
+      const ms = (l: Level) => {
+        const h = tuneStep(st, TUNING[l], 0, false, 0).hold!;
+        return h.perfect * h.fillMs;
+      };
+      expect(ms('seru')).toBeLessThan(ms('santai'));
+      expect(ms('gila')).toBeLessThan(ms('seru'));
+      for (const l of LEVELS)
+        for (const heat of [0, 0.5, 1])
+          for (const judge of [false, true])
+            for (const shift of [-1, 0, 1]) {
+              const h = tuneStep(st, TUNING[l], heat, judge, shift).hold!;
+              expect(h.perfect * h.fillMs).toBeGreaterThanOrEqual(MIN_WINDOW_MS - 1e-6);
+              expect(h.sweet - h.perfect).toBeGreaterThanOrEqual(h.lo - 1e-9);
+              expect(h.sweet + h.perfect).toBeLessThanOrEqual(h.hi + 1e-9);
+              expect(h.hi).toBeLessThan(h.burn);
+              expect(h.burn).toBeLessThanOrEqual(1);
+              expect(h.lo).toBeGreaterThan(0.25);
+              if (l !== 'santai') expect(h.burn).toBeLessThan(1);
+            }
+    }
+  });
+
+  it('three acts: a warm-up at base numbers, then a ramp up to the last step', () => {
+    expect(heatCurve(0, 18)).toBe(0);
+    expect(heatCurve(3, 18)).toBe(0);
+    expect(heatCurve(17, 18)).toBe(1);
+    for (let i = 1; i < 18; i++) expect(heatCurve(i, 18)).toBeGreaterThanOrEqual(heatCurve(i - 1, 18));
+    expect(heatCurve(0, 1)).toBe(0);
+  });
+
+  it('the same step is tighter later in the match, and tightest on the Hidangan Juri', () => {
+    const roster = [{ id: 1, connected: true }];
+    const first = new MasakLogic({ dishes: ['nasgor', 'sate', 'martabak'], roster, now: 0, level: 'gila' });
+    const last = new MasakLogic({ dishes: ['sate', 'martabak', 'nasgor'], roster, now: 0, level: 'gila' });
+    const a = first.plan[0]![0]!;
+    const b = last.plan[2]![0]!;
+    expect(a.id).toBe('nasgor-chop');
+    expect(b.id).toBe('nasgor-chop');
+    expect(b.perfectMs).toBeLessThan(a.perfectMs * 0.8);
+    expect(b.timeMs).toBeLessThan(a.timeMs);
+    expect(last.isJudgeDish(2)).toBe(true);
+    expect(last.isJudgeDish(1)).toBe(false);
+    // A single dish has no judge round.
+    expect(new MasakLogic({ dishes: ['sate'], roster, now: 0 }).isJudgeDish(0)).toBe(false);
+  });
+
+  it('defaults to Seru', () => {
+    const L = new MasakLogic({ dishes: ['nasgor'], roster: [{ id: 1, connected: true }], now: 0 });
+    expect(L.level).toBe('seru');
+  });
+
+  it('announces the ramp and the last step (never a ramp on Santai)', () => {
+    const seen = (level: Level) => {
+      const g = game([1], ['nasgor'], { level });
+      const out: (string | null)[] = [];
+      for (let i = 0; i < 6; i++) {
+        g.toCook();
+        out.push(g.L.callout);
+        g.at(g.L.cookEndsAt);
+      }
+      return out;
+    };
+    expect(seen('seru')).toEqual([null, null, 'ramp', null, null, 'last']);
+    expect(seen('santai')).toEqual([null, null, null, null, null, 'last']);
+  });
+
+  it('Seru: unfinished steps need 75 % for Lumayan; Gila 85 %', () => {
+    const step = { target: 20, perfectMs: 3000 };
+    expect(gradeCount(step, 15, null, 0.75).grade).toBe('lumayan');
+    expect(gradeCount(step, 14, null, 0.75).grade).toBe('gagal');
+    expect(gradeCount(step, 16, null, 0.85).grade).toBe('gagal');
+    expect(gradeCount(step, 17, null, 0.85).grade).toBe('lumayan');
+  });
+
+  it('Seru: a failed step costs points, never below zero', () => {
+    const g = game([1], ['nasgor'], { level: 'seru' });
+    const score = () => g.L.stats.get(1)!.score;
+    g.toCook();
+    g.at(g.L.cookEndsAt);
+    expect(g.L.runs.get(1)!.grade).toBe('gagal');
+    expect(g.L.runs.get(1)!.points).toBe(0);
+    g.toCook();
+    perfectRun(g, [1]);
+    g.at(g.L.cookEndsAt);
+    expect(score()).toBe(100);
+    g.toCook();
+    g.at(g.L.cookEndsAt);
+    expect(g.L.runs.get(1)!.points).toBe(-30);
+    expect(score()).toBe(70);
+  });
+
+  it('the Hidangan Juri doubles every point', () => {
+    const g = game([1], ['nasgor', 'sate'], { level: 'seru' });
+    for (let i = 0; i < 400 && g.L.dishIndex === 0; i++) g.advance(1000);
+    g.toCook();
+    expect(g.L.isJudgeDish()).toBe(true);
+    expect(g.L.callout).toBe('judge');
+    perfectRun(g, [1]);
+    expect(g.L.runs.get(1)!.points).toBe(200);
+  });
+
+  it('near misses: just too slow, a few short, released just off the band', () => {
+    const step = { target: 10, perfectMs: 3000 };
+    expect(countNear(step, 10, 3200)).toEqual({ kind: 'slow', ms: 200 });
+    expect(countNear(step, 10, 3000)).toBeNull();
+    expect(countNear(step, 10, 3600)).toBeNull();
+    expect(countNear(step, 8, null)).toEqual({ kind: 'short', left: 2 });
+    expect(countNear(step, 7, null)).toBeNull();
+    expect(countNear(step, 0, null)).toBeNull();
+    const off = EGG.perfect + 100 / EGG.fillMs;
+    expect(holdNear(EGG, EGG.sweet - off)).toEqual({ kind: 'early', ms: 100 });
+    expect(holdNear(EGG, EGG.sweet + off)).toEqual({ kind: 'late', ms: 100 });
+    expect(holdNear(EGG, EGG.sweet)).toBeNull();
+    expect(holdNear(EGG, EGG.burn)).toBeNull();
+    expect(holdNear(EGG, EGG.sweet + EGG.perfect + 300 / EGG.fillMs)).toBeNull();
+  });
+
+  it('a Bagus just past the Sempurna time says how close it was', () => {
+    const g = game([1], ['nasgor'], { level: 'seru' });
+    g.toCook();
+    const start = g.t;
+    const step = g.L.step;
+    g.at(start + step.perfectMs + 200);
+    g.tap(1, step.target - 1, start + 1000);
+    g.tap(1, 1, start + step.perfectMs + 150);
+    const run = g.L.runs.get(1)!;
+    expect(run.grade).toBe('bagus');
+    expect(run.near).toEqual({ kind: 'slow', ms: 150 });
+    const done = g.log.find((e) => e.type === 'done');
+    expect(done && done.type === 'done' && done.near).toEqual({ kind: 'slow', ms: 150 });
+  });
+
+  describe('smoke', () => {
+    /** Player 1 gets Sempurna on the first two steps while player 2 idles. */
+    function twoPerfects(level: Level) {
+      const g = game([1, 2], ['nasgor'], { level });
+      for (let k = 0; k < 2; k++) {
+        g.toCook();
+        perfectRun(g, [1]);
+        g.at(g.L.cookEndsAt);
+      }
+      g.toCook();
+      return g;
+    }
+
+    it("three Sempurna in a row cover the best rival's pad (Seru)", () => {
+      const g = twoPerfects('seru');
+      g.advance(100);
+      g.tap(2);
+      perfectRun(g, [1]);
+      expect(g.log.find((e) => e.type === 'smoke')).toMatchObject({ from: 1, to: 2 });
+      expect(g.L.runs.get(1)!.smokeTo).toBe(2);
+      const run2 = g.L.runs.get(2)!;
+      expect(run2.smokeLive).toBe(true);
+      expect(run2.smokeUntil - run2.smokeAt).toBe(SMOKE_MS.seru);
+      g.advance(100);
+      expect(g.tap(2).counted).toBe(0);
+      g.at(run2.smokeUntil);
+      expect(g.log.some((e) => e.type === 'clear' && e.id === 2)).toBe(true);
+      expect(run2.smokeLive).toBe(false);
+      expect(g.tap(2).counted).toBe(1);
+    });
+
+    it('a rival who already finished gets it at the start of the next count step', () => {
+      const g = twoPerfects('gila');
+      // Same pace, but player 2's last tap lands first: they are done when the smoke comes.
+      perfectRun(g, [2, 1]);
+      expect(g.L.runs.get(2)!.grade).toBe('sempurna');
+      expect(g.L.stats.get(1)!.streak).toBe(3);
+      expect(g.log.some((e) => e.type === 'smoke')).toBe(false);
+      g.at(g.L.cookEndsAt);
+      g.toCook();
+      const smoke = g.log.find((e) => e.type === 'smoke');
+      expect(smoke).toMatchObject({ from: 1, to: 2, until: g.L.cookStartAt + SMOKE_MS.gila });
+    });
+
+    it('never on Santai, never solo', () => {
+      const g = twoPerfects('santai');
+      perfectRun(g, [1]);
+      expect(g.log.some((e) => e.type === 'smoke')).toBe(false);
+      const solo = game([1], ['nasgor'], { level: 'gila' });
+      for (let k = 0; k < 3; k++) {
+        solo.toCook();
+        perfectRun(solo, [1]);
+        solo.at(solo.L.cookEndsAt);
+      }
+      expect(solo.L.stats.get(1)!.streak).toBe(3);
+      expect(solo.log.some((e) => e.type === 'smoke')).toBe(false);
+    });
   });
 });

@@ -7,6 +7,18 @@ import { isCpu } from '../common/cpu';
 import type { KarungMatch, Racer } from './logic';
 import { formatClock, formatRate, STR } from './strings';
 
+/** How long the phone keeps saying HAMPIR! after a near miss (server ms). */
+export const NEAR_SHOW_MS = 600;
+/** Rest cue reaches the phone this many beats early (the relay can take a few hundred ms). */
+const REST_AHEAD_BEATS = 2;
+/** The next hole is announced on the phone from this far away (metres). */
+const HOLE_WARN_M = 4;
+/**
+ * Phones get the ring of the tempo that holds a beat and a bit from now, so a tempo step reaches
+ * them before it starts; the one beat drawn early is off by the step (well under the window).
+ */
+const RING_LOOKAHEAD_MS = 150;
+
 export function waitingView(match: KarungMatch, id: number): ControllerView {
   const enough = match.connectedCount() >= 2;
   return {
@@ -31,9 +43,12 @@ function spectatorView(match: KarungMatch, id: number): ControllerView {
 }
 
 export function countdownView(match: KarungMatch, r: Racer): ControllerView {
+  const holes = match.holes.length;
   const subtitle =
     match.race === 1
-      ? STR.countdownFirst
+      ? holes > 0
+        ? `${STR.countdownFirst} ${STR.countdownHoles(holes)}`
+        : STR.countdownFirst
       : match.isFinalRace()
         ? STR.countdownFinal
         : STR.countdownNext(match.race);
@@ -55,23 +70,36 @@ export function countdownView(match: KarungMatch, r: Racer): ControllerView {
   };
 }
 
-/** One status line: tumbling, leading, or place and metres to go. */
+/** One status line: tumbling, a hole, a rest, leading, or place and metres to go. */
 export function statusLine(match: KarungMatch, r: Racer, server: number): string {
   if (match.stumbling(r.id, server)) return STR.statusStumble;
+  if (match.holeAhead(r) !== null) return STR.statusHole;
+  const hole = match.nextHole(r);
+  if (hole !== null && hole - r.dist <= HOLE_WARN_M) return STR.statusHoleSoon(STR.meters(hole - r.dist));
+  if (match.restNear(server, REST_AHEAD_BEATS)) return STR.statusRest;
   const total = match.field().length;
   const place = match.placeOf(r.id);
   if (place === 1 && r.dist > 0) return STR.statusLead(total);
   return STR.statusPlace(place, total, STR.meters(match.tuning.trackLength - r.dist));
 }
 
+/** Big button text: a hole in front, a rest coming, a fresh near miss, else LOMPAT!. */
+function tapLabel(match: KarungMatch, r: Racer, server: number): string {
+  if (match.holeAhead(r) !== null) return STR.labelHole;
+  if (match.restNear(server, REST_AHEAD_BEATS)) return STR.labelRest;
+  if (server - r.nearAt < NEAR_SHOW_MS) return STR.labelNear;
+  return STR.label;
+}
+
 export function tapView(match: KarungMatch, r: Racer, server: number): ControllerView {
+  const ahead = server + match.tempo.beatMsAt(Math.round(match.tempo.beatAt(server))) + RING_LOOKAHEAD_MS;
   return {
     kind: 'tap',
     teamName: STR.lane((r.lane ?? 0) + 1),
     teamColor: r.color,
-    label: STR.label,
+    label: tapLabel(match, r, server),
     round: STR.phoneRace(match.race, formatClock(match.elapsed())),
-    ring: { start: match.anchor, period: match.tuning.beatMs },
+    ring: match.tempo.ringAt(ahead),
     rate: formatRate(match.tapRate(r.id, server)),
     power: Math.round(Math.min(1, r.dist / match.tuning.trackLength) * 100) / 100,
     combo: match.streakOf(r.id, server),
@@ -91,7 +119,7 @@ function finishedView(match: KarungMatch, r: Racer): ControllerView {
   };
 }
 
-function raceStats(r: Racer) {
+function raceStats(r: Racer): { label: string; value: string }[] {
   return [
     { label: STR.statOnBeat, value: String(r.raceOnBeat) },
     { label: STR.statSupers, value: String(r.raceSupers) },
@@ -99,16 +127,29 @@ function raceStats(r: Racer) {
   ];
 }
 
+/** What cost the most this race, for someone who did not win it; null when nothing stands out. */
+export function raceTip(r: Racer): string | null {
+  if (r.raceFalls > 0) return STR.tipFalls(r.raceFalls);
+  if (r.raceRestHits > 0) return STR.tipRests(r.raceRestHits);
+  if (r.raceStumbles > 0) return STR.tipMash;
+  return null;
+}
+
 export function raceDoneView(match: KarungMatch, r: Racer): ControllerView {
   const place = r.place ?? match.placeOf(r.id);
+  const score = STR.raceDoneSubtitle(r.racePoints, r.points);
+  const tip = place === 1 ? null : raceTip(r);
+  const stats = raceStats(r);
+  if (match.holes.length > 0)
+    stats.push({ label: STR.statLeaps, value: `${r.raceLeaps}/${match.holes.length}` });
   return {
     kind: 'message',
     eyebrow: STR.raceDoneEyebrow(match.race),
     title: STR.raceDoneTitle(place),
-    subtitle: STR.raceDoneSubtitle(r.racePoints, r.points),
+    subtitle: tip ? `${score}. ${tip}` : score,
     tone: place === 1 ? 'good' : place === 2 || place === 3 ? 'neutral' : 'bad',
     avatarOf: r.id,
-    stats: raceStats(r),
+    stats,
   };
 }
 

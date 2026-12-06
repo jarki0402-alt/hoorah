@@ -3,7 +3,6 @@
  * randomness injected. A new line replaces the current one if it is at least as important,
  * or once the current one has been up for HOLD_MS.
  */
-import { BITES } from './logic';
 import { STR } from './strings';
 
 export interface Line {
@@ -15,7 +14,17 @@ export interface Line {
 
 export type CommentEvent =
   | { type: 'go' }
-  | { type: 'bite'; name: string; bites: number; perfect: boolean; firstOfRound: boolean }
+  | {
+      type: 'bite';
+      name: string;
+      bites: number;
+      need: number;
+      perfect: boolean;
+      combo: number;
+      firstOfRound: boolean;
+    }
+  | { type: 'wobble'; name: string; by: string }
+  | { type: 'near'; name: string }
   | { type: 'choke'; name: string }
   | { type: 'warn' }
   | { type: 'finish'; name: string; solo?: boolean }
@@ -48,11 +57,16 @@ export class Commentator {
       case 'go':
         return this.say(STR.cGo, 3, now);
       case 'bite':
-        if (e.bites === BITES - 1) return this.say(STR.cLast(e.name), 3, now);
+        if (e.bites === e.need - 1) return this.say(STR.cLast(e.name), 3, now);
         if (e.firstOfRound) return this.say(STR.cFirst(e.name), 2, now);
+        if (e.perfect && e.combo >= 3) return this.say(STR.cCombo(e.name, e.combo), 2, now);
         if (e.perfect) return this.say(STR.cPerfect(e.name), 1, now);
-        if (e.bites === Math.ceil(BITES / 2)) return this.say(STR.cHalf(e.name), 1, now);
+        if (e.bites === Math.ceil(e.need / 2)) return this.say(STR.cHalf(e.name), 1, now);
         return false;
+      case 'wobble':
+        return this.say(STR.cWobble(e.by, e.name), 2, now);
+      case 'near':
+        return this.say(STR.cNear(e.name), 2, now);
       case 'choke':
         return this.say(STR.cChoke(e.name), 2, now);
       case 'warn':

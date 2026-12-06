@@ -4,8 +4,11 @@
  * to a phone before the reveal.
  */
 import type { ControllerView } from '@hoorah/protocol';
-import { type EjaMatch, LIVES, type Seat } from './logic';
+import type { EjaMatch, Seat } from './logic';
 import { LANG_NAME, NEAR_TEXT, STR, TIER_NAME } from './strings';
+
+/** Longest spelling the phone accepts when the letter count is secret. */
+const HIDDEN_MAX = 20;
 
 const SETUP_COLORS = { id: '#FF5A1F', en: '#2E7D4F' } as const;
 
@@ -42,6 +45,7 @@ function setupView(m: EjaMatch, me: number, ctx: ViewContext): ControllerView {
 }
 
 function eyebrow(m: EjaMatch, s: Seat): string {
+  if (m.maut) return STR.phoneEyebrowMaut(m.index + 1, m.total);
   const tier = TIER_NAME[m.tier];
   return m.solo ? STR.phoneEyebrowSolo(s.streak, tier) : STR.phoneEyebrow(m.index + 1, m.total, tier);
 }
@@ -64,7 +68,7 @@ function revealView(m: EjaMatch, s: Seat): ControllerView {
   }
   const title =
     s.verdict === 'near' && s.near
-      ? NEAR_TEXT[s.near]
+      ? STR.phoneNear(NEAR_TEXT[s.near])
       : s.verdict === 'none'
         ? STR.phoneTimeout
         : STR.phoneWrong;
@@ -73,6 +77,7 @@ function revealView(m: EjaMatch, s: Seat): ControllerView {
     kind: 'result',
     tone: s.verdict === 'near' ? 'neutral' : 'bad',
     title,
+    ...(s.lost > 0 ? { big: STR.minus(s.lost) } : {}),
     subtitle: yours ? `${yours} · ${life}` : life,
     chips: [word],
   };
@@ -117,15 +122,16 @@ export function viewFor(m: EjaMatch, me: number, now: number, ctx: ViewContext):
         };
       }
       const practice = s.lives <= 0;
-      const length = m.word?.word.length ?? 8;
+      const hidden = m.hidden;
+      const length = hidden ? HIDDEN_MAX : (m.word?.word.length ?? 8);
       return {
         kind: 'word',
         eyebrow: eyebrow(m, s),
         title: practice ? STR.phoneTitlePractice : STR.phoneTitle,
-        hint: practice ? STR.phoneHintPractice : STR.phoneHint,
-        lives: { left: s.lives, total: LIVES },
+        hint: practice ? STR.phoneHintPractice : hidden ? STR.phoneHintHidden : STR.phoneHint,
+        lives: { left: s.lives, total: m.maxLives },
         maxLength: length,
-        slots: true,
+        slots: !hidden,
         extra: { id: 'replay', label: STR.replay, style: 'secondary' },
         turn: m.index * 10 + 1,
         ...(m.deadlineAt(now) !== undefined ? { deadline: m.deadlineAt(now) } : {}),

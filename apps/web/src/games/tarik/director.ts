@@ -11,8 +11,9 @@ import type { GameResult, HoorahGame } from '@hoorah/sdk';
 import type * as Phaser from 'phaser';
 import { celebrate } from '../../shared/confetti';
 import { cpuSkill, isCpu, reportSoloResult, soloOpponents } from '../common/cpu';
+import { type Level, levelFrom } from '../common/level';
 import { factsOf, hudFrom, strongerOf } from './board';
-import { PullBrain, type Ring, TAKEOVER_SKILL } from './brain';
+import { type Breath, PullBrain, type Ring, TAKEOVER_SKILL } from './brain';
 import { GameClock } from './clock';
 import { Commentator } from './commentary';
 import { StageEffects } from './effects';
@@ -27,7 +28,9 @@ import {
   type Team,
 } from './logic';
 import { SUPERS_KEPT, type SuperMark, toMirror } from './mirror';
+import { sustainRate } from './rules';
 import type { RosterEntry, TarikScene } from './scene';
+import { STR } from './strings';
 import { viewFor } from './views';
 
 const HUD_MS = 100;
@@ -37,6 +40,10 @@ const COMMENT_MS = 250;
 /** 'pull' sfx at most 6 per second in total. */
 const PULL_SFX_MS = 1000 / 6;
 const SUPER_SFX_MS = 150;
+/** HAMPIR! callouts on the main screen at most this often (a room full of near misses is noise). */
+const NEAR_FX_MS = 400;
+const NEAR_COLOR = '#FFE08A';
+const WINDED_COLOR = '#A8ABB2';
 const RING_SYNC_MS = 5000;
 /**
  * Long-distance play: display state for a far-away screen, ~15 Hz while pulling (every 4th frame
@@ -62,6 +69,8 @@ export class Director {
   private lastRingSync = Number.NEGATIVE_INFINITY;
   private lastPullSfx = Number.NEGATIVE_INFINITY;
   private lastSuperSfx = Number.NEGATIVE_INFINITY;
+  private lastNearFx = Number.NEGATIVE_INFINITY;
+  private readonly level: Level;
   private readonly fx: StageEffects;
   /** Counted taps per team over the whole match, and the latest supers, for a far-away screen. */
   private readonly tapTotals: Record<Team, number> = { red: 0, blue: 0 };
@@ -83,11 +92,12 @@ export class Director {
     private readonly hud: Hud,
     private readonly phaser: Phaser.Game,
   ) {
-    this.match = new TarikMatch({ rounds: parseRounds(game.settings.rounds) });
+    this.level = levelFrom(game.settings);
+    this.match = new TarikMatch({ rounds: parseRounds(game.settings.rounds), level: this.level });
     this.fx = new StageEffects(scene, hud);
     this.cpus = soloOpponents(game.players, 1);
     const skill = cpuSkill(game.gameId);
-    for (const cpu of this.cpus) this.brains.set(cpu.id, new PullBrain(skill));
+    for (const cpu of this.cpus) this.brains.set(cpu.id, new PullBrain(skill, this.level));
   }
 
   start(): void {
@@ -165,6 +175,10 @@ export class Director {
       }
     }
     if (r.super) this.onSuper(r.playerId, team, r.combo, t);
+    else if (r.near && t - this.lastNearFx >= NEAR_FX_MS) {
+      this.lastNearFx = t;
+      this.fx.callout(team, STR.nearFloat, NEAR_COLOR);
+    }
   }
 
   /* ------------------------------------------------------------------ computer seats */
@@ -192,7 +206,7 @@ export class Director {
       if (this.takeover.has(p.id) || !this.started) continue;
       if (!this.match.member(p.id)?.team || this.humans().length < 2) continue;
       this.takeover.add(p.id);
-      this.brains.set(p.id, new PullBrain(TAKEOVER_SKILL));
+      this.brains.set(p.id, new PullBrain(TAKEOVER_SKILL, this.level));
     }
     for (const id of this.takeover) {
       if (present.has(id)) continue;
@@ -204,18 +218,21 @@ export class Director {
   /** Feed the brains' taps for this frame into the match. */
   private driveBrains(t: number, server: number): void {
     const match = this.match;
-    const tu = match.tuning;
     const ring: Ring = {
       start: match.ringStart,
-      period: tu.ringPeriodMs,
-      window: tu.superWindowMs,
-      quiet: tu.superQuietMs,
+      period: match.ringPeriod,
+      window: match.superWindow,
+      quiet: match.tuning.superQuietMs,
     };
+    const st = match.rules.stamina;
     for (const [id, brain] of this.brains) {
       const m = match.member(id);
       if (!m?.team) continue;
       const behind = m.team === 'red' ? match.p : -match.p;
-      for (const at of brain.update(server, { ring, behind })) {
+      const breath: Breath | null = st
+        ? { stamina: m.stamina, winded: m.winded, lowAt: st.lowAt, sustain: sustainRate(st) }
+        : null;
+      for (const at of brain.update(server, { ring, behind, breath })) {
         if (this.ended || match.phase !== 'pull') return;
         this.applyTap(id, (Math.max(0, m.lastTaps) + 1) & 0xffff, at, t, server);
       }
@@ -330,13 +347,41 @@ export class Director {
         for (const brain of this.brains.values()) brain.startRound(server);
         this.game.sfx('go');
         this.fx.resetFloats(t);
-        this.hud.syncRing(e.ringStart, match.tuning.ringPeriodMs, server);
+        this.hud.syncRing(e.ringStart, match.ringPeriod, server);
         this.lastRingSync = t;
         this.sendViews(true);
         this.comment(
-          { type: 'roundStart', round: e.round, decider: match.isDecider() && match.history.length > 0 },
+          {
+            type: 'roundStart',
+            round: e.round,
+            decider: match.isDecider() && match.history.length > 0,
+            faster: match.act > 1,
+          },
           t,
         );
+        return;
+      case 'winded': {
+        const m = match.member(e.id);
+        if (!m?.team) return;
+        this.fx.callout(m.team, STR.windedFloat, WINDED_COLOR);
+        if (this.online.has(m.id)) this.game.vibrate(m.id, [40, 60, 40]);
+        this.comment({ type: 'winded', name: m.name }, t);
+        this.sendView(m.id, false);
+        return;
+      }
+      case 'slickSoon':
+        this.game.sfx('tension');
+        this.comment({ type: 'slickSoon' }, t);
+        this.sendViews(false);
+        return;
+      case 'slick':
+        this.game.sfx('go');
+        this.comment({ type: 'slick' }, t);
+        this.sendViews(false);
+        return;
+      case 'slickEnd':
+        this.comment({ type: 'slickEnd' }, t);
+        this.sendViews(false);
         return;
       case 'warning':
         this.game.sfx('tension');
@@ -388,7 +433,7 @@ export class Director {
 
   private syncRing(): void {
     this.lastRingSync = this.clock.now();
-    this.hud.syncRing(this.match.ringStart, this.match.tuning.ringPeriodMs, this.game.now());
+    this.hud.syncRing(this.match.ringStart, this.match.ringPeriod, this.game.now());
   }
 
   private vibrateRound(winner: Team | null): void {
@@ -439,7 +484,7 @@ export class Director {
         supers: this.supers,
         ticker: this.commentator.current,
         ringStart: match.ringStart,
-        ringPeriod: match.tuning.ringPeriodMs,
+        ringPeriod: match.ringPeriod,
         countLeft: match.phase === 'countdown' ? 3 * match.tuning.countStepMs - (t - match.phaseStart) : 0,
         countStep: match.tuning.countStepMs,
         held: this.clock.paused,

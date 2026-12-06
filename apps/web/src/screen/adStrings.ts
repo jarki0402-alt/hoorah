@@ -10,6 +10,9 @@ export const AD_STR = {
   trial: (trialMinutes: number) => `Coba gratis ${trialMinutes} menit`,
   pass: 'Punya kode Pass?',
   newBadge: 'BARU',
+  /** The Pass card at the end of the break: one line per benefit, shown one by one. */
+  perks: ['Sampai 16 pemain', 'Semua 30 game', 'Tanpa iklan'],
+  cardLine: 'Buka semua keseruan',
   remaining: (s: number) => `Game mulai dalam ${s} detik`,
   wait: 'Game berikutnya mulai setelah jeda ini',
 } as const;

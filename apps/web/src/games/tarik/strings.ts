@@ -16,6 +16,11 @@ export function formatClock(ms: number): string {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
+/** Multiplier for display: 2 -> "2", 2.4 -> "2,4". */
+function formatMul(mul: number): string {
+  return String(Math.round(mul * 10) / 10).replace('.', ',');
+}
+
 const TEAM_UPPER: Record<Team, string> = { red: 'TIM MERAH', blue: 'TIM BIRU' };
 const TEAM_LABEL: Record<Team, string> = { red: 'Tim Merah', blue: 'Tim Biru' };
 const TEAM_SHORT: Record<Team, string> = { red: 'Merah', blue: 'Biru' };
@@ -45,11 +50,17 @@ export const STR = {
   superFloat: 'SUPER!',
   combo: (n: number) => `KOMBO x${n}`,
   plus: (n: number) => `+${n}`,
+  nearFloat: 'HAMPIR!',
+  windedFloat: 'LEMAS!',
+  slickSoonBar: 'AWAS LICIN!',
+  slickOnBar: (mul: number) => `LICIN! TARIKAN x${formatMul(mul)}`,
 
   /* TV overlays */
   waitingTitle: 'Butuh minimal 2 pemain',
   waitingSubtitle: 'Ajak teman scan kode QR untuk bergabung. Permainan mulai otomatis.',
   getReady: 'Siap-siap…',
+  noteFaster: 'Makin cepat! Tali makin berat',
+  noteFinal: 'Babak terakhir! Cincin paling cepat',
   roundWin: (t: Team) => `${TEAM_SHORT[t].toUpperCase()} MENANG!`,
   roundDraw: 'SERI!',
   reasonLine: (t: Team) => `Bendera melewati garis ${TEAM_SHORT[t].toLowerCase()}`,
@@ -72,6 +83,7 @@ export const STR = {
   phoneReadyTitle: 'Siap-siap…',
   phoneReadySubtitle: 'Pegang HP mendatar, ibu jari siap di tombol.',
   countdownFirst: 'Ketuk secepatnya saat TARIK! muncul.',
+  countdownBreath: 'Jaga napas! Terlalu ngebut bikin lemas.',
   countdownWon: (round: number) => `Ronde ${round} kamu menang. Pertahankan!`,
   countdownLost: (round: number) => `Ronde ${round} lepas. Saatnya balas!`,
   countdownDraw: 'Ronde tadi seri. Habis-habisan!',
@@ -80,6 +92,16 @@ export const STR = {
   betweenLost: 'Ronde lepas!',
   betweenDraw: 'Seri!',
   betweenScore: (red: number, blue: number) => `Merah ${red} – ${blue} Biru`,
+  betweenWindedTip: (n: number) => `Kamu lemas ${n} kali. Atur napas, kejar super!`,
+  betweenNoSuperTip: 'Belum ada super. Diam sebentar, ketuk pas di garis!',
+  labelWinded: 'LEMAS!',
+  labelSlick: 'LICIN!',
+  labelNear: 'HAMPIR!',
+  hintWinded: 'Napas habis! Jeda sebentar',
+  hintLow: 'Napas menipis, pelankan',
+  hintSlickSoon: 'Awas licin! Simpan tenaga',
+  hintSlick: 'Licin! Tarikan berlipat',
+  statWinded: 'Lemas',
   statTaps: 'Ketukan',
   statSupers: 'Super',
   statCombo: 'Kombo terbaik',
@@ -103,6 +125,11 @@ export const STR = {
   /* Commentator ticker: `bold` is shown in bold, then `text`. */
   tickRoundStart: (round: number) => ({ bold: `Ronde ${round}`, text: ' dimulai! Tarik sekuat tenaga!' }),
   tickFinalRound: { bold: 'Ronde penentuan!', text: ' Semua atau tidak sama sekali!' },
+  tickFaster: (round: number) => ({ bold: `Ronde ${round}:`, text: ' makin cepat, tali makin berat!' }),
+  tickWinded: (name: string) => ({ bold: name, text: ' kehabisan napas! Tarikannya melemah.' }),
+  tickSlickSoon: { bold: 'Awas licin!', text: ' Sebentar lagi tarikan berlipat.' },
+  tickSlick: { bold: 'Licin!', text: ' Setiap tarikan berlipat, habiskan tenaga sekarang!' },
+  tickSlickEnd: { bold: '', text: 'Tali kering lagi. Atur napas!' },
   tickSuperStreak: (name: string, n: number, rival: string | null) => ({
     bold: name,
     text: ` ${n} kali super beruntun!${rival ? ` ${rival}, jangan kendor!` : ''}`,

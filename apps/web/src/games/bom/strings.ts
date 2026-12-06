@@ -2,6 +2,10 @@
  * Every player-facing text of Bom Oper (Indonesian, no em dash). Code and identifiers stay English.
  */
 import type { ArenaId } from './arena';
+import type { FuseBand, RoundNote } from './logic';
+
+/** Seconds with one decimal, Indonesian style: 12,4. */
+const sec = (s: number): string => (Math.round(s * 10) / 10).toFixed(1).replace('.', ',');
 
 const and = (list: readonly string[]): string =>
   list.length <= 1 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} dan ${list[list.length - 1]}`;
@@ -33,15 +37,20 @@ export const STR = {
   pickStart: 'Mulai',
   pickWaiting: (host: string) => (host ? `${host} sedang memilih tempat` : 'Host sedang memilih tempat'),
   pickScreenSub: (host: string) => (host ? `${host} memilih di HP` : 'Host memilih di HP'),
-  pickNote: (n: number, rounds: number) => `${n} pemain · ${rounds} ronde · 3 nyawa`,
+  pickNote: (n: number, rounds: number, lives: number) => `${n} pemain · ${rounds} ronde · ${lives} nyawa`,
 
   roundOf: (no: number, total: number) => `Ronde ${no + 1}/${total}`,
   roundLong: (no: number, total: number) => `Ronde ${no + 1} dari ${total}`,
   brand: (no: number, total: number) => `RONDE ${no + 1}/${total}`,
   finalName: 'Ronde terakhir',
-  finalLine: 'Dua bom sekaligus!',
+  finalLine: (bombs: number) => (bombs === 2 ? 'Dua bom sekaligus!' : 'Sumbu paling pendek!'),
   roundName: (no: number) => `Ronde ${no + 1}`,
-  roundLine: 'Bom jatuh ke pemain acak',
+  roundLines: {
+    first: 'Bom jatuh ke pemain acak',
+    shorter: 'Sumbu makin pendek!',
+    two: 'Mulai sekarang: dua bom!',
+    final: 'Ronde terakhir',
+  } satisfies Record<RoundNote, string>,
 
   /* Intro card */
   howStick: 'Joystick',
@@ -50,6 +59,8 @@ export const STR = {
   howPassSub: 'ketuk saat teman di dalam lingkar merah',
   howImmune: 'Kebal 2 detik',
   howImmuneSub: 'bom tidak bisa langsung dioper balik',
+  howDash: 'NGEBUT',
+  howDashSub: 'lari kencang sebentar untuk kabur atau mengejar',
 
   /* HUD */
   holderBanner: (names: readonly string[]) => `BOM DI TANGAN ${and(names).toUpperCase()}`,
@@ -66,11 +77,15 @@ export const STR = {
   nearFloat: 'NYARIS!',
   boomFloat: 'BUM!',
   noOneFloat: 'Terlalu jauh',
+  missFloat: 'Meleset!',
+  dashFloat: 'NGEBUT!',
+  escapeFloat: 'LOLOS TIPIS!',
+  escapeToast: (names: readonly string[]) => `${and(names)} lolos tipis dari ledakan!`,
   passToast: (a: string, b: string) => `${a} oper ke ${b}`,
   nearToast: (a: string) => `NYARIS! ${a} oper di detik terakhir`,
   boomToast: (name: string) => `BUM! ${name} kehilangan 1 nyawa`,
   outToast: (name: string) => `${name} kehabisan nyawa`,
-  finalToast: 'Ronde terakhir: dua bom!',
+  finalToast: (two: boolean) => (two ? 'Ronde terakhir: dua bom!' : 'Ronde terakhir: sumbu paling pendek!'),
 
   /* Score card */
   scoreTitle: (no: number) => `Ronde ${no + 1} selesai`,
@@ -84,6 +99,17 @@ export const STR = {
   passNear: 'Dekat!',
   passFar: 'kejar teman',
   passIdle: 'kabur!',
+  passLocked: 'tunggu...',
+  dash: 'NGEBUT',
+  dashChase: 'kejar',
+  dashDodge: 'hindari',
+  lockedHint: 'OPER meleset! Tunggu sebentar, sumbu terus menyala',
+  statFuse: 'Sumbu',
+  fuseBand: { long: 'Panjang', mid: 'Menipis', short: 'Habis!' } satisfies Record<FuseBand, string>,
+  fuseAlert: 'Sumbu hampir habis! Oper sekarang',
+  fuseSecret: 'Cuma kamu yang tahu sisa sumbunya',
+  statStreak: 'Lolos',
+  streakValue: (n: number) => `${n}x`,
   holdTitle: 'Kamu pegang bom!',
   runTitle: (names: readonly string[]) => `Kabur! Bom di ${and(names)}`,
   statLives: 'Nyawa',
@@ -96,7 +122,16 @@ export const STR = {
   nearAlert: 'Dekat! Ketuk OPER',
   dangerAlert: 'Pemegang bom dekat!',
   introPhoneTitle: (no: number) => `Ronde ${no + 1}`,
-  introPhoneSub: (final: boolean) => (final ? 'Ronde terakhir: dua bom!' : 'Bom jatuh sebentar lagi'),
+  introPhoneSub: (note: RoundNote, bombs: number) =>
+    note === 'final'
+      ? bombs === 2
+        ? 'Ronde terakhir: dua bom!'
+        : 'Ronde terakhir: sumbu paling pendek!'
+      : note === 'two'
+        ? 'Mulai sekarang dua bom!'
+        : note === 'shorter'
+          ? 'Sumbu makin pendek. Bom jatuh sebentar lagi'
+          : 'Bom jatuh sebentar lagi',
   dropYou: 'Bom jatuh ke kamu!',
   dropYouSub: 'Siap-siap kejar teman',
   dropOther: 'Bom jatuh...',
@@ -109,11 +144,26 @@ export const STR = {
   outSub: 'Kamu keluar. Sorakin yang masih bertahan!',
   scorePhone: (no: number) => `Ronde ${no + 1} selesai`,
   scorePhoneSub: (lives: number) => (lives === 1 ? 'Nyawa terakhir, hati-hati!' : `Masih ${lives} nyawa`),
+  scorePhoneStreak: (n: number) => `Lolos ${n} ronde beruntun!`,
   spectatorTitle: 'Arena sudah penuh',
   spectatorSub: 'Bom Oper untuk 8 pemain. Sorakin mereka dari sini!',
   resultPhoneTitle: (rank: number) => (rank === 1 ? 'Juara Bom Oper!' : `Peringkat ${rank}`),
   resultPhoneBig: (lives: number) => `${lives} nyawa`,
   resultPhoneSub: (passes: number) => `${passes} kali mengoper`,
+  /* Why a place was won or lost (phone result, ranking labels, result subtitle). */
+  whyLater: (won: boolean, other: string) =>
+    won
+      ? `Seri nyawa dengan ${other}, tapi kamu bertahan lebih lama`
+      : `Seri nyawa, ${other} bertahan lebih lama`,
+  whyHold: (won: boolean, other: string, mine: number, theirs: number) =>
+    won
+      ? `Seri nyawa dengan ${other}: kamu lebih sebentar pegang bom (${sec(mine)} lawan ${sec(theirs)} detik)`
+      : `Seri nyawa: ${other} lebih sebentar pegang bom (${sec(theirs)} lawan ${sec(mine)} detik)`,
+  tieLater: (a: string, b: string) => `Seri nyawa: ${a} bertahan lebih lama dari ${b}`,
+  tieHold: (a: string, b: string, sa: number, sb: number) =>
+    `Seri nyawa: ${a} lebih sebentar pegang bom dari ${b} (${sec(sa)} lawan ${sec(sb)} detik)`,
+  rankHold: (lives: number, s: number) => `${lives} nyawa · pegang bom ${sec(s)} dtk`,
+  rankOut: (round: number) => `Keluar di ronde ${round}`,
   statPasses: 'Oper',
   statNear: 'Nyaris',
 
@@ -129,6 +179,8 @@ export const STR = {
     near: { title: 'Nyaris Meledak', desc: (n: number) => `${n} oper di detik terakhir` },
     panic: { title: 'Pelari Panik', desc: (m: number) => `Berlari ${m} meter` },
     tough: { title: 'Tahan Banting', desc: () => 'Bertahan dengan nyawa terakhir' },
+    escaper: { title: 'Lolos Tipis', desc: (n: number) => `${n} kali selamat di dekat ledakan` },
+    streak: { title: 'Tak Tersentuh', desc: (n: number) => `Lolos ${n} ronde beruntun` },
     magnet: { title: 'Magnet Bom', desc: (n: number) => `Kebagian bom ${n} kali` },
     brave: { title: 'Pemberani', desc: () => 'Ikut kejar-kejaran sampai akhir' },
   },

@@ -82,6 +82,7 @@ function busy(m: BomMatch): BomMirror {
         line: 'Dua bom sekaligus, hati-hati',
         final: true,
         how: false,
+        dash: true,
       },
       score,
       events: log.recent(m.sim.t),
@@ -102,6 +103,21 @@ describe('toMirror / applyMirror', () => {
     expect(s.ev[1]!.e).toEqual({ k: 'boom', id: 1, out: false, at: { x: 1.23, y: 0.02, z: -3.33 } });
     const back = applyMirror(JSON.parse(JSON.stringify(s)));
     expect(back).toEqual(s);
+  });
+
+  it('carries the level lives and the new call-outs (NGEBUT, a miss, a narrow escape)', () => {
+    const m = new BomMatch({ runners: runners(3), arena: 'pasar', rounds: 5, seed: 7, level: 'santai' });
+    const log = new EventLog();
+    log.push({ k: 'dash', id: 1 }, 0);
+    log.push({ k: 'refused', id: -3, miss: false }, 0);
+    log.push({ k: 'escape', ids: [2, -3] }, 0);
+    log.push({ k: 'final', two: false }, 0);
+    const s = toMirror(source(m, { events: log.recent(0) }));
+    expect(s.ml).toBe(3);
+    expect(toMirror(source(playing(2))).ml).toBe(2);
+    expect(applyMirror(JSON.parse(JSON.stringify(s)))).toEqual(s);
+    const bad = { ...JSON.parse(JSON.stringify(s)), ml: 40 };
+    expect(applyMirror(bad)?.ml).toBe(3);
   });
 
   it('round-trips the arena picker before a match exists', () => {
@@ -188,8 +204,8 @@ describe('EventLog', () => {
   it('numbers events and forgets old ones', () => {
     const log = new EventLog();
     log.push({ k: 'go' }, 1);
-    log.push({ k: 'refused', id: 3 }, 3);
-    log.push({ k: 'final' }, 1 + EVENT_KEEP_S + 1.5);
+    log.push({ k: 'refused', id: 3, miss: true }, 3);
+    log.push({ k: 'final', two: true }, 1 + EVENT_KEEP_S + 1.5);
     const recent = log.recent(1 + EVENT_KEEP_S + 1.5);
     expect(recent.map((e) => e.n)).toEqual([2, 3]);
     for (let i = 0; i < 20; i++) log.push({ k: 'go' }, 10);
@@ -221,6 +237,7 @@ function state(at: number, st: number, ru: RunnerRow[], patch: Partial<BomMirror
     ic: null,
     sc: null,
     ev: [],
+    ml: 3,
     ...patch,
   };
 }

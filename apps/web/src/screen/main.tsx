@@ -81,6 +81,9 @@ function App() {
       {adBreak.value && (
         <AdBreak
           next={adBreak.value.next}
+          reel={adBreak.value.reel}
+          stageW={w}
+          stageH={h}
           seconds={appConfig.value.adSeconds}
           trialMinutes={appConfig.value.trialMinutes}
           trialUsed={access.value.trialUsed}

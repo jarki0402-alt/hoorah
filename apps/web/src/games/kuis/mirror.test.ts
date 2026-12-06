@@ -1,6 +1,6 @@
 import type { PlayerInfo } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
-import { KuisMatch, TIMING } from './logic';
+import { KuisMatch, RULES, TIMING } from './logic';
 import { applyMirror, type KuisMirror, type MirrorExtras, MirrorScene, toMirror } from './mirror';
 
 const T0 = 1_000_000;
@@ -138,10 +138,73 @@ describe('kuis mirror', () => {
       { ...good, q: { ...(good.q as object), a: 9 } },
       { ...good, ro: [[1, true]] },
       { ...good, pl: [{ id: 1, name: 'x', color: '#fff', look: { c: 'nobody' } }] },
-      { ...good, oc: Array.from({ length: 100 }, () => ({ p: 1, o: 0, t: 0, c: true, s: 1, d: false })) },
+      { ...good, oc: Array.from({ length: 100 }, () => ({ p: 1, o: 0, t: 0, c: true, s: 1, b: 1 })) },
+      { ...good, oc: [{ p: 1, o: 0, t: 0, c: true, s: 1, b: 5 }] },
+      { ...good, lv: 'brutal' },
+      { ...good, lim: 0 },
+      { ...good, bn: 'boom' },
+      { ...good, bf: -1 },
+      { ...good, bl: 'all' },
       { ...good, rec: { text: 5 } },
     ];
     for (const b of bad) expect(applyMirror(b)).toBeNull();
+  });
+
+  it('round-trips the bet phase without leaking the bets, then reveals them', () => {
+    const m = new KuisMatch({
+      seed: 3,
+      rounds: 1,
+      now: T0,
+      players: [1, 2].map((id) => ({ id, connected: true })),
+      rules: RULES.gila,
+    });
+    m.tick(T0 + TIMING.startMs);
+    m.tick(Q_START);
+    expect(m.phase).toBe('bet');
+    m.placeBet(1, 3, Q_START + 100);
+    const betState = wire(toMirror(m, Q_START + 200, false, extras()));
+    expect(JSON.stringify(betState)).not.toContain('"b":3');
+    const scene = new MirrorScene(betState);
+    expect(scene.phase).toBe('bet');
+    expect(scene.betLocked.has(1)).toBe(true);
+    expect(scene.betLocked.has(2)).toBe(false);
+    expect(scene.level).toBe('gila');
+    expect(scene.limit).toBe(12_000);
+    expect(scene.betFrom).toBe(0);
+    m.placeBet(2, 1, Q_START + 300);
+    let t = Q_START + 300;
+    while (m.phase !== 'question') {
+      t += 10;
+      m.tick(t);
+    }
+    m.answer(1, m.question.answer, t + 500, t + 500);
+    m.answer(2, (m.question.answer + 1) % 4, t + 500, t + 500);
+    t = untilReveal(m, t + 500);
+    const revealed = new MirrorScene(wire(toMirror(m, t, false, extras())));
+    expect(revealed.outcomes.map((o) => [o.playerId, o.score.bet])).toEqual([
+      [1, 3],
+      [2, 1],
+    ]);
+  });
+
+  it('carries the act banner and the shrinking window of a Seru match', () => {
+    const m = new KuisMatch({
+      seed: 5,
+      rounds: 10,
+      now: T0,
+      players: [{ id: 1, connected: true }],
+      rules: RULES.seru,
+    });
+    let t = T0;
+    while (m.round < 2) {
+      t += 50;
+      m.tick(t);
+    }
+    expect(m.phase).toBe('intro');
+    const scene = new MirrorScene(wire(toMirror(m, t, false, extras([1]))));
+    expect(scene.banner).toBe('faster');
+    expect(scene.limit).toBeLessThan(15_000);
+    expect(scene.betFrom).toBe(7);
   });
 
   it('stays small for a full room', () => {

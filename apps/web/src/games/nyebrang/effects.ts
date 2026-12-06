@@ -3,8 +3,7 @@
  * the floating HUD text, and the name tags over the runners. No sounds, no vibration, no rules.
  */
 import type { Hud } from './hud';
-import type { DeathKind, Dir, Mode } from './logic';
-import { TUNING } from './logic';
+import type { DeathKind, Dir, LevelRules, Mode } from './logic';
 import type { NyebrangScene, StageModel } from './scene';
 import { STR } from './strings';
 
@@ -30,16 +29,32 @@ export class StageEffects {
     return row - (dir === 'up' ? 1 : dir === 'down' ? -1 : 0);
   }
 
-  death(kind: DeathKind, x: number, row: number, mode: Mode): void {
-    if (kind === 'water' || kind === 'drift') this.scene.fxSplash(x, row);
+  /** A fall; in Balapan the pop says how long until the runner is back and the rows it costs. */
+  death(
+    kind: DeathKind,
+    x: number,
+    row: number,
+    mode: Mode,
+    rules: Pick<LevelRules, 'respawnS' | 'pushBack'>,
+  ): void {
+    if (kind === 'water' || kind === 'drift' || kind === 'sink') this.scene.fxSplash(x, row);
     else if (kind !== 'edge') this.scene.fxHit(x, row);
     this.scene.toStage(x, row + 0.6, this.pt);
-    this.hud.pop(mode === 'balapan' ? STR.outBack(TUNING.respawnS) : STR.out, this.pt.x, this.pt.y, 'red');
+    const back = Math.ceil(rules.respawnS);
+    const text =
+      mode !== 'balapan'
+        ? STR.out
+        : rules.pushBack > 0
+          ? STR.outPush(back, rules.pushBack)
+          : STR.outBack(back);
+    this.hud.pop(text, this.pt.x, this.pt.y, 'red');
   }
 
-  near(x: number, row: number): void {
+  /** A near miss: "NYARIS!" with its points; from the second in a row on, the streak too. */
+  near(x: number, row: number, streak: number, points: number): void {
     this.scene.toStage(x, row + 0.7, this.pt);
-    this.hud.pop(`${STR.near} ${STR.nearPts(TUNING.nearPoints)}`, this.pt.x, this.pt.y, 'yellow');
+    const head = streak >= 2 ? STR.nearStreak(streak) : STR.near;
+    this.hud.pop(`${head} ${STR.nearPts(points)}`, this.pt.x, this.pt.y, 'yellow');
   }
 
   finish(place: number, x: number, row: number): void {

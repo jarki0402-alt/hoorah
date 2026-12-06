@@ -60,7 +60,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'look', text: 'Dengarkan katanya' },
     },
     {
-      text: 'Ketik ejaannya di HP, lalu tekan Kirim. Kotak menunjukkan panjang kata.',
+      text: 'Ketik ejaan di HP lalu Kirim. Di Seru dan Gila, jumlah huruf bisa rahasia.',
       scene: () =>
         scene(
           PAPER,
@@ -80,7 +80,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'look', text: 'Benar!' },
     },
     {
-      text: 'Kata makin sulit dan Kata Sulit berpoin ganda. Poin terbanyak menang!',
+      text: 'Kata Sulit berpoin ganda, Kata Maut terakhir x3. Poin terbanyak menang!',
       scene: () =>
         scene(
           PAPER,

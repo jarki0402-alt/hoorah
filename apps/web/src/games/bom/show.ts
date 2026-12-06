@@ -12,12 +12,16 @@ import type { BomScene } from './scene';
 import { STR } from './strings';
 
 export type ShowEvent =
-  /** The final round with two bombs starts. */
-  | { k: 'final' }
+  /** The final round starts (two bombs, or one with the shortest fuse). */
+  | { k: 'final'; two: boolean }
   | { k: 'go' }
   | { k: 'pass'; from: number; to: number; near: boolean }
   /** OPER pressed with nobody in reach. */
-  | { k: 'refused'; id: number }
+  | { k: 'refused'; id: number; miss: boolean }
+  /** NGEBUT. */
+  | { k: 'dash'; id: number }
+  /** Runners right next to the bang who got away. */
+  | { k: 'escape'; ids: number[] }
   | { k: 'boom'; id: number; out: boolean; at: V3 }
   /** A person (not a computer runner) won the session. */
   | { k: 'win' };
@@ -36,7 +40,7 @@ function floatAbove(t: ShowTarget, id: number, text: string, tone: Float['tone']
 export function showEvent(e: ShowEvent, t: ShowTarget): void {
   switch (e.k) {
     case 'final':
-      t.hud.toast(STR.finalToast);
+      t.hud.toast(STR.finalToast(e.two));
       return;
     case 'go':
       t.hud.shout(STR.passIdle.toUpperCase(), 'go');
@@ -49,8 +53,21 @@ export function showEvent(e: ShowEvent, t: ShowTarget): void {
       return;
     }
     case 'refused':
-      floatAbove(t, e.id, STR.noOneFloat, 'info');
+      floatAbove(t, e.id, e.miss ? STR.missFloat : STR.noOneFloat, e.miss ? 'bad' : 'info');
       return;
+    case 'dash':
+      floatAbove(t, e.id, STR.dashFloat, 'info');
+      return;
+    case 'escape': {
+      const names: string[] = [];
+      for (const id of e.ids) {
+        floatAbove(t, id, STR.escapeFloat, 'good');
+        const c = t.chip(id);
+        if (c) names.push(c.name);
+      }
+      if (names.length > 0) t.hud.toast(STR.escapeToast(names), t.chip(e.ids[0]!) ?? undefined);
+      return;
+    }
     case 'boom': {
       const r = t.chip(e.id);
       t.scene.burst(e.at.x, e.at.y, e.at.z);

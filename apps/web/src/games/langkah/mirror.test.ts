@@ -1,5 +1,6 @@
 import { lookAt } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import { cueStrip, endBoard, finalBoard } from './board';
 import { type Choice, type Cue, LangkahMatch, netTiming, type PlayerInfo, type Stage, TIMING } from './logic';
 import {
@@ -36,8 +37,8 @@ class Host {
   paused = false;
   private seq = 0;
 
-  constructor(walkers: PlayerInfo[], pick: Choice = 'eskalator') {
-    this.m = new LangkahMatch({ players: walkers, rounds: 4, seed: 7, skill: 0.9 });
+  constructor(walkers: PlayerInfo[], pick: Choice = 'eskalator', level: Level = 'seru') {
+    this.m = new LangkahMatch({ players: walkers, rounds: 4, seed: 7, skill: 0.9, level });
     this.m.choose(pick);
     this.m.start();
   }
@@ -117,6 +118,20 @@ const shape = (m: LangkahMatch) => {
 };
 
 describe('langkah mirror', () => {
+  it('carries special cues ("JANGAN!", reversed) to the far screen', () => {
+    const host = new Host(seats(2, true), 'eskalator', 'gila');
+    host.runToPlay();
+    host.runFor(30_000);
+    const state = host.state();
+    const far = new Far();
+    far.take(wire(state));
+    const kinds = (cues: readonly Cue[]) => cues.filter((c) => c.group >= 0).map((c) => [c.i, c.kind]);
+    const sent = state.cu.map((r) => r[0]);
+    const hostKinds = host.m.cues.filter((c) => sent.includes(c.i)).map((c) => [c.i, c.kind]);
+    expect(hostKinds.some(([, k]) => k !== 'step')).toBe(true);
+    expect(kinds(far.book.cues)).toEqual(hostKinds);
+  });
+
   it('round-trips a running babak through JSON', () => {
     const host = new Host(seats(4, true));
     host.runToPlay();

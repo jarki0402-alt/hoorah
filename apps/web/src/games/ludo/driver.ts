@@ -7,8 +7,9 @@ import { type ControllerToGame, type ControllerView, lookOfFruit, type PlayerInf
 import type { GameResult, HoorahGame } from '@hoorah/sdk';
 import type { Sfx } from '../../shared/audio';
 import { celebrate, confetti } from '../../shared/confetti';
-import { cpuSkill, isCpu, reportSoloResult } from '../common/cpu';
-import { actDelay, choosePawn, ludoOpponents } from './brain';
+import { cpuSkill, isCpu, reportSoloResult, SKILL_MAX } from '../common/cpu';
+import { levelFrom } from '../common/level';
+import { actDelay, chooseMove, ludoOpponents } from './brain';
 import { GameClock } from './clock';
 import { SWATCH } from './colors';
 import { type BoardGeom, geometryFor, type PawnRef } from './geometry';
@@ -21,6 +22,7 @@ import {
   type MoveInfo,
   type MoveOption,
   PICK_MS,
+  parsePickId,
   ROLL_MS,
   standings,
 } from './logic';
@@ -82,7 +84,10 @@ export class LudoDriver {
 
   start(): void {
     this.cpus = ludoOpponents(this.game.players);
-    this.skill = cpuSkill(this.game.gameId);
+    const level = levelFrom(this.game.settings);
+    // Gila: the computer plays sharper than its adaptive skill alone.
+    const base = cpuSkill(this.game.gameId);
+    this.skill = level === 'gila' ? Math.min(SKILL_MAX, base + 0.2) : base;
     const roster = this.roster();
     this.connected = new Set(roster.filter((r) => r.connected).map((r) => r.id));
     this.logicRef = new LudoLogic({
@@ -90,6 +95,7 @@ export class LudoDriver {
       roster,
       now: this.clock.now(),
       seed: randomSeed(),
+      level,
     });
     // Dev-only hook for local harnesses (never in builds).
     if (import.meta.env.DEV) (window as unknown as { __ludo?: LudoLogic }).__ludo = this.logicRef;
@@ -165,10 +171,12 @@ export class LudoDriver {
     }
     if (now < this.brainPlan.at) return;
     this.brainPlan = null;
-    const ok =
-      L.phase === 'roll'
-        ? L.roll(L.roller, now)
-        : L.pick(L.roller, choosePawn(L.board, L.options, L.seat, L.seats, this.skill) + 1, now);
+    let ok = false;
+    if (L.phase === 'roll') ok = L.roll(L.roller, now);
+    else {
+      const o = chooseMove(L.ctx, L.options, L.seat, L.rules.both ? L.left : [], this.skill);
+      ok = L.pick(L.roller, o.pawn + 1, now, o.die);
+    }
     if (ok) this.flush();
   }
 
@@ -197,8 +205,10 @@ export class LudoDriver {
     const now = this.clock.now();
     let ok = false;
     if (a.id === 'drop' || a.id === 'roll') ok = L.roll(from, now);
-    else if (a.id === 'answer' || a.id === 'pick') ok = L.pick(from, Number(a.value), now);
-    else return;
+    else if (a.id === 'answer' || a.id === 'pick') {
+      const p = parsePickId(a.value);
+      ok = p !== null && L.pick(from, p.pawn, now, p.die);
+    } else return;
     if (ok) this.flush();
     else {
       // Late or out of turn: make sure the phone shows the real state again.
@@ -256,6 +266,7 @@ export class LudoDriver {
           key: ++this.seq,
           first: first !== undefined ? STR.firstTurn(this.name(first)) : null,
           note: L.board.sides > 4 ? STR.boardNote(L.board.sides) : null,
+          ...(L.level === 'santai' ? {} : { rules: L.rules.both ? STR.rulesGila : STR.rulesSeru }),
         };
         this.sfx('reveal');
         return;
@@ -278,7 +289,8 @@ export class LudoDriver {
         this.transient.set(e.player, V.rolledView(null));
         window.setTimeout(() => {
           if (this.ended) return;
-          this.sfx(e.value === 6 ? 'correct' : 'drop');
+          const [a, b] = e.values;
+          this.sfx((b === undefined ? a === 6 : a === b) ? 'correct' : 'drop');
         }, 820);
         return;
       case 'pick':
@@ -335,8 +347,12 @@ export class LudoDriver {
         i * HOP_MS + HOP_MS * 0.8,
       );
     }
-    this.transient.set(m.player, V.rolledView(L.dice));
+    this.transient.set(m.player, V.rolledView(L.rolled));
     if (m.captures.length) {
+      // Honest drama: say when the victim was nearly home, and that a capture rolls again.
+      const near = m.captures.some((c) => c.from >= L.board.lastTrack - 10);
+      const subs = [near ? STR.toastCaptureNear : '', L.rules.captureBonus ? STR.toastCaptureBonus : ''];
+      const sub = subs.filter(Boolean).join(' ') || null;
       const victims = m.captures.map((c) => seatTitle(L, c.seat, (id) => this.name(id)));
       const uniq = [...new Set(victims)];
       window.setTimeout(() => {
@@ -351,14 +367,37 @@ export class LudoDriver {
             color: SWATCH[t.color].main,
             until: this.clock.now() + 900,
           });
-        this.showToast(STR.toastCapture(this.name(m.player), joinNames(uniq)), null, 'capture');
+        this.showToast(STR.toastCapture(this.name(m.player), joinNames(uniq)), sub, 'capture');
       }, walk);
       for (const c of m.captures) this.buzz(L.seats[c.seat]!.player, [200, 60, 200]);
-    } else if (m.home) {
+    } else if (m.blocked.length) {
+      const saved = joinNames([
+        ...new Set(m.blocked.map((c) => seatTitle(L, c.seat, (id) => this.name(id)))),
+      ]);
       window.setTimeout(() => {
         if (this.ended) return;
-        this.sfx('perfect');
-        this.showToast(STR.toastHome(STR.color(t.color)), null, 'home');
+        this.sfx('ding');
+        this.showToast(STR.toastBlocked, STR.toastBlockedSub(saved), 'bad');
+      }, walk);
+    } else if (m.home) {
+      // The late game: one pawn left to bring home is announced to everyone.
+      const home = L.homeCount(t);
+      const last = L.pawnCount > 1 && home === L.pawnCount - 1;
+      window.setTimeout(() => {
+        if (this.ended) return;
+        this.sfx(last ? 'tension' : 'perfect');
+        this.showToast(
+          STR.toastHome(STR.color(t.color)),
+          last ? STR.toastLastPawn(this.name(m.player)) : null,
+          'home',
+        );
+      }, walk);
+    } else if (m.jump || m.shield) {
+      window.setTimeout(() => {
+        if (this.ended) return;
+        this.sfx(m.jump ? 'jump' : 'ding');
+        if (m.jump) this.showToast(STR.toastJump, STR.toastJumpSub(STR.color(t.color)), 'exit');
+        else this.showToast(STR.toastShield, STR.toastShieldSub(this.name(m.player)), 'exit');
       }, walk);
     }
   }
@@ -505,7 +544,12 @@ export class LudoDriver {
         hint = STR.hintRolling;
         break;
       case 'pick':
-        hint = STR.hintPick;
+        hint =
+          L.rules.dice === 1
+            ? STR.hintPick
+            : L.left.length === 1 && L.used.length
+              ? STR.hintPickRest(L.left[0]!)
+              : STR.hintPickDice;
         break;
       case 'moving':
         hint = STR.hintMoving;
@@ -522,10 +566,21 @@ export class LudoDriver {
         ? { seat: t.index, color: t.color, player: this.card(L.roller), bonus: L.bonus, auto }
         : null,
       dice: L.dice,
+      pair: L.rules.dice === 2,
+      dice2: L.rolled[1] ?? null,
+      // Gila fades each die once used; Seru fades the die left unused after the move.
+      spent:
+        L.phase === 'rolling' || !L.used.length
+          ? []
+          : L.rules.both
+            ? [...L.used]
+            : L.rolled.flatMap((_, i) => (L.used.includes(i) ? [] : [i])),
+      powers: L.powers.size > 0,
+      shielded: L.seats.flatMap((x) => x.shields.flatMap((on, i) => (on ? [`${x.index}-${i}`] : []))),
       rolling: L.phase === 'rolling',
       rollId: this.rollId,
       hint,
-      six: live && L.dice === 6 && L.phase !== 'rolling' && L.sixes < 3,
+      six: live && L.lucky && L.phase !== 'rolling' && L.sixes < 3,
       over: L.phase === 'finale' || L.phase === 'ended',
       legal: L.phase === 'pick' ? this.legalKeys(t.index, L.options) : [],
       banner: this.banner,
@@ -556,22 +611,30 @@ export class LudoDriver {
     const t = L.seat;
     if (id === L.roller) {
       if (L.phase === 'roll')
-        return V.rollView(t.color, L.bonus, this.needsSix(t.index), this.clock.toServer(L.deadline));
+        return V.rollView(
+          t.color,
+          L.bonus,
+          this.needsSix(t.index),
+          this.clock.toServer(L.deadline),
+          L.rules,
+          L.bonusWhy,
+        );
       if (L.phase === 'pick')
         return V.pickView(
           L.board,
           t.color,
-          L.dice ?? 1,
+          V.pickPrompt(L.rolled, L.left, L.rules.both),
           L.options,
           this.victimNames,
           this.clock.toServer(L.deadline),
+          L.rules.dice === 2,
         );
-      return V.rolledView(L.dice);
+      return V.rolledView(L.rolled.length ? L.rolled : null);
     }
     let doing = STR.phoneWatchRoll;
-    if (L.phase === 'pick') doing = STR.phoneWatchPick(L.dice ?? 1);
-    else if ((L.phase === 'moving' || L.phase === 'pass') && L.dice !== null)
-      doing = STR.phoneWatchMove(L.dice);
+    if (L.phase === 'pick') doing = STR.phoneWatchPick(V.diceText(L.rolled));
+    else if ((L.phase === 'moving' || L.phase === 'pass') && L.rolled.length)
+      doing = STR.phoneWatchMove(V.diceText(L.rolled));
     else if (L.phase === 'rolling') doing = STR.hintRolling.toLowerCase();
     return V.watchView({
       rollerId: L.roller,

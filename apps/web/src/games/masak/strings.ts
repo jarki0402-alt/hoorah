@@ -2,11 +2,15 @@
  * Every player-facing Jago Masak string (Indonesian). Never say "TV": the main screen can be a
  * laptop, tablet or Smart TV, so it is "layar".
  */
-import type { Grade, GradeReason } from './logic';
+import type { Callout, Grade, GradeReason, NearMiss } from './logic';
 import type { DishId, GestureMode, StepId, SwipeDir } from './recipes';
 
 /** 1250 -> "1.250" (Indonesian thousands separator). */
 const num = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+/** Points with a sign: "+70", "-30". */
+const signed = (n: number) => (n < 0 ? `-${Math.abs(n)}` : `+${n}`);
+/** 120 -> "0,12" seconds (two decimals, comma). */
+const secs2 = (ms: number) => (Math.max(0, ms) / 1000).toFixed(2).replace('.', ',');
 
 export interface StepText {
   title: string;
@@ -179,6 +183,51 @@ export const STR = {
     }
   },
 
+  /** How close a non-Sempurna step came (honest numbers from the judge). */
+  near: (n: NearMiss): string => {
+    switch (n.kind) {
+      case 'slow':
+        return `Hampir Sempurna! Telat ${secs2(n.ms)} detik`;
+      case 'early':
+        return `Hampir Sempurna! Lepas ${secs2(n.ms)} detik terlalu cepat`;
+      case 'late':
+        return `Hampir Sempurna! Lepas ${secs2(n.ms)} detik terlambat`;
+      case 'short':
+        return `Hampir! Kurang ${n.left} lagi`;
+    }
+  },
+
+  /** Escalation chip before a step (main screen) and the phone line under it. */
+  callout: (c: Callout): string => {
+    switch (c) {
+      case 'ramp':
+        return 'MAKIN CEPAT!';
+      case 'last':
+        return 'LANGKAH TERAKHIR!';
+      case 'judge':
+        return 'HIDANGAN JURI · POIN x2';
+    }
+  },
+  phoneCallout: (c: Callout): string => {
+    switch (c) {
+      case 'ramp':
+        return 'Makin cepat dari sini! Lihat layar.';
+      case 'last':
+        return 'Langkah terakhir! Habiskan tenagamu.';
+      case 'judge':
+        return 'Hidangan Juri: lebih ketat, poin dobel!';
+    }
+  },
+  judgeChip: 'JURI x2',
+
+  /* Smoke: a Sempurna streak covers the best rival's pad for a moment (multiplayer, Seru/Gila) */
+  smokeOn: (from: string) => `ASAP dari ${from}!`,
+  smokeSent: (to: string) => `Asap ke ${to}!`,
+  phoneSmokeTitle: 'Asap!',
+  phoneSmoke: (from: string) => `${from} meniup asap ke dapurmu. Tunggu sebentar…`,
+  phoneSmokeSent: (to: string) => `Asap terkirim ke ${to}!`,
+  phoneStreak: (n: number) => `Beruntun ${n}x`,
+
   modeCue: (mode: GestureMode, dir: SwipeDir | undefined, over: 'burn' | 'spill' | null): string => {
     switch (mode) {
       case 'tap':
@@ -202,10 +251,10 @@ export const STR = {
   zoneGold: 'PAS',
   holdHint: 'Lepas di zona emas',
   stars: (n: number) => `${n} bintang`,
-  dishScore: (n: number) => `+${n}`,
+  dishScore: (n: number) => signed(n),
   total: 'Total',
   points: (n: number) => `${n} poin`,
-  popup: (n: number) => `+${n}`,
+  popup: (n: number) => signed(n),
   streak: (n: number) => `Beruntun ${n}x`,
   showcaseTitle: (dish: DishId) => `${DISH_NAME[dish]} siap disajikan!`,
   finalTitle: 'Juara Dapur',
@@ -225,6 +274,7 @@ export const STR = {
   /* ---------------------------------------------------------------- Chef Mangga */
   chefIntroFirst: (dish: DishId) => `Halo, koki! Kita masak ${DISH_NAME[dish]}!`,
   chefIntro: (dish: DishId) => `Sekarang, ${DISH_NAME[dish]}!`,
+  chefJudge: (dish: DishId) => `Hidangan Juri: ${DISH_NAME[dish]}! Lebih ketat, poin dobel!`,
   chefReady: ['Siap?', 'Ayo!', 'Fokus, ya!', 'Gas!'],
   chefSempurna: ['Mantap!', 'Juara!', 'Wangi banget!', 'Pas sekali!'],
   chefBagus: ['Enak nih!', 'Bagus!', 'Lanjut, koki!'],
@@ -240,12 +290,13 @@ export const STR = {
   phoneStep: (dish: DishId, i: number, n: number) => `${DISH_NAME[dish]} · Langkah ${i}/${n}`,
   phoneReadyHint: 'Lihat layar. Siap-siap…',
   phoneDoneHint: 'Tunggu koki lain selesai.',
-  phoneGradeEyebrow: (i: number, n: number, pts: number) => `Langkah ${i}/${n} · +${pts}`,
+  phoneGradeEyebrow: (i: number, n: number, pts: number) => `Langkah ${i}/${n} · ${signed(pts)}`,
   phoneIntroEyebrow: (i: number, n: number) => `Hidangan ${i}/${n}`,
   phoneIntroSub: 'Lihat langkahnya di layar. Siap-siap!',
+  phoneIntroJudge: 'Hidangan Juri! Lebih ketat, poin dobel. Siap-siap!',
   phoneDishTitle: (dish: DishId) => `${DISH_NAME[dish]} jadi!`,
   phoneStarsBig: (n: number) => '★'.repeat(n) + '☆'.repeat(Math.max(0, 3 - n)),
-  phoneDishSub: (pts: number) => `+${pts} poin dari hidangan ini`,
+  phoneDishSub: (pts: number) => `${signed(pts)} poin dari hidangan ini`,
   phoneStarsLabel: (n: number) => `${n} dari 3 bintang`,
   phonePerfects: 'Sempurna',
   phoneTotal: 'Skor total',

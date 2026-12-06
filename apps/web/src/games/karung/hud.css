@@ -164,6 +164,11 @@
   white-space: nowrap;
 }
 
+/* A rest beat is coming: the label turns red so nobody taps through it. */
+.kr-prompt-label.kr-rest {
+  color: #ff6b5e;
+}
+
 .kr-hint {
   font-size: 13px;
   font-weight: 700;

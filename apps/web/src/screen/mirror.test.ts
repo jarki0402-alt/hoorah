@@ -37,6 +37,7 @@ function snap(over: Partial<ShellSnap> = {}): ShellSnap {
     music: { track: 'menu', intensity: 0, hurry: false },
     settings: null,
     timer: null,
+    pick: null,
     ...over,
   };
 }
@@ -60,16 +61,22 @@ describe('far-away main screen snapshot', () => {
           ],
           awards: [{ playerId: 1, title: 'Kilat', desc: 'Paling cepat', icon: 'zap' }],
         },
+        level: 'seru',
+        unlocked: true,
       },
       party: { lineup: ['kuis', 'kata'], index: 1, points: { 1: 5, 2: 3 }, gained: { 1: 2 }, scored: 1 },
       partyRun: 3,
       tutorial: { id: 'ular', mode: 'intro', ready: [1, 2] },
       offer: { kind: 'game', game: 'catur' },
-      adBreak: { next: 'eja' },
+      adBreak: { next: 'eja', reel: ['bom', 'arena', 'tali'] },
       music: { track: 'kuis', intensity: 2, hurry: true },
-      settings: { run: 12, values: { rounds: 64, limited: false, mode: 'x' } },
+      settings: { run: 12, values: { rounds: 64, limited: false, mode: 'x', level: 'gila' } },
+      pick: { level: 'santai', gila: false },
     });
     expect(parseShellSnap(wire(full))).toEqual(full);
+    // Packets from before the Tingkat picker: no picker, and a result without a level.
+    const { pick: _pick, ...old } = snap();
+    expect(parseShellSnap(wire(old))).toEqual(snap());
     expect(parseShellSnap(wire(snap()))).toEqual(snap());
     expect(parseShellSnap(wire(snap({ home: null, offer: { kind: 'party' } })))).toEqual(
       snap({ home: null, offer: { kind: 'party' } }),
@@ -91,11 +98,15 @@ describe('far-away main screen snapshot', () => {
       { ...snap(), game: { id: 'kuis', run: 1, ready: 'yes', paused: false } },
       { ...snap(), result: { gameId: 'kuis', result: { title: 1, ranking: [] } } },
       { ...snap(), result: { gameId: 'kuis', result: { title: 'x', ranking: [{ playerId: 1 }] } } },
+      { ...snap(), pick: { level: 'susah', gila: false } },
+      { ...snap(), pick: { level: 'seru', gila: 'yes' } },
       { ...snap(), party: { lineup: [], index: 0, points: {}, gained: {}, scored: 0 } },
       { ...snap(), party: { lineup: ['kuis'], index: 0, points: { a: 1 }, gained: {}, scored: 0 } },
       { ...snap(), tutorial: { id: 'kuis', mode: 'skip', ready: [] } },
       { ...snap(), offer: { kind: 'game' } },
-      { ...snap(), adBreak: { next: 'nope' } },
+      { ...snap(), adBreak: { next: 'nope', reel: [] } },
+      { ...snap(), adBreak: { next: 'eja', reel: ['nope'] } },
+      { ...snap(), adBreak: { next: 'eja', reel: ['bom', 'bom', 'bom', 'bom', 'bom'] } },
       { ...snap(), music: { track: 'menu', intensity: 4, hurry: false } },
       { ...snap(), music: undefined },
       { ...snap(), settings: { run: 1, values: { rounds: { deep: 1 } } } },

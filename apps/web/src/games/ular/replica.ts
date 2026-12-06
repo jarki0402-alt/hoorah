@@ -9,9 +9,8 @@ import { FRAME } from './art';
 import { cellCenter } from './board';
 import type { HudStore, Shout, TokenFrame } from './hud';
 import type { Layout } from './layout';
-import { ROLL_MS } from './logic';
 import { applyMirror, type UlarShown } from './mirror';
-import { dieAt, duelClock, planPose } from './motion';
+import { diceAt, duelClock, planPose } from './motion';
 
 const FALLBACK_TICK_MS = 250;
 
@@ -86,11 +85,11 @@ export class UlarReplica {
       return { id, p: pose.p, lift: pose.lift, moving: pose.moving, sq };
     });
     this.hud.paintTokens(L.cell, frames, s.roll?.active ?? null);
-    const die = dieAt(s.roll !== null, s.dice, now);
-    this.hud.setDie(die.face, die.rolling);
+    const d = diceAt(s.model.twoDice ? 2 : 1, s.dice === null, s.dice, now);
+    this.hud.setDice(d.faces, d.rolling, d.pick);
     if (s.roll) {
       const rem = Math.max(0, s.roll.deadline - now);
-      this.hud.setRing(rem / ROLL_MS, Math.ceil(rem / 1000));
+      this.hud.setRing(rem / s.roll.total, Math.ceil(rem / 1000));
     }
     if (s.duel && s.duelTimes) {
       const c = duelClock(s.duel.stage, s.duelTimes.start, s.duelTimes.end, now);

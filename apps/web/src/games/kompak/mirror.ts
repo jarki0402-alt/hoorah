@@ -5,7 +5,12 @@
  */
 
 import { type PlayerInfo, parseLook } from '@hoorah/protocol';
+import { isLevel, type Level } from '../common/level';
 import {
+  BANNERS,
+  type Banner,
+  type Bet,
+  isBet,
   type KompakScene,
   type OutcomeKind,
   type Phase,
@@ -20,14 +25,24 @@ import {
 } from './logic';
 import type { SeatInfo } from './tv';
 
-const PHASES: readonly Phase[] = ['start', 'intro', 'question', 'reveal', 'final', 'ended'];
+const PHASES: readonly Phase[] = ['start', 'intro', 'bet', 'question', 'reveal', 'final', 'ended'];
 const MODES: readonly RoundMode[] = ['group', 'sehati', 'solo'];
-const KINDS: readonly OutcomeKind[] = ['kompak', 'minority', 'alone', 'sehati', 'apart', 'missed', 'solo'];
+const KINDS: readonly OutcomeKind[] = [
+  'kompak',
+  'minority',
+  'alone',
+  'sehati',
+  'apart',
+  'beda',
+  'ikut',
+  'missed',
+  'solo',
+];
 const MAX_PLAYERS = 32;
 const MAX_ROUNDS = 200;
 
-/** One reveal outcome: player id, option picked, kind, points. */
-type OutcomeRow = [number, number | null, OutcomeKind, number];
+/** One reveal outcome: player id, option picked, kind, points (negative = lost), bet. */
+type OutcomeRow = [number, number | null, OutcomeKind, number, Bet];
 
 /** Compact wire shape (short keys: it crosses the network on every change). */
 export interface KompakMirror {
@@ -45,10 +60,19 @@ export interface KompakMirror {
   aa: boolean;
   part: number[];
   ans: number[];
-  /** Latest reveal (sent only while it is on screen). */
-  res: { m: RoundMode; k: number[]; w: number[]; u: boolean; oc: OutcomeRow[] } | null;
-  /** Co-op meter: rounds, hits. */
-  co: [number, number];
+  /** Players who locked a bet (bet phase only; the bets stay secret until the reveal). */
+  bl: number[];
+  /** Level, answer window (ms), round value, first bet round, "Beda Sendiri", act banner. */
+  lv: Level;
+  lim: number;
+  val: number;
+  bf: number;
+  bd: boolean;
+  bn: Banner | null;
+  /** Latest reveal (sent only while it is on screen); `b` = it was a "Beda Sendiri" round. */
+  res: { m: RoundMode; b: boolean; k: number[]; w: number[]; u: boolean; oc: OutcomeRow[] } | null;
+  /** Co-op meter: rounds, hits, current streak. */
+  co: [number, number, number];
   /** Roster: id, connected, joinedRound, score, prevScore, hits, played. */
   ro: [number, boolean, number, number, number, number, number][];
   pl: SeatInfo[];
@@ -78,16 +102,24 @@ export function toMirror(scene: KompakScene, now: number, held: boolean, extras:
     aa: scene.allAnsweredAt !== null,
     part: [...scene.participants],
     ans: scene.phase === 'question' ? roster.filter((r) => scene.answers.has(r.id)).map((r) => r.id) : [],
+    bl: scene.phase === 'bet' ? roster.filter((r) => scene.betLocked.has(r.id)).map((r) => r.id) : [],
+    lv: scene.level,
+    lim: scene.limit,
+    val: scene.value,
+    bf: scene.betFrom,
+    bd: scene.beda,
+    bn: scene.banner,
     res: showRes
       ? {
           m: res.mode,
+          b: res.beda,
           k: [...res.counts],
           w: [...res.winners],
           u: res.unanimous,
-          oc: res.outcomes.map((o) => [o.playerId, o.option, o.kind, o.points]),
+          oc: res.outcomes.map((o) => [o.playerId, o.option, o.kind, o.points, o.bet]),
         }
       : null,
-    co: [scene.coopRounds, scene.coopHits],
+    co: [scene.coopRounds, scene.coopHits, scene.coopStreak],
     ro: roster.map((r) => [r.id, r.connected, r.joinedRound, r.score, r.prevScore, r.hits, r.played]),
     pl: extras.players
       .filter((p) => ids.has(p.id))
@@ -129,20 +161,21 @@ function parsePrompt(v: unknown): KompakMirror['q'] | null {
 }
 
 function parseOutcome(v: unknown): OutcomeRow | null {
-  if (!Array.isArray(v) || v.length !== 4) return null;
-  const [id, option, kind, points] = v as unknown[];
+  if (!Array.isArray(v) || v.length !== 5) return null;
+  const [id, option, kind, points, bet] = v as unknown[];
   if (!isNat(id) || (option !== null && !isNat(option)) || !oneOf(KINDS, kind) || !isInt(points)) return null;
-  return [id, option, kind, points];
+  if (!isBet(bet)) return null;
+  return [id, option, kind, points, bet];
 }
 
 function parseResult(v: unknown): KompakMirror['res'] | undefined {
   if (v === null) return null;
-  if (!isObj(v) || !oneOf(MODES, v.m) || !isBool(v.u)) return undefined;
+  if (!isObj(v) || !oneOf(MODES, v.m) || !isBool(v.u) || !isBool(v.b)) return undefined;
   const k = parseList(v.k, natOrNull, 4);
   const w = parseList(v.w, natOrNull, 4);
   const oc = parseList(v.oc, parseOutcome);
   if (!k || !w || !oc) return undefined;
-  return { m: v.m, k, w, u: v.u, oc };
+  return { m: v.m, b: v.b, k, w, u: v.u, oc };
 }
 
 function parseRosterRow(v: unknown): KompakMirror['ro'][number] | null {
@@ -167,14 +200,18 @@ export function applyMirror(json: unknown): KompakMirror | null {
   if (!isInt(j.n) || j.n < 1 || j.n > MAX_ROUNDS || !isInt(j.r) || j.r < 0 || j.r >= j.n) return null;
   if (!isBool(j.held) || !isBool(j.aa) || !isBool(j.wait)) return null;
   if (!isNum(j.end) || !isNum(j.left) || j.left < 0) return null;
-  if (!Array.isArray(j.co) || j.co.length !== 2 || !isNat(j.co[0]) || !isNat(j.co[1])) return null;
+  if (!Array.isArray(j.co) || j.co.length !== 3 || !j.co.every(isNat)) return null;
+  if (!isLevel(j.lv) || !isInt(j.lim) || j.lim < 1000 || j.lim > 60_000) return null;
+  if (!isNat(j.val) || j.val > 10_000 || !isNat(j.bf) || j.bf > j.n || !isBool(j.bd)) return null;
+  if (j.bn !== null && !oneOf(BANNERS, j.bn)) return null;
+  const bl = parseList(j.bl, natOrNull);
   const q = parsePrompt(j.q);
   const part = parseList(j.part, natOrNull);
   const ans = parseList(j.ans, natOrNull);
   const res = parseResult(j.res);
   const ro = parseList(j.ro, parseRosterRow);
   const pl = parseList(j.pl, parsePlayer);
-  if (!q || !part || !ans || res === undefined || !ro || !pl) return null;
+  if (!q || !part || !ans || !bl || res === undefined || !ro || !pl) return null;
   return {
     v: 1,
     ph: j.ph,
@@ -187,8 +224,15 @@ export function applyMirror(json: unknown): KompakMirror | null {
     aa: j.aa,
     part,
     ans,
+    bl,
+    lv: j.lv,
+    lim: j.lim,
+    val: j.val,
+    bf: j.bf,
+    bd: j.bd,
+    bn: j.bn,
     res,
-    co: [j.co[0], j.co[1]],
+    co: [j.co[0] as number, j.co[1] as number, j.co[2] as number],
     ro,
     pl,
     wait: j.wait,
@@ -255,6 +299,31 @@ export class MirrorScene implements KompakScene {
   get coopPercent(): number {
     return percent(this.coopHits, this.coopRounds);
   }
+  get coopStreak(): number {
+    return this.state.co[2];
+  }
+  get level(): Level {
+    return this.state.lv;
+  }
+  get limit(): number {
+    return this.state.lim;
+  }
+  get value(): number {
+    return this.state.val;
+  }
+  get betFrom(): number {
+    return this.state.bf;
+  }
+  get beda(): boolean {
+    return this.state.bd;
+  }
+  get banner(): Banner | null {
+    return this.state.bn;
+  }
+  get betLocked(): { has(id: number): boolean } {
+    const set = new Set(this.state.bl);
+    return { has: (id: number) => set.has(id) };
+  }
   get prompts(): readonly { id: string }[] {
     return this.keys;
   }
@@ -285,10 +354,17 @@ export class MirrorScene implements KompakScene {
     if (!r) return null;
     return {
       mode: r.m,
+      beda: r.b,
       counts: r.k,
       winners: r.w,
       unanimous: r.u,
-      outcomes: r.oc.map(([playerId, option, kind, points]) => ({ playerId, option, kind, points })),
+      outcomes: r.oc.map(([playerId, option, kind, points, bet]) => ({
+        playerId,
+        option,
+        kind,
+        points,
+        bet,
+      })),
     };
   }
   get allAnsweredAt(): number | null {
