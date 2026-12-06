@@ -84,6 +84,29 @@
   color: #fff;
 }
 
+/* Match level chip beside the clock: Santai grey, Seru yellow, Gila red (filled, no edge stripe). */
+.wl-level {
+  margin-left: 4px;
+  padding: 4px 10px 3px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  background: #3c3e44;
+  color: #fff;
+}
+
+.wl-level.is-seru {
+  background: var(--yellow);
+  color: #1a1b1f;
+}
+
+.wl-level.is-gila {
+  background: #ff6b5e;
+  color: #1a1b1f;
+}
+
 @keyframes wl-throb {
   0% {
     transform: translateX(-50%) scale(1.1);
@@ -323,6 +346,19 @@
   color: #fff;
   --stroke: 12px;
   animation: wl-go 0.95s var(--ease-out) both;
+}
+
+.wl-stage {
+  font-size: 84px;
+  color: var(--yellow);
+  --stroke: 10px;
+  white-space: nowrap;
+  animation: wl-pop 1.9s var(--ease-pop) both;
+}
+
+.wl-stage.is-shrink,
+.wl-stage.is-final {
+  color: #ff6b5e;
 }
 
 .wl-warn {

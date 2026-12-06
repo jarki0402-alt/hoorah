@@ -137,7 +137,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'stick', dir: 'right', button: 'NGEBUT' },
     },
     {
-      text: 'Kepala yang menabrak badan ular lain tumbang. Terpanjang menang!',
+      text: 'Kena badan lawan, tumbang. Di Seru dan Gila pagar menyempit. Terpanjang menang!',
       scene: () =>
         scene(
           ARENA.night,

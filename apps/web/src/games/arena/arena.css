@@ -348,6 +348,43 @@
   animation: ua-warn 2.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.ua-stage {
+  animation-duration: 2.6s;
+}
+
+.ua-stage.is-rise {
+  color: #ffc928;
+}
+
+.ua-stage.is-fence,
+.ua-stage.is-final {
+  color: #ff6f5d;
+}
+
+.ua-stage-sub {
+  margin-top: 10px;
+  animation: ua-warn 2.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ua-level {
+  margin-left: auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #0a1a14;
+  background: #c4c7cc;
+}
+
+.ua-level.is-seru {
+  background: #ffc928;
+}
+
+.ua-level.is-gila {
+  background: #ff6f5d;
+}
+
 .ua-final {
   font-size: 260px;
   line-height: 1;

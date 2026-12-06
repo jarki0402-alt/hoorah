@@ -7,6 +7,35 @@ import { formatClock, formatPct, STR } from './strings';
 
 /** The start hint stays on the phone for the first seconds of play. */
 const HINT_MS = 15_000;
+/** A personal callout (near miss, streak) and a stage announcement stay this long. */
+export const CUE_MS = 2200;
+export const STAGE_CUE_MS = 3000;
+
+type PadAlert = { title: string; body?: string; tone: 'yellow' | 'red' };
+
+/** The callout a runner's phone shows at `t`: its own news first, then the round's new stage. */
+export function alertFor(match: WilayahMatch, r: Runner, t: number): PadAlert | null {
+  const cue = r.cue;
+  if (cue && t - r.cueAt < CUE_MS && t >= r.cueAt) {
+    switch (cue.kind) {
+      case 'close':
+        return { title: STR.alertClose, body: STR.alertCloseBody, tone: 'yellow' };
+      case 'streak':
+        return { title: STR.alertStreak(cue.count), body: STR.alertStreakBody, tone: 'yellow' };
+      case 'zone':
+        return { title: STR.alertZone, body: STR.alertZoneBody, tone: 'red' };
+    }
+  }
+  const stage = match.stage;
+  if (stage !== 'warm' && t - match.stageAt < STAGE_CUE_MS) {
+    return {
+      title: STR.alertStage[stage],
+      body: STR.alertStageBody[stage],
+      tone: stage === 'rise' ? 'yellow' : 'red',
+    };
+  }
+  return null;
+}
 
 export interface ViewContext {
   match: WilayahMatch;
@@ -54,7 +83,7 @@ function padView(match: WilayahMatch, r: Runner, t: number): ControllerView {
   ];
   if (!r.alive) {
     const left = Math.max(1, Math.ceil((r.respawnAt - t) / 1000));
-    return {
+    const down: ControllerView = {
       kind: 'pad',
       mode: 'stick',
       color: r.color,
@@ -64,6 +93,8 @@ function padView(match: WilayahMatch, r: Runner, t: number): ControllerView {
       banner: STR.respawnIn(left),
       locked: true,
     };
+    const alert = alertFor(match, r, t);
+    return alert ? { ...down, alert } : down;
   }
   const outside = r.trail.len > 0 || !match.isHome(r);
   const eyebrow = match.isProtected(r, t) ? STR.eyebrowShield : outside ? STR.eyebrowOut : STR.eyebrowHome;
@@ -75,6 +106,8 @@ function padView(match: WilayahMatch, r: Runner, t: number): ControllerView {
     eyebrow,
     stats,
   };
+  const alert = alertFor(match, r, t);
+  if (alert) view.alert = alert;
   return t - match.goAt < HINT_MS ? { ...view, hint: STR.padHint } : view;
 }
 

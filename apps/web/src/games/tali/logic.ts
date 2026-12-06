@@ -11,6 +11,10 @@
  * - Anyone below the course = everyone back to the last save pad (Satu jatuh, semua ikut).
  * - Alone (PRD 6.4, owner's decision 2026-11-22): tied to a heavy sandbag instead of friends. It
  *   is dragged along, holds you when you fall, and LEMPAR throws it across a gap first.
+ * - Match level (`rulesFor`, PRD 6.6): Santai is the original climb. Seru and Gila make falls cost
+ *   more (longer freeze, shorter section clock, stricter stars), bring the fragile planks (one
+ *   body per plank: a second one cracks it, so the team crosses one at a time while the others
+ *   hold the rope) and, on Gila, a shorter rope and fewer save pads (course.ts).
  */
 
 import type { Fruit, Look } from '@hoorah/protocol';
@@ -19,7 +23,8 @@ import { type SavePoint, SaveTrail } from '../../shared/kotak/checkpoints';
 import { clamp, rotY, type V3, v3 } from '../../shared/kotak/math';
 import { Rope } from '../../shared/kotak/rope';
 import { type Body, KotakSim, STEP } from '../../shared/kotak/sim';
-import { toLocal, topOf } from '../../shared/kotak/solids';
+import { type Solid, toLocal, topOf } from '../../shared/kotak/solids';
+import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import { buildSection, type RouteId, type Section } from './course';
 
 export interface ClimberInfo {
@@ -35,10 +40,8 @@ export type Phase = 'intro' | 'count' | 'climb' | 'flag' | 'done';
 export const TIMING = {
   intro: 3.6,
   count: 3,
-  /** Longest climb per section before the team is moved on (s). */
-  sectionMax: 150,
   flag: 6,
-  /** Held still after a team respawn (s). */
+  /** Held still after joining mid-climb (s); a team fall freezes for `TaliRules.wipeFreeze`. */
   wipeFreeze: 0.9,
   /** Everyone on the finish pad this long raises the flag (s). */
   finishHold: 0.5,
@@ -50,7 +53,44 @@ export const TIMING = {
   ropeClimbRest: 0.3,
   /** Two jumps this close together are "kompak" (s). */
   syncWindow: 0.3,
+  /** A crack stays on the phones of those on the plank this long (s). */
+  crackAlert: 1.2,
+  /** A flag missed three stars by at most this many seconds counts as "Hampir" (s). */
+  nearStarS: 8,
 } as const;
+
+/** The numbers a match level changes. */
+export interface TaliRules {
+  /** Longest climb per section before the team is moved on (s). */
+  sectionMax: number;
+  /** Held still after a team fall (s). */
+  wipeFreeze: number;
+  /** Rope slack length (m); the hard limit stays 2 m beyond it. */
+  ropeRest: number;
+  /** Bodies a fragile plank holds; one more cracks it. */
+  plankCap: number;
+  /** A cracked plank warns this long, then stays gone this long (s). */
+  plankWarn: number;
+  plankGone: number;
+  /** Three stars: no fall within `threePar` x par. Two: at most `twoWipes` falls within `twoPar` x par. */
+  threePar: number;
+  twoWipes: number;
+  twoPar: number;
+}
+
+export function rulesFor(level: Level): TaliRules {
+  return {
+    sectionMax: byLevel(level, { santai: 150, seru: 130, gila: 115 }),
+    wipeFreeze: byLevel(level, { santai: 0.9, seru: 1.5, gila: 2.2 }),
+    ropeRest: byLevel(level, { santai: 3, seru: 3, gila: 2.6 }),
+    plankCap: byLevel(level, { santai: 2, seru: 1, gila: 1 }),
+    plankWarn: byLevel(level, { santai: 0.9, seru: 0.75, gila: 0.45 }),
+    plankGone: byLevel(level, { santai: 2.5, seru: 3, gila: 4 }),
+    threePar: byLevel(level, { santai: 1, seru: 1, gila: 0.9 }),
+    twoWipes: byLevel(level, { santai: 2, seru: 1, gila: 1 }),
+    twoPar: byLevel(level, { santai: 1.6, seru: 1.4, gila: 1.25 }),
+  };
+}
 
 export const MOVE = {
   /** Walking speed factor while gripping on the ground. */
@@ -145,6 +185,8 @@ export interface Climber extends ClimberInfo, Vaulter {
   hangEnd: number;
   /** Seconds since the rope last caught this climber (phones), Infinity = not recently. */
   sinceCatch: number;
+  /** Seconds since a plank cracked under this climber (phones), Infinity = not recently. */
+  sinceCrack: number;
 }
 
 interface Wall {
@@ -161,6 +203,10 @@ export interface SectionResult {
   wipes: number;
   stars: 0 | 1 | 2 | 3;
   done: boolean;
+  /** Latest time that still earned three stars (s). */
+  threeBy: number;
+  /** Sections in a row finished without a fall, this one included (0 after a fall). */
+  streak: number;
 }
 
 export type TaliEvent =
@@ -179,6 +225,12 @@ export type TaliEvent =
   | { k: 'save'; index: number; id: number }
   | { k: 'wipe'; id: number; at: V3 }
   | { k: 'throw'; id: number }
+  /** A fragile plank took too many bodies and cracks; `ids` stood on it. */
+  | { k: 'crack'; solid: number; ids: number[] }
+  /** Everyone on a cracked plank got off before it dropped. */
+  | { k: 'nyaris'; ids: number[] }
+  /** The last section of the session starts. */
+  | { k: 'final' }
   | { k: 'flag'; result: SectionResult }
   | { k: 'second'; left: number }
   | { k: 'done' };
@@ -189,6 +241,8 @@ export interface MatchOptions {
   sections: number;
   seed: number;
   aspect?: number;
+  /** Match level (default Seru). */
+  level?: Level;
 }
 
 const newStats = (): ClimberStats => ({
@@ -219,11 +273,30 @@ function sackSpot(sp: SavePoint): V3 {
   return { x: sp.pos.x - Math.min(1.8, sp.hx - 0.6), y: sp.pos.y + 0.02, z: sp.pos.z + 1 };
 }
 
-/** Stars for a finished section: smooth and quick = 3. */
-export function starsFor(time: number, wipes: number, par: number): 1 | 2 | 3 {
-  if (wipes === 0 && time <= par) return 3;
-  if (wipes <= 2 && time <= par * 1.6) return 2;
+const STAR_RULES_SANTAI = rulesFor('santai');
+
+/** Stars for a finished section: smooth and quick = 3 (stricter on Seru and Gila). */
+export function starsFor(
+  time: number,
+  wipes: number,
+  par: number,
+  rules: Pick<TaliRules, 'threePar' | 'twoWipes' | 'twoPar'> = STAR_RULES_SANTAI,
+): 1 | 2 | 3 {
+  if (wipes === 0 && time <= par * rules.threePar) return 3;
+  if (wipes <= rules.twoWipes && time <= par * rules.twoPar) return 2;
   return 1;
+}
+
+/**
+ * How close a finished section came to three stars, honestly: only time short by at most
+ * `TIMING.nearStarS` with no fall, or one fall inside the three-star time. Null otherwise.
+ */
+export function nearStar(r: SectionResult): { kind: 'time'; by: number } | { kind: 'wipe' } | null {
+  if (!r.done || r.stars >= 3) return null;
+  const over = r.time - r.threeBy;
+  if (r.wipes === 0 && over > 0 && over <= TIMING.nearStarS) return { kind: 'time', by: Math.ceil(over) };
+  if (r.wipes === 1 && over <= 0) return { kind: 'wipe' };
+  return null;
 }
 
 export class TaliMatch {
@@ -231,6 +304,9 @@ export class TaliMatch {
   readonly route: RouteId;
   readonly sections: number;
   readonly seed: number;
+  /** Match level (Santai, Seru, Gila) and its rules. */
+  readonly difficulty: Level;
+  readonly rules: TaliRules;
   sectionNo = 0;
   phase: Phase = 'intro';
   phaseT = 0;
@@ -247,6 +323,8 @@ export class TaliMatch {
   wipes = 0;
   /** Catches over the whole session (HUD). */
   catches = 0;
+  /** Sections in a row finished without a fall. */
+  cleanStreak = 0;
   readonly results: SectionResult[] = [];
   readonly camera: GroupCamera;
   alpha = 0;
@@ -258,12 +336,16 @@ export class TaliMatch {
   private firstInGiven = false;
   private lastSecond = -1;
   private countShown = 0;
+  /** Cracked planks (solid index) and who stood on them when they cracked. */
+  private readonly cracks = new Map<number, number[]>();
 
   constructor(opts: MatchOptions) {
     this.climbers = opts.climbers.slice(0, 4).map((c) => this.make(c));
     this.route = opts.route;
     this.sections = Math.max(1, Math.min(8, Math.floor(opts.sections)));
     this.seed = opts.seed;
+    this.difficulty = opts.level ?? LEVEL_DEFAULT;
+    this.rules = rulesFor(this.difficulty);
     this.camera = new GroupCamera(
       {
         ...DEFAULT_RIG,
@@ -302,6 +384,7 @@ export class TaliMatch {
       vaultX: 1,
       vaultZ: 0,
       sinceCatch: Infinity,
+      sinceCrack: Infinity,
     };
   }
 
@@ -443,14 +526,15 @@ export class TaliMatch {
    */
   load(no: number): void {
     this.sectionNo = no;
-    this.section = buildSection(this.route, no, this.sections, this.seed);
+    this.section = buildSection(this.route, no, this.sections, this.seed, this.difficulty);
     this.sim = new KotakSim({ killY: this.section.killY, crowd: 0.6 });
     for (const def of this.section.solids) this.sim.addSolid(def);
     this.trail = new SaveTrail(
       this.section.saves.map((s) => ({ index: s.index, pos: s.pos, hx: s.hx, hz: s.hz, solid: s.solid })),
     );
-    this.rope = new Rope();
+    this.rope = new Rope({ rest: this.rules.ropeRest, max: this.rules.ropeRest + 2 });
     this.sim.afterStep = (dt) => this.afterStep(dt);
+    this.cracks.clear();
     this.save = 0;
     this.wipes = 0;
     this.sectionT = 0;
@@ -490,6 +574,7 @@ export class TaliMatch {
     c.ledge = false;
     c.ropeRest = 0;
     c.sinceCatch = Infinity;
+    c.sinceCrack = Infinity;
   }
 
   /** 0..1 along the section, by the team's front runner. */
@@ -501,7 +586,12 @@ export class TaliMatch {
   }
 
   timeLeft(): number {
-    return Math.max(0, TIMING.sectionMax - this.sectionT);
+    return Math.max(0, this.rules.sectionMax - this.sectionT);
+  }
+
+  /** This is the last section of a session of more than one. */
+  get finalSection(): boolean {
+    return this.sections > 1 && this.sectionNo === this.sections - 1;
   }
 
   get countValue(): number {
@@ -561,6 +651,7 @@ export class TaliMatch {
     this.phaseT = 0;
     for (const b of this.sim.bodies) b.frozenLeft = 0;
     this.events.push({ k: 'go' });
+    if (this.finalSection) this.events.push({ k: 'final' });
   }
 
   private climb(dt: number): void {
@@ -579,6 +670,7 @@ export class TaliMatch {
         if (li >= 0) this.rope.shorten(li, MOVE.winch * dt, MOVE.winchMin);
       }
       c.sinceCatch += dt;
+      c.sinceCrack += dt;
     }
     this.alpha = this.sim.advance(dt);
     this.drainSim();
@@ -630,12 +722,15 @@ export class TaliMatch {
 
   private endSection(done: boolean): void {
     const time = this.sectionT;
+    this.cleanStreak = done && this.wipes === 0 ? this.cleanStreak + 1 : 0;
     const result: SectionResult = {
       no: this.sectionNo,
       time,
       wipes: this.wipes,
-      stars: done ? starsFor(time, this.wipes, this.section.par) : 0,
+      stars: done ? starsFor(time, this.wipes, this.section.par, this.rules) : 0,
       done,
+      threeBy: Math.round(this.section.par * this.rules.threePar * 10) / 10,
+      streak: this.cleanStreak,
     };
     this.results.push(result);
     this.teamTime += time;
@@ -668,6 +763,7 @@ export class TaliMatch {
       this.hangRules(c, b, dt);
     }
     if (this.sack) this.sackRules();
+    this.plankRules();
     // A shortened rope pays back out once both ends stand and nobody holds it in.
     for (let i = 0; i < this.rope.links.length; i++) {
       const l = this.rope.links[i]!;
@@ -676,6 +772,44 @@ export class TaliMatch {
       const b = this.sim.body(l.b);
       if (a && b && a.ground >= 0 && b.ground >= 0) this.rope.relax(i, MOVE.relax, dt);
     }
+  }
+
+  /**
+   * Fragile planks: more bodies than the plank holds crack it (it shakes for `plankWarn`, then
+   * drops for `plankGone`). If everyone who stood on it got off in time, that is a near miss.
+   */
+  private plankRules(): void {
+    for (const i of this.section.planks) {
+      const s = this.sim.solids[i];
+      if (!s) continue;
+      if (s.state === 'solid') {
+        const on: number[] = [];
+        for (const b of this.sim.bodies) if (b.active && !b.fallen && b.ground === i) on.push(b.id);
+        if (on.length <= this.rules.plankCap) continue;
+        this.sim.crumble(i, this.rules.plankWarn, this.rules.plankGone);
+        this.cracks.set(i, on);
+        for (const id of on) {
+          const c = this.climber(id);
+          if (c) c.sinceCrack = 0;
+        }
+        this.events.push({ k: 'crack', solid: i, ids: on.filter((id) => this.climber(id)) });
+      } else if (s.state === 'gone') {
+        const on = this.cracks.get(i);
+        if (!on) continue;
+        this.cracks.delete(i);
+        const people = on.filter((id) => this.climber(id));
+        if (people.length > 0 && on.every((id) => this.offPlank(id, s)))
+          this.events.push({ k: 'nyaris', ids: people });
+      }
+    }
+  }
+
+  /** The body is clear of the plank (beside it on the ground plane, or standing elsewhere). */
+  private offPlank(id: number, s: Solid): boolean {
+    const b = this.sim.body(id);
+    if (!b?.active || b.fallen) return false;
+    if (b.ground >= 0 && b.ground !== s.id) return true;
+    return Math.abs(b.pos.x - s.def.pos.x) > s.def.half.x + this.sim.tuning.radius;
   }
 
   /**
@@ -910,14 +1044,18 @@ export class TaliMatch {
       this.wipes++;
     }
     const sp = this.trail.point(this.save);
+    const freeze = this.phase === 'climb' ? this.rules.wipeFreeze : TIMING.wipeFreeze;
     this.climbers.forEach((o, i) => {
       this.resetClimber(o);
-      this.sim.place(o.id, teamSpot(sp, i), Math.PI / 2, TIMING.wipeFreeze);
+      this.sim.place(o.id, teamSpot(sp, i), Math.PI / 2, freeze);
     });
     if (this.sack) {
       const pos = sackSpot(sp);
-      this.sim.place(SACK_ID, pos, Math.PI / 2, TIMING.wipeFreeze);
+      this.sim.place(SACK_ID, pos, Math.PI / 2, freeze);
     }
+    // Cracked planks come back whole for the next try.
+    for (const i of this.section.planks) this.sim.restore(i);
+    this.cracks.clear();
     for (const l of this.rope.links) delete l.rest;
     this.events.push({ k: 'wipe', id, at });
   }

@@ -9,6 +9,43 @@ import { formatClock, STR } from './strings';
 
 /** Show the steering hint for this long after the start (ms of play). */
 export const HINT_MS = 12_000;
+/** Personal news (near miss, streak, crown, out) and a new stage stay on the phone this long. */
+export const CUE_MS = 2200;
+export const STAGE_CUE_MS = 3000;
+/** The fence warning shows when the head is within this many units (beyond its radius) of the fence. */
+export const FENCE_WARN = 70;
+
+type PadAlert = { title: string; body?: string; tone: 'yellow' | 'red' };
+
+/** The private callout on a snake's phone: its own news first, then the fence, then a new stage. */
+export function alertFor(m: ArenaMatch, s: Snake): PadAlert | null {
+  if (m.phase !== 'play') return null;
+  const cue = s.cue;
+  if (cue && m.now - s.cueAt < CUE_MS) {
+    switch (cue.kind) {
+      case 'near':
+        return { title: STR.alertNear, body: STR.alertNearBody, tone: 'yellow' };
+      case 'streak':
+        return { title: STR.alertStreak(cue.count), body: STR.alertStreakBody, tone: 'yellow' };
+      case 'crown':
+        return { title: STR.alertCrown(cue.gain), body: STR.alertCrownBody, tone: 'yellow' };
+      case 'out':
+        return { title: STR.alertOut, body: STR.alertOutBody, tone: 'red' };
+    }
+  }
+  if (s.alive && m.fence > 0 && !m.isProtected(s) && !m.inside(s.x, s.y, s.radius + FENCE_WARN)) {
+    return { title: STR.alertFence, body: STR.alertFenceBody, tone: 'red' };
+  }
+  const stage = m.stage;
+  if (stage !== 'warm' && m.now - m.stageAt < STAGE_CUE_MS) {
+    return {
+      title: STR.stageTitle[stage],
+      body: STR.stageSub[stage],
+      tone: stage === 'rise' ? 'yellow' : 'red',
+    };
+  }
+  return null;
+}
 
 /** NGEBUT: one big round button under the right thumb, held to boost (PAD_ACTION, like Dapur Heboh's Kerja). */
 const BOOST: PadButton = {
@@ -74,15 +111,17 @@ export function padView(m: ArenaMatch, s: Snake, rank: number, total: number): C
       locked: true,
     };
   }
+  const alert = alertFor(m, s);
   if (!s.alive) {
     const first = s.deaths === 0;
     const left = Math.max(1, Math.ceil(m.respawnLeft(s) / 1000));
     return {
       ...base,
-      title: first ? STR.lengthTitle(m.shown(m.tuning.baseLen)) : STR.knockedTitle,
+      title: s.out ? STR.outTitle : first ? STR.lengthTitle(m.shown(m.tuning.baseLen)) : STR.knockedTitle,
       eyebrow: first ? STR.phoneEyebrow : knockedEyebrow(m, s),
-      banner: first ? STR.joinIn : STR.respawnIn(left),
+      banner: s.out ? STR.outBanner : first ? STR.joinIn : STR.respawnIn(left),
       locked: true,
+      ...(alert ? { alert } : {}),
     };
   }
   const played = m.now - m.playStart;
@@ -98,6 +137,7 @@ export function padView(m: ArenaMatch, s: Snake, rank: number, total: number): C
     title: STR.lengthTitle(m.shown(s.len)),
     eyebrow: m.isProtected(s) ? STR.safeEyebrow : m.leaderId === s.id ? STR.leadEyebrow : STR.phoneEyebrow,
     ...(hint ? { hint } : {}),
+    ...(alert ? { alert } : {}),
   };
 }
 

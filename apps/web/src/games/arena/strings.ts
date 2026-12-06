@@ -1,6 +1,10 @@
 /**
  * Every player-facing text of Ular Arena (Indonesian). Code and identifiers stay English.
  */
+import type { Level } from '../common/level';
+import type { Stage } from './logic';
+
+type RampStage = Exclude<Stage, 'warm'>;
 
 /** Time left as m:ss. */
 export function formatClock(ms: number): string {
@@ -57,6 +61,20 @@ export const STR = {
   koFloat: 'TUMBANG!',
   koPlus: '+1 KO',
   leadFloat: 'TERPANJANG!',
+  levelChip: { santai: 'SANTAI', seru: 'SERU', gila: 'GILA' } satisfies Record<Level, string>,
+  stageTitle: {
+    rise: 'MAKIN CEPAT!',
+    fence: 'PAGAR MENYEMPIT!',
+    final: 'BABAK PENENTU!',
+  } satisfies Record<RampStage, string>,
+  stageSub: {
+    rise: 'Semua ular melaju lebih kencang',
+    fence: 'Biji di luar pagar layu. Masuk ke tengah!',
+    final: 'Tumbang sekarang berarti gugur sampai akhir',
+  } satisfies Record<RampStage, string>,
+  nearFloat: 'NYARIS!',
+  streakFloat: (n: number) => `${n} BERUNTUN!`,
+  crownFloat: (gain: number) => `MAHKOTA +${gain}`,
 
   /* Kill feed */
   feedKo: (killer: string, victim: string) => `${killer} menumbangkan ${victim}`,
@@ -64,6 +82,9 @@ export const STR = {
   feedHead: (a: string, b: string) => `${a} dan ${b} adu kepala`,
   feedLead: (name: string) => `${name} memimpin!`,
   feedJoin: (name: string) => `${name} masuk arena`,
+  feedStreak: (name: string, n: number) => `${name} ${n} KO beruntun!`,
+  feedCrown: (killer: string, victim: string) => `${killer} merebut mahkota ${victim}`,
+  feedOut: (name: string) => `${name} gugur sampai akhir`,
 
   /* Phone */
   phoneEyebrow: 'ULAR ARENA',
@@ -84,6 +105,18 @@ export const STR = {
   knockedWall: 'MENABRAK PAGAR',
   knockedHead: (name: string) => `ADU KEPALA DENGAN ${name.toUpperCase()}`,
   respawnIn: (s: number) => `Hidup lagi dalam ${s}…`,
+  outTitle: 'Gugur!',
+  outBanner: 'Babak penentu: tunggu sampai selesai',
+  alertNear: 'NYARIS!',
+  alertNearBody: 'Kepalamu lolos tipis dari badan lawan',
+  alertStreak: (n: number) => `${n} KO BERUNTUN!`,
+  alertStreakBody: 'Terus buru, jangan sampai tumbang',
+  alertCrown: (gain: number) => `MAHKOTA DIREBUT! +${gain}`,
+  alertCrownBody: 'Kamu menumbangkan ular terpanjang',
+  alertOut: 'GUGUR!',
+  alertOutBody: 'Tumbang di babak penentu, tidak hidup lagi',
+  alertFence: 'PAGAR DEKAT!',
+  alertFenceBody: 'Belok ke tengah sebelum menabrak',
   joinIn: 'Masuk arena…',
   countdownTitle: 'Ularmu siap!',
   countdownSub: 'Arahkan joystick untuk menyetir',

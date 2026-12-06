@@ -21,6 +21,14 @@
  *   small round home, protected for 2 s.
  * - Biggest share of the floor when time runs out wins.
  *
+ * Match level (`LEVEL_RULES`, PRD 6.6): Santai is the original game. Seru and Gila add a ramp in
+ * stages: a warm-up, then "MAKIN CEPAT" (everyone runs faster, so turning circles widen), then the
+ * floor closes in from the edges (land left outside turns neutral; whoever loses all of it is out)
+ * and a final stage that runs faster still. A knock-out costs more (a longer wait, a shorter
+ * shield, a smaller home). Honest feedback on every level: a trail brought home after an
+ * opponent's head came within `NEAR_UNITS` of it is a near miss ("NYARIS!"), and solid captures
+ * in a row without a knock-out make a streak.
+ *
  * Units: the raster has `arena.unit` cells per unit (U). One unit is roughly the old grid cell
  * (about 9–12 world px), so speeds and sizes read the same on every floor size.
  */
@@ -36,10 +44,94 @@ import {
   STICK_OP,
   unpackStick,
 } from '@hoorah/protocol';
-import { Field } from './field';
+import { LEVEL_DEFAULT, type Level } from '../common/level';
+import { Field, type Zone } from './field';
 import { Trail, wrapAngle } from './trail';
 
 export const MAX_SLOTS = 8;
+
+/** Stages of a round: warm-up, faster, the floor closing in, the final stretch. */
+export const STAGES = ['warm', 'rise', 'shrink', 'final'] as const;
+export type Stage = (typeof STAGES)[number];
+
+export interface LevelRules {
+  /** Wait after a knock-out, and the shield after coming back (ms). */
+  respawnMs: number;
+  protectMs: number;
+  /** Radius of the home you come back on (units); the starting home is always `homeRadius`. */
+  rehomeRadius: number;
+  /** Speed multiplier in the warm-up, after "MAKIN CEPAT" (also while the floor closes in), and in the final stage. */
+  speed: readonly [number, number, number];
+  /** Share of the round after which the rise starts (1 = never). */
+  riseAt: number;
+  /** Share of the round after which the floor closes in (1 = never), and the share of each side it ends at. */
+  shrinkAt: number;
+  shrinkTo: number;
+  /** Length of the final stage (ms, 0 = none). */
+  finalMs: number;
+  /** Added to the computer players' adaptive skill. */
+  cpuBoost: number;
+  /** How hard computer players go after the leader (0 = not at all, 1 = relentless). */
+  leaderBias: number;
+}
+
+export const LEVEL_RULES: Readonly<Record<Level, LevelRules>> = {
+  santai: {
+    respawnMs: 3000,
+    protectMs: 2000,
+    rehomeRadius: 2.9,
+    speed: [1, 1, 1],
+    riseAt: 1,
+    shrinkAt: 1,
+    shrinkTo: 1,
+    finalMs: 0,
+    cpuBoost: 0,
+    leaderBias: 0,
+  },
+  seru: {
+    respawnMs: 3500,
+    protectMs: 1500,
+    rehomeRadius: 2.4,
+    speed: [1, 1.08, 1.16],
+    riseAt: 0.3,
+    shrinkAt: 0.6,
+    shrinkTo: 0.72,
+    finalMs: 30_000,
+    cpuBoost: 0.06,
+    leaderBias: 0.5,
+  },
+  gila: {
+    respawnMs: 4500,
+    protectMs: 1000,
+    rehomeRadius: 2,
+    speed: [1.06, 1.18, 1.3],
+    riseAt: 0.2,
+    shrinkAt: 0.4,
+    shrinkTo: 0.56,
+    finalMs: 40_000,
+    cpuBoost: 0.14,
+    leaderBias: 1,
+  },
+};
+
+/** The floor stops closing in this long before the end, so the last seconds are a fair fight. */
+export const SHRINK_HOLD_MS = 10_000;
+/** A trail brought home after an opponent's head came this close (units) is a near miss. */
+export const NEAR_UNITS = 1.8;
+/** Trails shorter than this (units) never count as a near miss. */
+const NEAR_MIN_LOOP = 3;
+/** Near misses are measured every few steps (only as fine as the trail needs). */
+const NEAR_EVERY = 3;
+/** A capture of at least this share of the floor keeps a streak going. */
+export const STREAK_MIN = 0.004;
+
+/** Streak lengths that are announced. */
+export function streakCall(n: number): boolean {
+  return n === 3 || n === 5 || n === 8 || (n > 8 && n % 4 === 0);
+}
+
+/** Personal callouts a phone shows for a moment. */
+export type Cue = { kind: 'close' } | { kind: 'streak'; count: number } | { kind: 'zone' };
 
 export interface Tuning {
   countdownMs: number;
@@ -124,7 +216,7 @@ export function parseMinutes(value: unknown): number {
   return Math.min(10, Math.max(1, Math.round(n)));
 }
 
-export type OutCause = 'cut' | 'self' | 'crash' | 'wiped';
+export type OutCause = 'cut' | 'self' | 'crash' | 'wiped' | 'zone';
 
 export interface RunnerStats {
   kills: number;
@@ -173,6 +265,14 @@ export interface Runner extends Motion {
   protectUntil: number;
   spawnedAt: number;
   stats: RunnerStats;
+  /** Closest an opponent's head came to the current trail (cells), and whose. */
+  close: number;
+  closeBy: number | null;
+  /** Solid captures in a row since the last knock-out. */
+  streak: number;
+  /** The latest personal callout and when it came (match clock). */
+  cue: Cue | null;
+  cueAt: number;
 }
 
 export type MatchEvent =
@@ -207,6 +307,14 @@ export type MatchEvent =
       trail: number[];
     }
   | { type: 'leave'; id: number; cleared: number[] }
+  /** A new stage of the round (Seru and Gila). */
+  | { type: 'stage'; stage: Stage }
+  /** The floor closed in: these cells turned neutral. */
+  | { type: 'shrink'; cleared: number[]; zone: Zone }
+  /** `id` brought home a trail that `by`'s head nearly cut. */
+  | { type: 'close'; id: number; by: number | null; x: number; y: number }
+  /** `id` made `count` solid captures in a row. */
+  | { type: 'streak'; id: number; count: number }
   | { type: 'warning' }
   | { type: 'second'; left: number }
   | { type: 'timeUp' }
@@ -234,6 +342,8 @@ export interface MatchOptions {
   tuning?: Partial<Tuning>;
   /** Override the floor (tests). */
   arena?: Arena;
+  /** Match level (default Seru). */
+  level?: Level;
 }
 
 /** Tuning converted to field cells and per-step amounts. */
@@ -339,11 +449,14 @@ export function stepMotion(
   const vy = Math.sin(m.angle);
   let nx = m.x + vx * dist;
   let ny = m.y + vy * dist;
-  const hiX = field.cols - edge;
-  const hiY = field.rows - edge;
-  const hitL = nx < edge;
+  const z = field.zone;
+  const loX = z.x0 + edge;
+  const loY = z.y0 + edge;
+  const hiX = z.x1 - edge;
+  const hiY = z.y1 - edge;
+  const hitL = nx < loX;
   const hitR = nx > hiX;
-  const hitT = ny < edge;
+  const hitT = ny < loY;
   const hitB = ny > hiY;
   if (hitL || hitR || hitT || hitB) {
     let tx = hitL || hitR ? 0 : vx;
@@ -360,7 +473,7 @@ export function stepMotion(
         const dx = AX[k]!;
         const dy = AY[k]!;
         if ((dx > 0 && hitR) || (dx < 0 && hitL) || (dy > 0 && hitB) || (dy < 0 && hitT)) continue;
-        const room = dx > 0 ? field.cols - m.x : dx < 0 ? m.x : dy > 0 ? field.rows - m.y : m.y;
+        const room = dx > 0 ? z.x1 - m.x : dx < 0 ? m.x - z.x0 : dy > 0 ? z.y1 - m.y : m.y - z.y0;
         let score = (dx * vx + dy * vy) * 1.5 + (dx * gx + dy * gy) * 2 + room / span;
         if (v > 0 && field.trailAt(m.x + dx * 3, m.y + dy * 3) === v) score -= 10;
         if (score > bestScore) {
@@ -376,8 +489,8 @@ export function stepMotion(
     }
     m.angle = Math.atan2(ty, tx);
     // Along a wall the head hugs it; the other coordinate moves freely.
-    nx = tx === 0 ? (hitL ? edge : hitR ? hiX : m.x) : clamp(m.x + tx * dist, edge, hiX);
-    ny = ty === 0 ? (hitT ? edge : hitB ? hiY : m.y) : clamp(m.y + ty * dist, edge, hiY);
+    nx = tx === 0 ? (hitL ? loX : hitR ? hiX : clamp(m.x, loX, hiX)) : clamp(m.x + tx * dist, loX, hiX);
+    ny = ty === 0 ? (hitT ? loY : hitB ? hiY : clamp(m.y, loY, hiY)) : clamp(m.y + ty * dist, loY, hiY);
   }
   m.x = nx;
   m.y = ny;
@@ -389,6 +502,18 @@ export class WilayahMatch {
   readonly tuning: Tuning;
   readonly geo: Geometry;
   readonly durationMs: number;
+  /** Match level (Santai, Seru, Gila) and its rules. */
+  readonly difficulty: Level;
+  readonly rules: LevelRules;
+  /** Clock times the stages start (Infinity: never on this level). */
+  readonly riseAt: number;
+  readonly shrinkAt: number;
+  readonly finalAt: number;
+  /** The floor is fully closed in by then. */
+  readonly shrinkEndAt: number;
+  stage: Stage = 'warm';
+  /** Clock time the current stage started. */
+  stageAt: number;
   phase: Phase = 'countdown';
   /** Seconds shown by the countdown (3, 2, 1). */
   countValue: number;
@@ -412,9 +537,19 @@ export class WilayahMatch {
   private readonly outCause: (OutCause | null)[] = new Array(MAX_SLOTS).fill(null);
   private readonly near = new Uint8Array(MAX_SLOTS * MAX_SLOTS);
   ticks = 0;
+  /** Cells moved per step at normal speed (the stage multiplies it). */
+  private readonly baseStep: number;
 
   constructor(opts: MatchOptions) {
-    this.tuning = { ...DEFAULT_TUNING, ...opts.tuning };
+    this.difficulty = opts.level ?? LEVEL_DEFAULT;
+    this.rules = LEVEL_RULES[this.difficulty];
+    const rules = this.rules;
+    this.tuning = {
+      ...DEFAULT_TUNING,
+      respawnMs: rules.respawnMs,
+      protectMs: rules.protectMs,
+      ...opts.tuning,
+    };
     this.rnd = opts.rnd ?? Math.random;
     const field = opts.players.filter((p) => p.connected).slice(0, MAX_SLOTS);
     this.arena = opts.arena ?? arenaFor(field.length);
@@ -436,9 +571,18 @@ export class WilayahMatch {
       home: tu.homeRadius * u,
       edge: 0.5,
     };
+    this.baseStep = this.geo.stepCells;
     this.durationMs = Math.round(opts.minutes * 60_000);
     this.goAt = opts.now + tu.countdownMs;
     this.endAt = this.goAt + this.durationMs;
+    const never = Number.POSITIVE_INFINITY;
+    const at = (share: number) => (share < 1 ? this.goAt + Math.round(this.durationMs * share) : never);
+    this.finalAt = rules.finalMs > 0 && rules.finalMs < this.durationMs ? this.endAt - rules.finalMs : never;
+    this.shrinkAt = Math.min(at(rules.shrinkAt), this.finalAt);
+    this.riseAt = Math.min(at(rules.riseAt), this.shrinkAt);
+    this.shrinkEndAt = Math.max(this.shrinkAt + 1, this.endAt - SHRINK_HOLD_MS);
+    this.stageAt = this.goAt;
+    this.geo.stepCells = this.baseStep * rules.speed[0];
     this.lastTickAt = this.goAt;
     this.nextTickAt = this.goAt + this.arena.stepMs;
     this.countValue = Math.ceil(tu.countdownMs / 1000);
@@ -457,6 +601,32 @@ export class WilayahMatch {
   }
 
   /* ------------------------------------------------------------------ queries */
+
+  /** The playable rectangle (cells). */
+  get zone(): Readonly<Zone> {
+    return this.field.zone;
+  }
+
+  /** Speed multiplier of the current stage. */
+  speedFactor(): number {
+    const sp = this.rules.speed;
+    return this.stage === 'final' ? sp[2] : this.stage === 'warm' ? sp[0] : sp[1];
+  }
+
+  /**
+   * Where the zone stands at clock time `t`: the whole floor until `shrinkAt`, then closing in
+   * evenly (keeping the floor's shape) to `shrinkTo` of each side by `shrinkEndAt`.
+   */
+  zoneAt(t: number): Zone {
+    const cols = this.field.cols;
+    const rows = this.field.rows;
+    if (!(t > this.shrinkAt)) return { x0: 0, y0: 0, x1: cols, y1: rows };
+    const k = Math.min(1, (t - this.shrinkAt) / (this.shrinkEndAt - this.shrinkAt));
+    const scale = 1 - (1 - this.rules.shrinkTo) * k;
+    const ix = Math.floor(((1 - scale) * cols) / 2);
+    const iy = Math.floor(((1 - scale) * rows) / 2);
+    return { x0: ix, y0: iy, x1: cols - ix, y1: rows - iy };
+  }
 
   all(): readonly Runner[] {
     return this.runners;
@@ -597,6 +767,11 @@ export class WilayahMatch {
       protectUntil: 0,
       spawnedAt: 0,
       stats: { kills: 0, outs: 0, captures: 0, captured: 0, bestCapture: 0, peak: 0, longestLoop: 0 },
+      close: Number.POSITIVE_INFINITY,
+      closeBy: null,
+      streak: 0,
+      cue: null,
+      cueAt: Number.NEGATIVE_INFINITY,
     };
     this.runners.push(r);
     this.bySlot[slot] = r;
@@ -713,6 +888,8 @@ export class WilayahMatch {
   private tick(t: number): void {
     const { field, geo } = this;
     this.ticks++;
+    this.updateStage(t);
+    if (t > this.shrinkAt) this.closeIn(t);
     for (const r of this.runners) {
       if (!r.alive && r.respawnAt <= t) this.spawn(r, t, false);
     }
@@ -782,10 +959,66 @@ export class WilayahMatch {
         field.paintTrail(lx, ly, r.x, r.y, geo.mark, r.v, tr.ss[tr.len - 1]!);
       }
     }
+    if (this.ticks % NEAR_EVERY === 0) this.measureNear();
     for (const r of this.runners) {
       const c = this.cells(r);
       if (c > r.stats.peak) r.stats.peak = c;
     }
+  }
+
+  /** Step into the next stage when its time has come (announced; the speed follows). */
+  private updateStage(t: number): void {
+    const next: Stage =
+      t >= this.finalAt ? 'final' : t >= this.shrinkAt ? 'shrink' : t >= this.riseAt ? 'rise' : 'warm';
+    if (next === this.stage) return;
+    // Stages that start together are all announced, in order.
+    for (let k = STAGES.indexOf(this.stage) + 1; k <= STAGES.indexOf(next); k++) {
+      this.events.push({ type: 'stage', stage: STAGES[k]! });
+    }
+    this.stage = next;
+    this.stageAt = t;
+    this.geo.stepCells = this.baseStep * this.speedFactor();
+  }
+
+  /** The floor closes in: land outside turns neutral, and a runner left with nothing is out. */
+  private closeIn(t: number): void {
+    const z = this.zoneAt(t);
+    const cur = this.field.zone;
+    if (z.x0 <= cur.x0 && z.y0 <= cur.y0) return;
+    const cleared = this.field.shrinkZone(z.x0, z.y0, z.x1, z.y1);
+    this.events.push({ type: 'shrink', cleared, zone: { ...cur } });
+    for (const r of this.runners) {
+      if (r.alive && this.cells(r) === 0) {
+        this.cueOf(r, { kind: 'zone' }, t);
+        this.knockOut(r, null, 'zone', t);
+      }
+    }
+  }
+
+  /** Closest an opponent's head comes to each trail out on the floor. */
+  private measureNear(): void {
+    const reach = (NEAR_UNITS + 0.5) * this.geo.unit;
+    for (const r of this.runners) {
+      if (!r.alive || r.trail.len === 0) continue;
+      for (const q of this.runners) {
+        if (q === r || !q.alive) continue;
+        const d = Math.sqrt(r.trail.nearest2(q.x, q.y, 1));
+        if (d < reach && d < r.close) {
+          r.close = d;
+          r.closeBy = q.id;
+        }
+      }
+    }
+  }
+
+  private cueOf(r: Runner, cue: Cue, t: number): void {
+    r.cue = cue;
+    r.cueAt = t;
+  }
+
+  private forgetNear(r: Runner): void {
+    r.close = Number.POSITIVE_INFINITY;
+    r.closeBy = null;
   }
 
   private knock(victim: Runner, by: Runner | null, cause: OutCause, t: number): void {
@@ -830,6 +1063,18 @@ export class WilayahMatch {
       victims,
       loop: loop / geo.unit,
     });
+    if (r.close <= NEAR_UNITS * geo.unit && loop / geo.unit >= NEAR_MIN_LOOP) {
+      this.events.push({ type: 'close', id: r.id, by: r.closeBy, x: r.x, y: r.y });
+      this.cueOf(r, { kind: 'close' }, t);
+    }
+    this.forgetNear(r);
+    if (n / field.size >= STREAK_MIN) {
+      r.streak++;
+      if (streakCall(r.streak)) {
+        this.events.push({ type: 'streak', id: r.id, count: r.streak });
+        this.cueOf(r, { kind: 'streak', count: r.streak }, t);
+      }
+    }
     for (const v of cap.stolen.keys()) {
       const q = this.bySlot[v - 1];
       if (q?.alive && field.counts[v] === 0) this.knockOut(q, r, 'wiped', t);
@@ -853,6 +1098,8 @@ export class WilayahMatch {
     r.alive = false;
     r.respawnAt = t + this.tuning.respawnMs;
     r.stats.outs++;
+    r.streak = 0;
+    this.forgetNear(r);
     if (by && by !== r) by.stats.kills++;
     this.events.push({
       type: 'out',
@@ -886,12 +1133,15 @@ export class WilayahMatch {
     const R = geo.home;
     const outer = R + geo.unit;
     const lo = R + 2;
-    let best: [number, number] = [field.cols / 2, field.rows / 2];
+    const z = field.zone;
+    let best: [number, number] = [(z.x0 + z.x1) / 2, (z.y0 + z.y1) / 2];
     let bestScore = Number.NEGATIVE_INFINITY;
     const heads = this.runners.filter((r) => r.alive);
+    const spanX = Math.max(0, z.x1 - z.x0 - lo * 2);
+    const spanY = Math.max(0, z.y1 - z.y0 - lo * 2);
     for (let k = 0; k < 90; k++) {
-      const cx = lo + this.rnd() * (field.cols - lo * 2);
-      const cy = lo + this.rnd() * (field.rows - lo * 2);
+      const cx = z.x0 + lo + this.rnd() * spanX;
+      const cy = z.y0 + lo + this.rnd() * spanY;
       let score = 0;
       const x0 = Math.max(0, Math.floor(cx - outer));
       const x1 = Math.min(field.cols - 1, Math.ceil(cx + outer));
@@ -929,7 +1179,9 @@ export class WilayahMatch {
     // Centred on a cell centre, every fresh home covers exactly the same number of cells.
     const cx = Math.floor(x) + 0.5;
     const cy = Math.floor(y) + 0.5;
-    const cells = field.fillDisc(cx, cy, this.geo.home, r.v);
+    // Coming back after a knock-out costs a smaller home; a first spawn or a late join does not.
+    const radius = first || r.stats.outs === 0 ? this.geo.home : this.rules.rehomeRadius * this.geo.unit;
+    const cells = field.fillDisc(cx, cy, radius, r.v);
     r.alive = true;
     r.x = r.px = cx;
     r.y = r.py = cy;
@@ -938,6 +1190,7 @@ export class WilayahMatch {
     r.angle = r.pangle = dx === 0 && dy === 0 ? 0 : Math.atan2(dy, dx);
     r.target = null;
     r.trail.clear();
+    this.forgetNear(r);
     r.respawnAt = Number.POSITIVE_INFINITY;
     r.protectUntil = first ? 0 : t + this.tuning.protectMs;
     r.spawnedAt = t;

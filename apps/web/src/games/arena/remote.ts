@@ -266,6 +266,7 @@ export class RemoteStage implements StageModel {
   width = 0;
   height = 0;
   corner = 0;
+  fence = 0;
   epoch = -1;
   readonly pellets = new RemotePellets();
   private readonly list: RemoteSnake[] = [];
@@ -330,6 +331,7 @@ export class RemoteStage implements StageModel {
     this.width = s.width;
     this.height = s.height;
     this.corner = s.corner;
+    this.fence = s.fence;
     return this.pellets.apply(s, this.now);
   }
 

@@ -10,7 +10,17 @@
 import type { HoorahGame } from '@hoorah/sdk';
 import type * as Phaser from 'phaser';
 import { celebrate } from '../../shared/confetti';
-import { FEED_MS, koFlourish, leadFlourish, warningFlourish } from './effects';
+import {
+  crownFlourish,
+  FEED_MS,
+  koFlourish,
+  leadFlourish,
+  nearFlourish,
+  outFlourish,
+  stageFlourish,
+  streakFlourish,
+  warningFlourish,
+} from './effects';
 import type { Hud } from './hud';
 import { panelRect } from './layout';
 import type { Phase } from './logic';
@@ -157,6 +167,25 @@ export class ArenaReplica {
       }
       case 'warning':
         warningFlourish(this.scene);
+        return;
+      case 'stage':
+        stageFlourish(this.scene, e.stage);
+        return;
+      case 'near':
+        nearFlourish(this.scene, this.hud, e.x, e.y);
+        return;
+      case 'streak': {
+        const r = stage.snake(e.id);
+        if (r) streakFlourish(this.scene, this.hud, r, e.count, now);
+        return;
+      }
+      case 'crown': {
+        const r = stage.snake(e.id);
+        if (r) crownFlourish(this.scene, this.hud, r, stage.snake(e.victim), e.gain, now);
+        return;
+      }
+      case 'out':
+        outFlourish(this.hud, stage.snake(e.id), now);
         return;
     }
   }

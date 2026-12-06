@@ -10,6 +10,8 @@
  *   0.71 cells the band blocks the 4-connected flood fill even on diagonals.
  * - The trail layer marks where a head would cut a trail (a wider band), with the arc length at
  *   which it was laid, so look-aheads can tell old trail from the stretch right behind a head.
+ * - The zone (Seru and Gila: the floor closes in late in the round) is a centred rectangle of
+ *   cells; nobody can own a cell outside it, and shrinking it makes those cells neutral.
  *
  * Pure and allocation-light: scratch buffers are reused for every capture.
  */
@@ -22,6 +24,14 @@ export interface Capture {
   dist: number[];
   /** Cells taken from other owners, by owner value. */
   stolen: Map<number, number>;
+}
+
+/** The playable rectangle of cells: [x0, x1) x [y0, y1). */
+export interface Zone {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
 }
 
 /** What `band` does to each cell it covers. */
@@ -50,6 +60,8 @@ export class Field {
   private takeDist: number[] = [];
   private takeStolen = new Map<number, number>();
   private paintArc = 0;
+  /** Where land can be owned (and heads can go): the whole floor until it closes in. */
+  readonly zone: Zone;
 
   constructor(cols: number, rows: number, owners = 8) {
     if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 8 || rows < 8) {
@@ -66,6 +78,7 @@ export class Field {
     this.mark = new Uint8Array(this.size);
     this.queue = new Int32Array(this.size);
     this.depth = new Uint16Array(this.size);
+    this.zone = { x0: 0, y0: 0, x1: cols, y1: rows };
   }
 
   index(x: number, y: number): number {
@@ -82,6 +95,45 @@ export class Field {
 
   inBounds(x: number, y: number): boolean {
     return x >= 0 && y >= 0 && x < this.cols && y < this.rows;
+  }
+
+  /** Is cell (x, y) inside the zone? */
+  inZone(x: number, y: number): boolean {
+    const z = this.zone;
+    return x >= z.x0 && y >= z.y0 && x < z.x1 && y < z.y1;
+  }
+
+  /** Is cell `i` inside the zone? */
+  cellInZone(i: number): boolean {
+    return this.inZone(i % this.cols, (i / this.cols) | 0);
+  }
+
+  /**
+   * Close the zone in to [x0, x1) x [y0, y1) (clamped, never growing): every owned cell left
+   * outside becomes neutral. Returns those cells.
+   */
+  shrinkZone(x0: number, y0: number, x1: number, y1: number): number[] {
+    const z = this.zone;
+    const nx0 = Math.max(z.x0, Math.floor(x0));
+    const ny0 = Math.max(z.y0, Math.floor(y0));
+    const nx1 = Math.max(nx0 + 1, Math.min(z.x1, Math.ceil(x1)));
+    const ny1 = Math.max(ny0 + 1, Math.min(z.y1, Math.ceil(y1)));
+    const out: number[] = [];
+    if (nx0 === z.x0 && ny0 === z.y0 && nx1 === z.x1 && ny1 === z.y1) return out;
+    const { cols, owner } = this;
+    for (let y = z.y0; y < z.y1; y++) {
+      for (let x = z.x0; x < z.x1; x++) {
+        if (x >= nx0 && x < nx1 && y >= ny0 && y < ny1) continue;
+        const i = y * cols + x;
+        if (owner[i] !== 0) out.push(i);
+      }
+    }
+    z.x0 = nx0;
+    z.y0 = ny0;
+    z.x1 = nx1;
+    z.y1 = ny1;
+    for (const i of out) this.setOwner(i, 0);
+    return out;
   }
 
   /** The cell under a continuous point, clamped into the field. */
@@ -121,7 +173,7 @@ export class Field {
         const dx = x + 0.5 - cx;
         if (dx * dx + dy * dy > r2) continue;
         const i = y * this.cols + x;
-        if (this.owner[i] === v) continue;
+        if (this.owner[i] === v || !this.inZone(x, y)) continue;
         this.setOwner(i, v);
         out.push(i);
       }
@@ -222,7 +274,7 @@ export class Field {
   private take(i: number, d: number): void {
     const v = this.takeV;
     const old = this.owner[i]!;
-    if (old === v) return;
+    if (old === v || !this.cellInZone(i)) return;
     if (old !== 0) this.takeStolen.set(old, (this.takeStolen.get(old) ?? 0) + 1);
     this.setOwner(i, v);
     this.takeCells.push(i);

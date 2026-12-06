@@ -448,6 +448,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'heboh',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#7BE495',
@@ -463,6 +464,8 @@ export const GAMES: Record<GameId, GameInfo> = {
     tips: [
       'NGEBUT memakan sedikit panjang badanmu, pakai seperlunya.',
       'Putar joystick melingkari lawan supaya dia tidak bisa keluar.',
+      'Di Seru dan Gila pagar menyempit dan tumbang di babak penentu berarti gugur.',
+      'Menumbangkan ular bermahkota memberi bonus panjang. Yang memimpin, hati-hati diburu!',
     ],
   },
   wilayah: {
@@ -478,6 +481,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -489,13 +493,14 @@ export const GAMES: Record<GameId, GameInfo> = {
       },
       {
         t: 'Potong jejak',
-        d: 'Lewati jejak lawan yang belum pulang untuk menumbangkannya. Wilayah terluas menang.',
+        d: 'Lewati jejak lawan yang belum pulang untuk menumbangkannya. Di Seru dan Gila lantai menyempit di akhir: lahan di luar garis merah hilang.',
       },
     ],
     track: 'wilayah',
     tips: [
       'Lengkungan kecil lebih aman daripada satu lingkaran raksasa.',
       'Jejakmu sendiri juga berbahaya: jangan menabraknya.',
+      'Di Seru dan Gila semua makin cepat dan lantai menyempit. Pindahkan wilayahmu ke tengah sebelum garis merah datang.',
     ],
   },
   lari: {
@@ -667,6 +672,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -683,6 +689,8 @@ export const GAMES: Record<GameId, GameInfo> = {
       'Tergantung di tali? Ketuk PANJAT berkali-kali untuk naik.',
       'Tahan PEGANG di dinding panjat untuk memanjat ke atas.',
       'Lompat bareng saat palang lewat. Yang telat ikut tertarik!',
+      'Papan rapuh cuma kuat satu orang: menyeberang satu-satu, yang lain tahan PEGANG.',
+      'Di Gila tali lebih pendek dan titik simpan hilang di bagian sulit: satu jatuh, ulang dari awal bagian.',
     ],
   },
   bom: {

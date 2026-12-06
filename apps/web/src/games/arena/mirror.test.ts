@@ -1,6 +1,7 @@
 import { FRUITS, type Look, PLAYER_COLORS, type PlayerInfo } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import { seeded } from '../../shared/art/svg';
+import type { Level } from '../common/level';
 import { fieldSkills, Sensors, SnakeBrain } from './brain';
 import type { Overlay } from './hud';
 import { type ArenaEvent, ArenaMatch, DEFAULT_TUNING, PELLET_FREE, type Snake, type Tuning } from './logic';
@@ -55,8 +56,14 @@ interface Sim {
 }
 
 /** A computer-only match of `n` snakes, as the Host runs it, already playing. */
-function newSim(n: number, seed = 7, tuning: Partial<Tuning> = {}, roundMs = 180_000): Sim {
-  const m = new ArenaMatch({ roundMs, aspect: 1.6, rnd: seeded(seed), tuning });
+function newSim(
+  n: number,
+  seed = 7,
+  tuning: Partial<Tuning> = {},
+  roundMs = 180_000,
+  level: Level = 'seru',
+): Sim {
+  const m = new ArenaMatch({ roundMs, aspect: 1.6, rnd: seeded(seed), tuning, level });
   m.setPlayers(players(n));
   const brains = new Map<number, SnakeBrain>();
   const skills = fieldSkills(0.7, n);
@@ -255,7 +262,34 @@ describe('arena mirror', () => {
       [],
       {},
       bad((j) => {
-        j.v = 2;
+        j.v = 1;
+      }),
+      bad((j) => {
+        j.lv = 3;
+      }),
+      bad((j) => {
+        j.sg = 'final';
+      }),
+      bad((j) => {
+        j.fe = -1;
+      }),
+      bad((j) => {
+        j.fe = 1e9;
+      }),
+      bad((j) => {
+        j.ov = ['st', 0];
+      }),
+      bad((j) => {
+        j.ev = [[1, 'g', 9]];
+        j.en = 1;
+      }),
+      bad((j) => {
+        j.ev = [[1, 'b', 3, 1]];
+        j.en = 1;
+      }),
+      bad((j) => {
+        j.ev = [[1, 'm', 3, 'x', 5]];
+        j.en = 1;
       }),
       bad((j) => {
         j.ph = 'later';
@@ -567,6 +601,9 @@ describe('arena mirror timeline and clocks', () => {
       width: 1000,
       height: 600,
       corner: 64,
+      level: 'seru',
+      stage: 'warm',
+      fence: 0,
       phase: 'play',
       left: 60_000,
       goIn: 0,
@@ -623,5 +660,46 @@ describe('arena mirror timeline and clocks', () => {
     expect(span).not.toBeNull();
     expect(span!.k).toBeGreaterThanOrEqual(0);
     expect(span!.k).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('arena mirror: match level, stages and the fence', () => {
+  it('carries the level, the stage and the fence, and replays the new events', () => {
+    const sim = newSim(6, 13, {}, 30_000, 'gila');
+    const stage = new RemoteStage();
+    const seen = new Set<string>();
+    let last: MirrorState | null = null;
+    let eventTop = -1;
+    for (let i = 0; i < 520 && sim.m.phase === 'play'; i++) {
+      steps(sim, STEPS_PER_PACKET);
+      const p = pack(sim);
+      expect(JSON.stringify(p).length).toBeLessThanOrEqual(PACKET_MAX);
+      const { s } = deliver(stage, wire(p));
+      for (const e of newEvents(s, eventTop)) seen.add(e.type);
+      eventTop = s.eventTop;
+      last = s;
+      expect(s.level).toBe('gila');
+      expect(s.stage).toBe(sim.m.stage);
+      expect(s.fence).toBeCloseTo(sim.m.fence, 1);
+      expect(stage.fence).toBe(s.fence);
+    }
+    expect(last?.stage).toBe('final');
+    expect(last?.fence ?? 0).toBeGreaterThan(50);
+    expect(seen.has('stage')).toBe(true);
+    // Every logic event of these kinds made it into the stream.
+    for (const kind of ['near', 'streak', 'crown', 'out'] as const) {
+      if (sim.events.some((e) => e.type === kind)) expect(seen.has(kind)).toBe(true);
+    }
+  });
+
+  it('keeps the stage banner on the far-away clocks', () => {
+    const sim = newSim(2, 5, {}, 60_000, 'seru');
+    steps(sim, 120);
+    const s = applyMirror(wire(pack(sim, { kind: 'stage', stage: 'fence' })));
+    expect(s?.overlay).toEqual({ kind: 'stage', stage: 'fence' });
+    const clocks = mirrorClocks(s!, s!.t + 100);
+    expect(clocks.overlay).toEqual({ kind: 'stage', stage: 'fence' });
+    const hud = mirrorHud(s!, clocks, { x: 0, y: 0, w: 100, h: 100 }, { x: 0, y: 0, w: 100, h: 100 });
+    expect(hud.level).toBe('seru');
   });
 });

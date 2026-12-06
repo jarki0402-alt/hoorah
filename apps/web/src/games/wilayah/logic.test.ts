@@ -8,8 +8,22 @@ import {
   STICK_OP,
 } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import { Field } from './field';
-import { type Arena, arenaFor, type MatchEvent, parseMinutes, type Runner, WilayahMatch } from './logic';
+import {
+  type Arena,
+  arenaFor,
+  LEVEL_RULES,
+  type MatchEvent,
+  NEAR_UNITS,
+  parseMinutes,
+  type Runner,
+  SHRINK_HOLD_MS,
+  STREAK_MIN,
+  stepMotion,
+  streakCall,
+  WilayahMatch,
+} from './logic';
 import { Trail, wrapAngle } from './trail';
 
 const COLORS = ['#F2453D', '#2F8CFF', '#22B35E', '#FFC928', '#FF8A3D', '#FF5C9A', '#14B8A6', '#C4C7CC'];
@@ -39,9 +53,14 @@ function rng(seed: number): () => number {
 const SMALL: Arena = { cols: 96, rows: 54, unit: 3, speed: 8, stepMs: 20 };
 const WIDE: Arena = { cols: 120, rows: 66, unit: 3, speed: 8, stepMs: 20 };
 
-/** A match already in play (countdown skipped), with events drained. */
-function playing(n: number, arena: Arena = SMALL, seed = 7): { m: WilayahMatch; t: number } {
-  const m = new WilayahMatch({ players: players(n), minutes: 2, now: 0, rnd: rng(seed), arena });
+/** A match already in play (countdown skipped), with events drained. Santai unless told: the original rules. */
+function playing(
+  n: number,
+  arena: Arena = SMALL,
+  seed = 7,
+  level: Level = 'santai',
+): { m: WilayahMatch; t: number } {
+  const m = new WilayahMatch({ players: players(n), minutes: 2, now: 0, rnd: rng(seed), arena, level });
   const t = m.goAt;
   m.advance(t);
   m.drainEvents();
@@ -542,5 +561,291 @@ describe('players, scoring and the clock', () => {
     const m = new WilayahMatch({ players: players(9), minutes: 2, now: 0, rnd: rng(9) });
     expect(m.all()).toHaveLength(8);
     expect(m.spectators.has(9)).toBe(true);
+  });
+});
+
+/* ------------------------------------------------------------------ levels (PRD 6.6) */
+
+/** Runs the curved loop of "captures the round field a curved loop draws"; `each` runs before every step. */
+function loopHome(
+  m: WilayahMatch,
+  r: Runner,
+  t: number,
+  each?: (now: number) => void,
+): { t: number; events: MatchEvent[] } {
+  const out = run(m, t, 22, (_k, now) => each?.(now));
+  const back = run(
+    m,
+    out.t,
+    400,
+    (_k, now) => {
+      each?.(now);
+      if (r.trail.len > 0) m.steer(r.id, r.angle - 0.032, now);
+    },
+    (list) => list.some((e) => e.type === 'capture' || e.type === 'out'),
+  );
+  return { t: back.t, events: [...out.events, ...back.events] };
+}
+
+describe('levels', () => {
+  it('makes Seru clearly harder than Santai, and Gila harder than Seru', () => {
+    const [s, r, g] = [LEVEL_RULES.santai, LEVEL_RULES.seru, LEVEL_RULES.gila];
+    expect(s.speed).toEqual([1, 1, 1]);
+    expect(s.shrinkAt).toBe(1);
+    expect(s.finalMs).toBe(0);
+    for (const [easy, hard] of [
+      [s, r],
+      [r, g],
+    ] as const) {
+      expect(hard.respawnMs).toBeGreaterThan(easy.respawnMs);
+      expect(hard.protectMs).toBeLessThan(easy.protectMs);
+      expect(hard.rehomeRadius).toBeLessThan(easy.rehomeRadius);
+      expect(hard.speed[2]).toBeGreaterThan(easy.speed[2]);
+      expect(hard.shrinkTo).toBeLessThan(easy.shrinkTo);
+      expect(hard.shrinkAt).toBeLessThan(easy.shrinkAt);
+      expect(hard.cpuBoost).toBeGreaterThan(easy.cpuBoost);
+      expect(hard.leaderBias).toBeGreaterThan(easy.leaderBias);
+    }
+    for (const rules of [s, r, g]) {
+      expect(rules.speed[1]).toBeGreaterThanOrEqual(rules.speed[0]);
+      expect(rules.speed[2]).toBeGreaterThanOrEqual(rules.speed[1]);
+    }
+  });
+
+  it('plays the old game on Santai: no stages, the whole floor, one speed', () => {
+    const m = new WilayahMatch({
+      players: players(2),
+      minutes: 1,
+      now: 0,
+      rnd: rng(3),
+      arena: SMALL,
+      level: 'santai',
+    });
+    const step = m.geo.stepCells;
+    for (let t = 0; t <= m.endAt; t += 16) {
+      m.advance(t);
+      const evs = m.drainEvents();
+      expect(evs.some((e) => e.type === 'stage' || e.type === 'shrink')).toBe(false);
+    }
+    expect(m.stage).toBe('warm');
+    expect(m.zone).toEqual({ x0: 0, y0: 0, x1: SMALL.cols, y1: SMALL.rows });
+    expect(m.geo.stepCells).toBe(step);
+    expect(m.tuning.respawnMs).toBe(3000);
+    expect(m.tuning.protectMs).toBe(2000);
+  });
+
+  it('defaults to Seru', () => {
+    const m = new WilayahMatch({ players: players(2), minutes: 2, now: 0, rnd: rng(3), arena: SMALL });
+    expect(m.difficulty).toBe('seru');
+  });
+
+  it('ramps Seru up: warm-up, faster, the floor closing in, then a faster final stage', () => {
+    const m = new WilayahMatch({
+      players: players(2),
+      minutes: 2,
+      now: 0,
+      rnd: rng(3),
+      arena: SMALL,
+      level: 'seru',
+    });
+    const rules = LEVEL_RULES.seru;
+    const base = m.geo.stepCells / rules.speed[0];
+    const seen: { stage: string; t: number }[] = [];
+    for (let t = 0; t <= m.endAt; t += 10) {
+      m.advance(t);
+      for (const e of m.drainEvents()) if (e.type === 'stage') seen.push({ stage: e.stage, t });
+    }
+    expect(seen.map((s) => s.stage)).toEqual(['rise', 'shrink', 'final']);
+    const at = (share: number) => m.goAt + 120_000 * share;
+    expect(seen[0]!.t).toBeGreaterThanOrEqual(at(rules.riseAt));
+    expect(seen[0]!.t).toBeLessThan(at(rules.riseAt) + 40);
+    expect(seen[1]!.t).toBeLessThan(at(rules.shrinkAt) + 40);
+    expect(seen[2]!.t).toBeGreaterThanOrEqual(m.endAt - rules.finalMs);
+    expect(seen[2]!.t).toBeLessThan(m.endAt - rules.finalMs + 40);
+    expect(m.geo.stepCells).toBeCloseTo(base * rules.speed[2], 9);
+  });
+
+  it('closes the floor in on Gila: land outside turns neutral, nobody owns or runs outside', () => {
+    const m = new WilayahMatch({
+      players: players(4),
+      minutes: 2,
+      now: 0,
+      rnd: rng(5),
+      arena: WIDE,
+      level: 'gila',
+    });
+    let shrinks = 0;
+    let cleared = 0;
+    for (let t = 0; t <= m.endAt; t += 1000 / 60) {
+      // Everyone circles with a stick that never lets go.
+      for (const r of m.all()) if (r.alive) m.steer(r.id, r.angle + 0.5, t);
+      m.advance(t);
+      for (const e of m.drainEvents()) {
+        if (e.type === 'shrink') {
+          shrinks++;
+          cleared += e.cleared.length;
+        }
+      }
+      const z = m.zone;
+      for (const r of m.all()) {
+        if (!r.alive) continue;
+        expect(r.x).toBeGreaterThanOrEqual(z.x0);
+        expect(r.x).toBeLessThanOrEqual(z.x1);
+        expect(r.y).toBeGreaterThanOrEqual(z.y0);
+        expect(r.y).toBeLessThanOrEqual(z.y1);
+      }
+    }
+    expect(shrinks).toBeGreaterThan(3);
+    expect(cleared).toBeGreaterThan(0);
+    const z = m.zone;
+    const keep = LEVEL_RULES.gila.shrinkTo;
+    expect(z.x1 - z.x0).toBeLessThanOrEqual(Math.ceil(WIDE.cols * keep) + 1);
+    expect(z.y1 - z.y0).toBeLessThanOrEqual(Math.ceil(WIDE.rows * keep) + 1);
+    expect(m.zoneAt(m.endAt - SHRINK_HOLD_MS)).toEqual(m.zoneAt(m.endAt));
+    for (let i = 0; i < m.field.size; i++) {
+      if (!m.field.cellInZone(i)) expect(m.field.owner[i]).toBe(0);
+    }
+    let total = 0;
+    for (const c of m.field.counts) total += c;
+    expect(total).toBe(m.field.size);
+  });
+
+  it('knocks out a runner whose whole land the closing floor swallows', () => {
+    const { m, t } = playing(1, WIDE, 7, 'gila');
+    const a = m.all()[0]!;
+    park(m, a, 4.5, 4.5, 0, 3);
+    let out: MatchEvent | undefined;
+    let now = t;
+    while (!out && now < m.endAt) {
+      // Held in the corner of its small home.
+      a.x = a.px = 4.5;
+      a.y = a.py = 4.5;
+      now += WIDE.stepMs;
+      m.advance(now);
+      out = m.drainEvents().find((e) => e.type === 'out');
+    }
+    expect(out).toMatchObject({ type: 'out', id: a.id, by: null, cause: 'zone' });
+    expect(a.cue?.kind).toBe('zone');
+    expect(now).toBeGreaterThan(m.shrinkAt);
+  });
+
+  it('makes a knock-out cost more on Gila: longer wait, shorter shield, smaller home', () => {
+    const { m, t } = playing(2, SMALL, 7, 'gila');
+    const [a, b] = m.all() as [Runner, Runner];
+    park(m, b, 60, 44, -Math.PI / 2);
+    park(m, a, 16, 15, 0);
+    let now = t;
+    let outAt = -1;
+    for (let k = 0; k < 120 && outAt < 0; k++) {
+      now = run(m, now, 1).t;
+      if (!b.alive) outAt = now;
+    }
+    expect(outAt).toBeGreaterThan(0);
+    expect(b.respawnAt).toBe(outAt + 4500);
+    now = run(m, now, Math.ceil((b.respawnAt - now) / SMALL.stepMs) + 1).t;
+    expect(b.alive).toBe(true);
+    const home = LEVEL_RULES.gila.rehomeRadius * m.geo.unit;
+    expect(m.cells(b)).toBeLessThan(Math.PI * m.geo.home * m.geo.home * 0.8);
+    expect(m.cells(b)).toBeGreaterThan(Math.PI * home * home * 0.8);
+    expect(m.isProtected(b, b.spawnedAt + 999)).toBe(true);
+    expect(m.isProtected(b, b.spawnedAt + 1001)).toBe(false);
+  });
+
+  it('keeps a head inside a smaller zone, sliding along its edge', () => {
+    const f = new Field(60, 40);
+    f.shrinkZone(10, 8, 50, 32);
+    const mo = { x: 45, y: 20, angle: 0 };
+    for (let k = 0; k < 200; k++) {
+      stepMotion(mo, 0, 0.1, 0.5, f, 0.5, 1);
+      expect(mo.x).toBeLessThanOrEqual(49.5);
+      expect(mo.x).toBeGreaterThanOrEqual(10.5);
+      expect(mo.y).toBeGreaterThanOrEqual(8.5);
+      expect(mo.y).toBeLessThanOrEqual(31.5);
+    }
+  });
+
+  it('never lets a capture or a new home own cells outside the zone', () => {
+    const f = new Field(40, 30);
+    f.shrinkZone(5, 5, 35, 25);
+    expect(f.fillDisc(5, 5, 4, 1).every((i) => f.cellInZone(i))).toBe(true);
+    const xs = [8, 8, 2, 2];
+    const ys = [6, 2, 2, 6];
+    const cap = f.capture(1, xs, ys, 4, 8, 6, 1.4);
+    expect(cap.cells.every((i) => f.cellInZone(i))).toBe(true);
+    for (let i = 0; i < f.size; i++) if (!f.cellInZone(i)) expect(f.owner[i]).toBe(0);
+    // Shrinking never grows the zone back.
+    f.shrinkZone(0, 0, 40, 30);
+    expect(f.zone).toEqual({ x0: 5, y0: 5, x1: 35, y1: 25 });
+  });
+});
+
+describe('near misses and streaks', () => {
+  /** Rightmost point of the loop, from a run without anyone else near it. */
+  function loopEdge(): { x: number; y: number } {
+    const { m, t } = playing(2, WIDE);
+    const [a, b] = m.all() as [Runner, Runner];
+    park(m, b, 100, 60, -Math.PI / 2, 2);
+    park(m, a, 30, 40, 0);
+    let best = { x: 0, y: 0 };
+    loopHome(m, a, t, () => {
+      if (a.x > best.x) best = { x: a.x, y: a.y };
+      b.x = b.px = 100;
+      b.y = b.py = 60;
+    });
+    return best;
+  }
+
+  function nearRun(gap: number): { events: MatchEvent[]; a: Runner } {
+    const edge = loopEdge();
+    const { m, t } = playing(2, WIDE);
+    const [a, b] = m.all() as [Runner, Runner];
+    const bx = edge.x + gap;
+    park(m, b, bx, edge.y, -Math.PI / 2, 2);
+    park(m, a, 30, 40, 0);
+    const { events } = loopHome(m, a, t, () => {
+      b.x = b.px = bx;
+      b.y = b.py = edge.y;
+      b.angle = b.pangle = -Math.PI / 2;
+    });
+    return { events, a };
+  }
+
+  it('calls a trail brought home past an opponent head a near miss, honestly', () => {
+    const unit = WIDE.unit;
+    const near = nearRun(NEAR_UNITS * unit - 0.9);
+    expect(eventsOf(near.events, 'out')).toHaveLength(0);
+    expect(eventsOf(near.events, 'capture')).toHaveLength(1);
+    const close = eventsOf(near.events, 'close');
+    expect(close).toHaveLength(1);
+    expect(close[0]).toMatchObject({ id: near.a.id, by: 2 });
+    expect(near.a.cue?.kind).toBe('close');
+    const far = nearRun(NEAR_UNITS * unit + 4);
+    expect(eventsOf(far.events, 'capture')).toHaveLength(1);
+    expect(eventsOf(far.events, 'close')).toHaveLength(0);
+  });
+
+  it('counts solid captures in a row and calls 3, 5, 8, then every 4', () => {
+    expect([1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16].filter(streakCall)).toEqual([3, 5, 8, 12, 16]);
+    const { m, t } = playing(1, WIDE);
+    const r = m.all()[0]!;
+    park(m, r, 30, 40, 0);
+    r.streak = 2;
+    const { events } = loopHome(m, r, t);
+    const cap = eventsOf(events, 'capture')[0]!;
+    expect(cap.gained).toBeGreaterThanOrEqual(STREAK_MIN);
+    expect(r.streak).toBe(3);
+    expect(eventsOf(events, 'streak')).toEqual([{ type: 'streak', id: r.id, count: 3 }]);
+    expect(r.cue).toEqual({ kind: 'streak', count: 3 });
+  });
+
+  it('ends a streak on a knock-out', () => {
+    const { m, t } = playing(2);
+    const [a, b] = m.all() as [Runner, Runner];
+    park(m, b, 60, 44, -Math.PI / 2);
+    park(m, a, 16, 15, 0);
+    b.streak = 4;
+    run(m, t, 95);
+    expect(b.alive).toBe(false);
+    expect(b.streak).toBe(0);
   });
 });

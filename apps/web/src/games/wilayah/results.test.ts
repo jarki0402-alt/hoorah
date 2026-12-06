@@ -39,6 +39,11 @@ function standing(id: number, cells: number, rank: number, s: Partial<RunnerStat
       protectUntil: 0,
       spawnedAt: 0,
       stats: stats(s),
+      close: Number.POSITIVE_INFINITY,
+      closeBy: null,
+      streak: 0,
+      cue: null,
+      cueAt: Number.NEGATIVE_INFINITY,
     },
   };
 }
@@ -151,6 +156,37 @@ describe('phone views', () => {
     r.respawnAt = m.goAt + 2500;
     const v = viewFor({ match: m, id: 1, t: m.goAt, result: null });
     expect(v).toMatchObject({ kind: 'pad', locked: true, banner: 'Hidup lagi dalam 3…' });
+  });
+
+  it('calls out a near miss, a streak and a new stage on the phone only', () => {
+    const m = new WilayahMatch({
+      players: people,
+      minutes: 2,
+      now: 0,
+      rnd: () => 0.3,
+      arena: ARENA,
+      level: 'seru',
+    });
+    m.advance(m.goAt);
+    const me = m.runner(1)!;
+    me.cue = { kind: 'close' };
+    me.cueAt = m.goAt;
+    expect(viewFor({ match: m, id: 1, t: m.goAt + 100, result: null })).toMatchObject({
+      alert: { title: 'NYARIS!', tone: 'yellow' },
+    });
+    // Private: the other phone hears nothing of it.
+    expect(viewFor({ match: m, id: 2, t: m.goAt + 100, result: null })).not.toHaveProperty('alert');
+    me.cue = { kind: 'streak', count: 5 };
+    expect(viewFor({ match: m, id: 1, t: m.goAt + 100, result: null })).toMatchObject({
+      alert: { title: 'Beruntun 5!' },
+    });
+    expect(viewFor({ match: m, id: 1, t: m.goAt + 5000, result: null })).not.toHaveProperty('alert');
+    // The floor closing in reaches every phone, in red.
+    for (let t = m.goAt; t <= m.shrinkAt + 40; t += 20) m.advance(t);
+    expect(m.stage).toBe('shrink');
+    expect(viewFor({ match: m, id: 2, t: m.shrinkAt + 100, result: null })).toMatchObject({
+      alert: { title: 'Lantai menyempit!', tone: 'red' },
+    });
   });
 
   it('shows the final result and turns away a ninth player', () => {

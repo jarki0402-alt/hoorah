@@ -5,7 +5,7 @@
  */
 import type { ControllerView, GuestPlayer, MenuOption, PadButton } from '@hoorah/protocol';
 import { ROUTES, type RouteId } from './course';
-import { type Climber, SACK_ID, type TaliMatch, TIMING } from './logic';
+import { type Climber, nearStar, SACK_ID, type SectionResult, type TaliMatch, TIMING } from './logic';
 import { formatClock, STR } from './strings';
 
 /** How long a catch or a team fall stays on the phone (s). */
@@ -112,6 +112,8 @@ export function padView(m: TaliMatch, c: Climber, sinceWipe: number): Controller
   const friendDown = m.rope.neighbours(c.id).some((n) => m.climber(n)?.hanging);
   const sackDown = m.sack && !c.grip && sackHanging(m);
   if (sinceWipe < ALERT_S) view.alert = { title: STR.wipeToast, tone: 'red' };
+  else if (c.sinceCrack < TIMING.crackAlert)
+    view.alert = { title: STR.crackTitle, body: STR.crackBody, tone: 'red' };
   else if (c.hanging && c.sinceCatch < ALERT_S)
     view.alert = {
       title: STR.caughtTitle,
@@ -181,7 +183,7 @@ export function viewFor(ctx: ViewContext): ControllerView {
         kind: 'message',
         eyebrow: STR.sectionOf(m.sectionNo, m.sections),
         title: done ? STR.flagPhoneTitle(m.sectionNo) : STR.timeoutTitle,
-        subtitle: done ? STR.flagPhoneSub(r?.stars ?? 1) : STR.timeoutSub,
+        subtitle: done && r ? phoneFlagSub(r) : STR.timeoutSub,
         tone: done ? 'good' : 'warn',
         avatarOf: id,
         stats: [
@@ -208,6 +210,25 @@ export function viewFor(ctx: ViewContext): ControllerView {
       return title ? { ...view, chips: [title] } : view;
     }
   }
+}
+
+/** Flag card lines: time, falls (or the clean streak), stars, and an honest near miss if any. */
+export function flagLines(r: SectionResult, stars: number, max: number): string[] {
+  const lines = [
+    STR.flagTime(formatClock(r.time)),
+    r.wipes === 0 && r.streak >= 2 ? STR.flagStreak(r.streak) : STR.flagWipes(r.wipes),
+    STR.starsOf(stars, max),
+  ];
+  const near = nearStar(r);
+  if (near) lines.push(near.kind === 'time' ? STR.nearTime(near.by) : STR.nearWipe);
+  return lines;
+}
+
+/** The phone's line under a raised flag: the near miss when there is one, else the stars. */
+function phoneFlagSub(r: SectionResult): string {
+  const near = nearStar(r);
+  if (near) return near.kind === 'time' ? STR.nearTime(near.by) : STR.nearWipe;
+  return STR.flagPhoneSub(r.stars);
 }
 
 /** Seconds left of the flag card (phones and HUD). */

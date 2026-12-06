@@ -1,7 +1,7 @@
 /**
  * Satu Tali bootstrap. Normal mode connects to the Hoorah shell. `?demo=N` runs offline with N
- * idle climbers on `?route=senja|bambu|salju` (layout and performance checks, no phones needed);
- * `?pick=1` shows the route picker instead.
+ * idle climbers on `?route=senja|bambu|salju` and `?level=santai|seru|gila` (layout and performance
+ * checks, no phones needed); `?pick=1` shows the route picker instead.
  *
  * Graphics: the shared device profile (common/gfx.ts, `?gfx=low|medium|high` forces a level)
  * picks MSAA, shadows and pixel ratio; the quality ladder steps down while climbing if frames run
@@ -27,12 +27,13 @@ import './tali.css';
 /** Offline stand-in for the shell: idle climbers (ids 1..n, no phones). */
 class DemoGame implements GameLike {
   readonly allPlayers: PlayerInfo[];
-  readonly settings = { rounds: 6 };
+  readonly settings: Record<string, string | number | boolean>;
   readonly paused = false;
   readonly gameId = 'tali';
   result: GameResult | null = null;
 
-  constructor(n: number) {
+  constructor(n: number, level: string | null) {
+    this.settings = { rounds: 6, level: level ?? 'seru' };
     const names = ['Rina', 'Budi', 'Sari', 'Joko'];
     this.allPlayers = Array.from({ length: n }, (_, i) => ({
       id: i + 1,
@@ -72,7 +73,7 @@ async function boot(): Promise<void> {
   const demo = Math.min(4, Math.max(0, Math.floor(Number(params.get('demo') ?? 0))));
   let game: GameLike & { ready?: () => void };
   let sdk: HoorahGame | null = null;
-  if (demo > 0) game = new DemoGame(demo);
+  if (demo > 0) game = new DemoGame(demo, params.get('level'));
   else {
     try {
       sdk = await connect();

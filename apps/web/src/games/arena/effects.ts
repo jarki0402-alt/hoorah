@@ -4,7 +4,7 @@
  * vibration and phone views stay with the driver.
  */
 import type { Hud } from './hud';
-import type { KoCause } from './logic';
+import type { KoCause, Stage } from './logic';
 import type { ArenaScene } from './scene';
 import { STR } from './strings';
 
@@ -80,4 +80,47 @@ export function leadFlourish(scene: ArenaScene, hud: Hud, s: FxSnake, now: numbe
 export function warningFlourish(scene: ArenaScene): void {
   scene.urgent = true;
   scene.flashLights(WARN_LIGHTS, 900);
+}
+
+/** Lights for a new stretch of the round: warm yellow for "Makin cepat", red for the rest. */
+const STAGE_LIGHTS = { rise: 0xffc928, fence: 0xff6f5d, final: 0xff6f5d } as const;
+
+/** A new stretch of the round (Seru and Gila): the lights flash; the banner is an overlay. */
+export function stageFlourish(scene: ArenaScene, stage: Exclude<Stage, 'warm'>): void {
+  scene.flashLights(STAGE_LIGHTS[stage], 1200);
+}
+
+/** A head slipped past a rival's body by a hair: a small "NYARIS!" over it. */
+export function nearFlourish(scene: ArenaScene, hud: Hud, x: number, y: number): void {
+  const p = scene.toStage(x, y, pt);
+  hud.float(STR.nearFloat, p.x, p.y - 34, { size: 22, color: '#FFF1C9', rise: 30, duration: 850 });
+}
+
+/** Knock-outs in a row: a float over the hunter and a feed line. */
+export function streakFlourish(scene: ArenaScene, hud: Hud, s: FxSnake, count: number, now: number): void {
+  hud.pushFeed(STR.feedStreak(s.name, count), s.color, now);
+  if (!s.alive) return;
+  const p = scene.toStage(s.x, s.y, pt);
+  hud.float(STR.streakFloat(count), p.x, p.y - 64, { size: 26, color: '#FF9A3D', rise: 38, duration: 1100 });
+}
+
+/** The crowned leader fell to `s`: bounty float, feed line and the lights in the hunter's colour. */
+export function crownFlourish(
+  scene: ArenaScene,
+  hud: Hud,
+  s: FxSnake,
+  victim: FxSnake | undefined,
+  gain: number,
+  now: number,
+): void {
+  hud.pushFeed(STR.feedCrown(s.name, victim?.name ?? ''), s.color, now);
+  scene.flashLights(s.colorNum, 900);
+  if (!s.alive) return;
+  const p = scene.toStage(s.x, s.y, pt);
+  hud.float(STR.crownFloat(gain), p.x, p.y - 88, { size: 28, color: '#FFC928', rise: 40, duration: 1300 });
+}
+
+/** Knocked out in the final stretch: out until the whistle. */
+export function outFlourish(hud: Hud, s: FxSnake | undefined, now: number): void {
+  if (s) hud.pushFeed(STR.feedOut(s.name), s.color, now);
 }

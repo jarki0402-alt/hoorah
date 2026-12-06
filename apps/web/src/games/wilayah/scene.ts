@@ -12,11 +12,13 @@
  *   fill wave (fresh land flashes light first), spawns and knock-outs ripple from the head. Only
  *   rows that changed are sent to the ground layer.
  * - No allocations per frame in the drawing paths: scratch buffers are reused.
+ * - Seru and Gila: once the floor closes in, everything outside the zone is shaded dark behind a
+ *   red line (redrawn only when the zone moves).
  */
 import { type Look, sameLook } from '@hoorah/protocol';
 import * as Phaser from 'phaser';
 import type { Face } from '../../shared/art/fruits';
-import type { Field } from './field';
+import type { Field, Zone } from './field';
 import { Ground } from './ground';
 import { FIELD_W, FIELD_X, FIELD_Y, WORLD_H, WORLD_W } from './layout';
 import type { Geometry, MatchEvent, Phase, Runner } from './logic';
@@ -33,6 +35,10 @@ const CLEAR_STEP_MS = 4;
 const FLASH_MS = 190;
 const SHIELD_PULSE_MS = 420;
 const TRAIL_OUTLINE = 0x121316;
+/** Closed-off floor: shade and the zone line (warm red, never violet). */
+const ZONE_SHADE = 0x0d0e10;
+const ZONE_SHADE_ALPHA = 0.78;
+const ZONE_LINE = 0xff6b5e;
 
 interface Wave {
   cells: ArrayLike<number>;
@@ -83,6 +89,8 @@ export interface StageModel {
   runner(id: number): StageRunner | undefined;
   isProtected(r: StageRunner, t: number): boolean;
   isHome(r: StageRunner): boolean;
+  /** Where the floor is still open (cells); the whole floor until it closes in. */
+  readonly zone: Readonly<Zone>;
 }
 
 interface TrailStyle {
@@ -121,6 +129,10 @@ export class WilayahScene extends Phaser.Scene {
   private trailG!: Phaser.GameObjects.Graphics;
   /** Rings pulsing around every marker during the countdown, so players find themselves. */
   private beaconG!: Phaser.GameObjects.Graphics;
+  /** Shade over the closed-off floor and the zone line. */
+  private zoneG!: Phaser.GameObjects.Graphics;
+  /** Zone drawn last (x0, y0, x1, y1), so it is only redrawn when it moves. */
+  private readonly zoneDrawn = [0, 0, 0, 0];
   private burst!: Phaser.GameObjects.Particles.ParticleEmitter;
   private shatter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private lastUpdate = 0;
@@ -140,6 +152,7 @@ export class WilayahScene extends Phaser.Scene {
     this.heads = new HeadBank(this.textures, (look) => this.headsReady(look));
     this.makeTextures();
     this.setViewSize(this.viewW, this.viewH);
+    this.zoneG = this.add.graphics().setDepth(4.5);
     this.trailG = this.add.graphics().setDepth(5);
     this.beaconG = this.add.graphics().setDepth(5.5);
     this.burst = this.add
@@ -183,6 +196,7 @@ export class WilayahScene extends Phaser.Scene {
     // Everything starts as floor; the starting homes arrive as spawn waves.
     this.ground.writeRows(this.shown, this.fresh, 0, rows - 1);
     this.ground.render();
+    this.zoneDrawn.fill(-1);
     for (const r of match.all()) this.marker(r);
   }
 
@@ -258,6 +272,10 @@ export class WilayahScene extends Phaser.Scene {
         if (mk) this.knockOut(mk);
         return;
       }
+      case 'shrink': {
+        for (const i of e.cleared) this.reveal(i, false);
+        return;
+      }
       case 'leave': {
         for (const i of e.cleared) this.reveal(i, false);
         const mk = this.markers.get(e.id);
@@ -321,9 +339,36 @@ export class WilayahScene extends Phaser.Scene {
     this.restyle(m);
     this.runWaves(this.frameT);
     this.flushGround();
+    this.drawZone(m);
     this.drawTrails(m);
     this.drawMarkers(m, dt);
     this.drawBeacons(m);
+  }
+
+  /** Shade the closed-off floor and line the zone, when it moved since the last drawing. */
+  private drawZone(m: StageModel): void {
+    const z = m.zone;
+    const d = this.zoneDrawn;
+    if (d[0] === z.x0 && d[1] === z.y0 && d[2] === z.x1 && d[3] === z.y1) return;
+    d[0] = z.x0;
+    d[1] = z.y0;
+    d[2] = z.x1;
+    d[3] = z.y1;
+    const g = this.zoneG;
+    g.clear();
+    const { cols, rows } = m.field;
+    if (z.x0 <= 0 && z.y0 <= 0 && z.x1 >= cols && z.y1 >= rows) return;
+    const a = this.toWorld(0, 0, { x: 0, y: 0 });
+    const b = this.toWorld(cols, rows, { x: 0, y: 0 });
+    const p = this.toWorld(z.x0, z.y0, { x: 0, y: 0 });
+    const q = this.toWorld(z.x1, z.y1, { x: 0, y: 0 });
+    g.fillStyle(ZONE_SHADE, ZONE_SHADE_ALPHA);
+    g.fillRect(a.x, a.y, b.x - a.x, p.y - a.y);
+    g.fillRect(a.x, q.y, b.x - a.x, b.y - q.y);
+    g.fillRect(a.x, p.y, p.x - a.x, q.y - p.y);
+    g.fillRect(q.x, p.y, b.x - q.x, q.y - p.y);
+    g.lineStyle(4, ZONE_LINE, 1);
+    g.strokeRect(p.x, p.y, q.x - p.x, q.y - p.y);
   }
 
   private drawBeacons(m: StageModel): void {

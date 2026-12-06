@@ -1,5 +1,6 @@
 import { FRUITS, type Look, type PlayerInfo } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import { styleFor, TerritoryBrain } from './brain';
 import type { Overlay } from './hud';
 import { WilayahMatch } from './logic';
@@ -61,8 +62,8 @@ interface Sim {
 }
 
 /** A computer-only match of `n`, as the Host runs it. */
-function newSim(n: number, seed = 7): Sim {
-  const m = new WilayahMatch({ players: players(n), minutes: 3, now: 0, rnd: rng(seed) });
+function newSim(n: number, seed = 7, level: Level = 'seru', minutes = 3): Sim {
+  const m = new WilayahMatch({ players: players(n), minutes, now: 0, rnd: rng(seed), level });
   const r = rng(seed * 13);
   for (const p of m.all()) m.setPilot(p.id, new TerritoryBrain(styleFor(0.6), r));
   return { m, feed: new MirrorFeed(42), t: 0 };
@@ -89,7 +90,15 @@ function run(sim: Sim, ms: number, each: (p: WilayahMirror) => void): void {
     sim.t += 1000 / 60;
     sim.m.advance(sim.t);
     for (const e of sim.m.drainEvents()) {
-      if (e.type === 'capture' || e.type === 'out' || (e.type === 'spawn' && !e.first)) sim.feed.note(e);
+      if (
+        e.type === 'capture' ||
+        e.type === 'out' ||
+        e.type === 'close' ||
+        e.type === 'streak' ||
+        (e.type === 'spawn' && !e.first)
+      ) {
+        sim.feed.note(e);
+      }
     }
     if (sim.t >= nextPublish) {
       nextPublish = sim.t + 70;
@@ -165,6 +174,46 @@ describe('wilayah mirror', () => {
     expect(hud.timer).toMatch(/^\d:\d\d$/);
   });
 
+  it('carries the level, the stage and the closing zone, and shows the stage banner', () => {
+    const sim = newSim(4, 3, 'gila', 1);
+    const grid = new MirrorGrid();
+    let last: MirrorState | null = null;
+    // Gila on a 1-minute round: the floor starts closing in after 24 s of play.
+    run(sim, 3000 + 40_000, (p) => {
+      last = wire(p);
+      grid.apply(last);
+    });
+    const m = sim.m;
+    const s = last as MirrorState | null;
+    if (!s) throw new Error('no packet');
+    expect(s.level).toBe('gila');
+    expect(s.stage).toBe(m.stage);
+    expect(m.stage).not.toBe('warm');
+    expect(s.zone).toEqual(m.zone);
+    expect(s.zone.x0).toBeGreaterThan(0);
+    // Land the closing floor cleared is gone on the far-away screen too.
+    for (let i = 0; i < m.field.size; i++) {
+      if (!m.field.cellInZone(i)) expect(grid.owner[i]).toBe(0);
+    }
+    const banner = wire(sim.feed.pack(source(sim, { overlay: { kind: 'stage', stage: 'shrink' } })));
+    expect(banner.overlay).toEqual({ kind: 'stage', stage: 'shrink' });
+    const hud = mirrorHud(banner, mirrorClocks(banner, banner.t));
+    expect(hud.overlay).toEqual({ kind: 'stage', stage: 'shrink' });
+    expect(hud.level).toBe('gila');
+  });
+
+  it('carries near misses and streaks as effect events', () => {
+    const sim = newSim(2);
+    run(sim, 3500, () => {});
+    const [a] = sim.m.all();
+    sim.feed.note({ type: 'close', id: a!.id, by: 2, x: 10.5, y: 20.25 });
+    sim.feed.note({ type: 'streak', id: a!.id, count: 5 });
+    const s = wire(sim.feed.pack(source(sim)));
+    const tail = s.events.slice(-2);
+    expect(tail[0]).toMatchObject({ type: 'close', id: a!.id, x: 10.5, y: 20.25 });
+    expect(tail[1]).toMatchObject({ type: 'streak', id: a!.id, count: 5 });
+  });
+
   it('carries the time-up overlay with its winners', () => {
     const sim = newSim(2);
     run(sim, 4000, () => {});
@@ -230,6 +279,18 @@ describe('wilayah mirror', () => {
       bad({ ev: [[(good.en as number) + 1, 's', 1, 0, 0]] }),
       bad({ ev: [[1, 'o', 1, -1, 'boom', 0, 0]] }),
       bad({ ev: [[1, 's', 1, -5, 0]] }),
+      bad({ ev: [[1, 'n', 1, -5, 0]] }),
+      bad({ ev: [[1, 'k', 1, 0]] }),
+      bad({ ev: [[1, 'k', 1, 'x']] }),
+      bad({ lv: 3 }),
+      bad({ lv: undefined }),
+      bad({ st: 4 }),
+      bad({ z: [0, 0, 0, 10] }),
+      bad({ z: [5, 5, 4, 10] }),
+      bad({ z: [0, 0, 9999, 10] }),
+      bad({ z: [0, 0, 10] }),
+      bad({ ov: ['s', 0] }),
+      bad({ ov: ['s', 9] }),
     ]) {
       expect(applyMirror(v)).toBeNull();
     }
@@ -419,6 +480,9 @@ describe('wilayah mirror timeline', () => {
     rows: 135,
     unit: 3,
     phase: 'play',
+    level: 'seru',
+    stage: 'warm',
+    zone: { x0: 0, y0: 0, x1: 240, y1: 135 },
     left: 100_000 - t,
     goIn: 0,
     urgent: false,

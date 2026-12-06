@@ -9,7 +9,9 @@
  *   whole floor about every 2 s, and through all of it within a few packets after a far-away
  *   screen connects. Whatever a lost delta left wrong heals by itself on the next pass, so the
  *   far-away screen never asks for anything;
- * - heads and trails go in every packet (trails delta-coded, thinned out when very long).
+ * - heads and trails go in every packet (trails delta-coded, thinned out when very long);
+ * - the match level, the stage of the round and the open zone (Seru and Gila close the floor in)
+ *   go in every packet, so a far-away screen shades the same closed-off floor.
  * Numbers are packed as base64 digits of 5 bits each (6th bit: more digits follow) inside JSON
  * strings, and every packet stays under `PACKET_MAX` characters of JSON.
  *
@@ -20,6 +22,8 @@
  * rebuilds the HUD.
  */
 import { type Look, parseLook } from '@hoorah/protocol';
+import { LEVELS, type Level } from '../common/level';
+import type { Zone } from './field';
 import type { HudState, Overlay } from './hud';
 import {
   MAX_SLOTS,
@@ -27,6 +31,8 @@ import {
   type OutCause,
   type Phase,
   type Runner,
+  STAGES,
+  type Stage,
   type WilayahMatch,
 } from './logic';
 import { PlayoutClock, sinceStamp } from './playout';
@@ -56,7 +62,9 @@ const Q = 8;
 const ANGLE_Q = 100;
 
 const PHASES: readonly Phase[] = ['countdown', 'play', 'over', 'done'];
-const CAUSES: readonly OutCause[] = ['cut', 'self', 'crash', 'wiped'];
+const CAUSES: readonly OutCause[] = ['cut', 'self', 'crash', 'wiped', 'zone'];
+/** Longest streak accepted from the network. */
+const STREAK_MAX = 999;
 const NAME_MAX = 40;
 const TEXT_MAX = 200;
 const COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
@@ -283,14 +291,22 @@ const F_SHIELD = 2;
 const F_HOME = 4;
 const F_AWAY = 8;
 
-/** Effect events: capture (gain in 1/10000 of the floor), knock-out (by -1: nobody), respawn. */
+/** Effect events: capture (gain in 1/10000 of the floor), knock-out (by -1: nobody), respawn, near miss, streak. */
 export type EventRow =
   | [number, 'c', number, number, number, number]
   | [number, 'o', number, number, OutCause, number, number]
-  | [number, 's', number, number, number];
+  | [number, 's', number, number, number]
+  | [number, 'n', number, number, number]
+  | [number, 'k', number, number];
 
-/** Overlay: none, countdown value, go, warning, time up (title, sub, winner ids). */
-export type OverlayRow = ['n'] | ['c', number] | ['g'] | ['w'] | ['u', string, string, number[]];
+/** Overlay: none, countdown value, go, warning, stage (index in STAGES), time up (title, sub, winner ids). */
+export type OverlayRow =
+  | ['n']
+  | ['c', number]
+  | ['g']
+  | ['w']
+  | ['s', number]
+  | ['u', string, string, number[]];
 
 /** Compact wire shape (short keys: it crosses the network about 14 times a second). */
 export interface WilayahMirror {
@@ -304,6 +320,10 @@ export interface WilayahMirror {
   rw: number;
   u: number;
   ph: Phase;
+  /** Match level and stage (indexes in LEVELS and STAGES), open zone (cells: x0, y0, x1, y1). */
+  lv: number;
+  st: number;
+  z: [number, number, number, number];
   /** Round clock ms left; ms until the round starts (countdown only, else 0). */
   left: number;
   go: number;
@@ -361,6 +381,8 @@ function overlayRow(o: Overlay): OverlayRow {
       return ['g'];
     case 'warning':
       return ['w'];
+    case 'stage':
+      return ['s', STAGES.indexOf(o.stage)];
     case 'timeUp':
       return ['u', o.title, o.sub, o.winners.map((w) => w.id)];
   }
@@ -402,6 +424,9 @@ export function toMirror(src: MirrorSource, part: FeedPart, epoch: number): Wila
     rw: m.field.rows,
     u: m.geo.unit,
     ph: m.phase,
+    lv: LEVELS.indexOf(m.difficulty),
+    st: STAGES.indexOf(m.stage),
+    z: [m.zone.x0, m.zone.y0, m.zone.x1, m.zone.y1],
     left: Math.round(m.timeLeft(t)),
     go: m.phase === 'countdown' ? Math.max(0, Math.round(m.goAt - t)) : 0,
     urg: m.phase === 'play' && m.timeLeft(t) <= m.tuning.warnMs,
@@ -463,6 +488,10 @@ export class MirrorFeed {
         return [n, 'o', e.id, e.by ?? -1, e.cause, q(e.x), q(e.y)];
       case 'spawn':
         return [n, 's', e.id, q(e.x), q(e.y)];
+      case 'close':
+        return [n, 'n', e.id, q(e.x), q(e.y)];
+      case 'streak':
+        return [n, 'k', e.id, e.count];
       default:
         return null;
     }
@@ -565,13 +594,16 @@ export interface MirrorRunner {
 export type MirrorEvent =
   | { n: number; type: 'capture'; id: number; gained: number; x: number; y: number }
   | { n: number; type: 'out'; id: number; by: number | null; cause: OutCause; x: number; y: number }
-  | { n: number; type: 'spawn'; id: number; x: number; y: number };
+  | { n: number; type: 'spawn'; id: number; x: number; y: number }
+  | { n: number; type: 'close'; id: number; x: number; y: number }
+  | { n: number; type: 'streak'; id: number; count: number };
 
 export type MirrorOverlay =
   | { kind: 'none' }
   | { kind: 'count'; value: number }
   | { kind: 'go' }
   | { kind: 'warning' }
+  | { kind: 'stage'; stage: Exclude<Stage, 'warm'> }
   | { kind: 'timeUp'; title: string; sub: string; winners: number[] };
 
 /** A validated, decoded packet. */
@@ -582,6 +614,9 @@ export interface MirrorState {
   rows: number;
   unit: number;
   phase: Phase;
+  level: Level;
+  stage: Stage;
+  zone: Zone;
   left: number;
   /** Ms until the round starts (countdown only, else 0). */
   goIn: number;
@@ -632,6 +667,10 @@ function parseOverlay(v: unknown): MirrorOverlay | null {
       return { kind: 'warning' };
     case 'c':
       return isNat(a) && a <= 9 ? { kind: 'count', value: a } : null;
+    case 's': {
+      const stage = isNat(a) ? STAGES[a] : undefined;
+      return stage && stage !== 'warm' ? { kind: 'stage', stage } : null;
+    }
     case 'u': {
       const winners = parseList(c, MAX_SLOTS, (x) => (isInt(x) ? x : null));
       return isText(a, TEXT_MAX) && isText(b, TEXT_MAX) && winners
@@ -641,6 +680,15 @@ function parseOverlay(v: unknown): MirrorOverlay | null {
     default:
       return null;
   }
+}
+
+/** The open zone: a non-empty rectangle of cells inside the floor. */
+function parseZone(v: unknown, cols: number, rows: number): Zone | null {
+  if (!Array.isArray(v) || v.length !== 4) return null;
+  const [x0, y0, x1, y1] = v as unknown[];
+  if (!isNat(x0) || !isNat(y0) || !isNat(x1) || !isNat(y1)) return null;
+  if (x0 >= x1 || y0 >= y1 || x1 > cols || y1 > rows) return null;
+  return { x0, y0, x1, y1 };
 }
 
 function parseEvent(v: unknown, cols: number, rows: number): MirrorEvent | null {
@@ -680,6 +728,16 @@ function parseEvent(v: unknown, cols: number, rows: number): MirrorEvent | null 
       const [, , , x, y] = row;
       if (row.length !== 5 || !inside(x, y)) return null;
       return { n, type: 'spawn', id, x: (x as number) / Q, y: (y as number) / Q };
+    }
+    case 'n': {
+      const [, , , x, y] = row;
+      if (row.length !== 5 || !inside(x, y)) return null;
+      return { n, type: 'close', id, x: (x as number) / Q, y: (y as number) / Q };
+    }
+    case 'k': {
+      const count = row[3];
+      if (row.length !== 4 || !isNat(count) || count < 1 || count > STREAK_MAX) return null;
+      return { n, type: 'streak', id, count };
     }
     default:
       return null;
@@ -730,6 +788,10 @@ export function applyMirror(json: unknown): MirrorState | null {
   if (!isInt(j.u) || j.u < 1 || j.u > 8 || !isNat(j.left) || !isNat(j.n) || !isNat(j.en)) return null;
   if (!isBool(j.urg) || !isBool(j.hint) || !isBool(j.hold)) return null;
   if (!isNat(j.go) || j.go > GO_MAX_MS) return null;
+  const level = isNat(j.lv) ? LEVELS[j.lv] : undefined;
+  const stage = isNat(j.st) ? STAGES[j.st] : undefined;
+  const zone = parseZone(j.z, cols, rows);
+  if (!level || !stage || !zone) return null;
   const overlay = parseOverlay(j.ov);
   if (!overlay || !Array.isArray(j.pl) || !Array.isArray(j.tr) || j.pl.length !== j.tr.length) return null;
   const size = cols * rows;
@@ -768,6 +830,9 @@ export function applyMirror(json: unknown): MirrorState | null {
     rows,
     unit: j.u,
     phase: j.ph,
+    level,
+    stage,
+    zone,
     left: j.left,
     goIn: j.go,
     urgent: j.urg,
@@ -1013,6 +1078,7 @@ export function mirrorHud(s: MirrorState, clocks: Clocks): HudState {
     })),
     overlay: clocks.overlay ?? overlay,
     hint: s.hint,
+    level: s.level,
   };
 }
 

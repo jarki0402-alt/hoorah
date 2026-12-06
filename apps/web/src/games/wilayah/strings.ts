@@ -1,4 +1,6 @@
 /** Every player-facing text of Rebut Wilayah (Bahasa Indonesia). */
+import type { Level } from '../common/level';
+import type { Stage } from './logic';
 
 /** "18,4" style percent: one decimal with a comma, ",0" dropped. */
 export function formatPct(value: number, digits = 1): string {
@@ -34,6 +36,23 @@ export const STR = {
   feedWiped: (by: string, victim: string) => `${by} merebut semua lahan ${victim}`,
   feedBig: (name: string, pct: string) => `${name} merebut ${pct}% sekaligus`,
   winnerSub: (pct: string) => `${pct}% lantai dikuasai`,
+  levelChip: { santai: 'SANTAI', seru: 'SERU', gila: 'GILA' } satisfies Record<Level, string>,
+  stageTitle: {
+    warm: '',
+    rise: 'Makin cepat!',
+    shrink: 'Lantai menyempit!',
+    final: 'Babak penentu!',
+  } satisfies Record<Stage, string>,
+  stageSub: {
+    warm: '',
+    rise: 'Semua berlari lebih kencang, belokan lebih lebar',
+    shrink: 'Lahan di luar garis merah hilang',
+    final: 'Detik terakhir, paling kencang',
+  } satisfies Record<Stage, string>,
+  feedZone: (name: string) => `Lahan ${name} habis ditelan lantai`,
+  feedStreak: (name: string, n: number) => `${name} merebut ${n} kali beruntun`,
+  nearFloat: 'NYARIS!',
+  streakFloat: (n: number) => `Beruntun ${n}!`,
 
   /* phone */
   padTitle: (pct: string) => `Wilayah ${pct}%`,
@@ -44,6 +63,25 @@ export const STR = {
   statRank: 'Peringkat',
   statTime: 'Waktu',
   rankOf: (rank: number, total: number) => `${rank}/${total}`,
+  alertClose: 'NYARIS!',
+  alertCloseBody: 'Jejakmu hampir terpotong',
+  alertStreak: (n: number) => `Beruntun ${n}!`,
+  alertStreakBody: 'Terus rebut tanpa tumbang',
+  alertZone: 'Lahanmu habis!',
+  alertZoneBody: 'Lantai menyempit menelan wilayahmu',
+  alertStage: {
+    warm: '',
+    rise: 'Makin cepat!',
+    shrink: 'Lantai menyempit!',
+    final: 'Babak penentu!',
+  } satisfies Record<Stage, string>,
+  alertStageBody: {
+    warm: '',
+    rise: 'Belokanmu jadi lebih lebar',
+    shrink: 'Geser ke tengah sebelum lahanmu hilang',
+    final: 'Bertahan dan rebut sebanyak mungkin',
+  } satisfies Record<Stage, string>,
+  statLevel: 'Tingkat',
   padHint: 'Geser joystick ke mana pun, tokohmu berbelok mengikutinya. Lepas untuk lurus.',
   respawnIn: (s: number) => `Hidup lagi dalam ${s}…`,
   countdownTitle: 'Siap-siap!',

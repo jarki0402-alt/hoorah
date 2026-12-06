@@ -44,6 +44,8 @@ export interface IntroCard {
   of: string;
   name: string;
   level: string;
+  /** The level's extra rule for this section (no save pad, fragile planks), empty for none. */
+  rule: string;
   segments: string[];
   solo: boolean;
 }
@@ -257,6 +259,7 @@ export function Hud({ store }: { store: HudStore }) {
           <div class="tl-intro-name display">{intro.name}</div>
           <div class="tl-intro-level">{intro.level}</div>
           <div class="tl-intro-goal">{STR.introGoal}</div>
+          {intro.rule && <div class="tl-intro-rule">{intro.rule}</div>}
           <div class="tl-intro-ahead">{STR.introAhead}</div>
           <div class="tl-intro-segs">
             {intro.segments.map((s, i) => (

@@ -2,7 +2,18 @@ import { lookAt, lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import { rng } from '../../shared/kotak/math';
 import { buildSection, isRouteId, levelOf, ROUTES, sectionPlan } from './course';
-import { type ClimberInfo, SACK_ID, starsFor, type TaliEvent, TaliMatch, TIMING } from './logic';
+import {
+  type ClimberInfo,
+  nearStar,
+  rulesFor,
+  SACK_ID,
+  type SectionResult,
+  starsFor,
+  type TaliEvent,
+  TaliMatch,
+  TIMING,
+} from './logic';
+import { flagLines } from './views';
 
 const people = (n: number): ClimberInfo[] =>
   (['jeruk', 'semangka', 'alpukat', 'nanas'] as const).slice(0, n).map((fruit, i) => ({
@@ -43,7 +54,7 @@ describe('Satu Tali courses', () => {
   it('builds sections with a start pad, a save pad, a finish pad and a floor of death below', () => {
     for (const route of ROUTES)
       for (let no = 0; no < 6; no++) {
-        const s = buildSection(route, no, 6, 1234);
+        const s = buildSection(route, no, 6, 1234, 'santai');
         expect(s.saves).toHaveLength(2);
         expect(s.solids[s.saves[0]!.solid]!.role).toBe('checkpoint');
         expect(s.solids[s.finish]!.role).toBe('finish');
@@ -55,15 +66,15 @@ describe('Satu Tali courses', () => {
   });
 
   it('warms up, escalates and ends on the climbing wall', () => {
-    expect([0, 1, 2, 3, 4, 5].map((n) => levelOf(n, 6))).toEqual([0, 0, 1, 1, 2, 2]);
-    const last = sectionPlan('senja', 5, 6, rng(9));
+    expect([0, 1, 2, 3, 4, 5].map((n) => levelOf(n, 6, 'santai'))).toEqual([0, 0, 1, 1, 2, 2]);
+    const last = sectionPlan('senja', 5, 6, rng(9), 'santai');
     expect(last[last.length - 1]).toBe('climb');
-    expect(sectionPlan('bambu', 0, 6, rng(3))).not.toContain('climb');
-    expect(sectionPlan('bambu', 3, 6, rng(3))).toContain('beam');
+    expect(sectionPlan('bambu', 0, 6, rng(3), 'santai')).not.toContain('climb');
+    expect(sectionPlan('bambu', 3, 6, rng(3), 'santai')).toContain('beam');
   });
 
   it('is deterministic for the same seed', () => {
-    expect(buildSection('salju', 2, 6, 77)).toEqual(buildSection('salju', 2, 6, 77));
+    expect(buildSection('salju', 2, 6, 77, 'gila')).toEqual(buildSection('salju', 2, 6, 77, 'gila'));
     expect(isRouteId('senja')).toBe(true);
     expect(isRouteId('mars')).toBe(false);
   });
@@ -72,6 +83,189 @@ describe('Satu Tali courses', () => {
     expect(starsFor(40, 0, 50)).toBe(3);
     expect(starsFor(60, 1, 50)).toBe(2);
     expect(starsFor(200, 5, 50)).toBe(1);
+  });
+});
+
+describe('Satu Tali levels', () => {
+  it('keeps Santai as the original course: 3 obstacles, a save pad, no fragile planks', () => {
+    for (const route of ROUTES)
+      for (let no = 0; no < 6; no++) {
+        const s = buildSection(route, no, 6, 99, 'santai');
+        expect(s.segments).toHaveLength(3);
+        expect(s.saves).toHaveLength(2);
+        expect(s.planks).toEqual([]);
+        expect(s.level).toBeLessThanOrEqual(2);
+      }
+  });
+
+  it('ramps up: Seru warms up shorter, Gila starts higher and ends on Puncak gila', () => {
+    expect([0, 1, 2, 3, 4, 5].map((n) => levelOf(n, 6, 'seru'))).toEqual([0, 0, 1, 2, 2, 2]);
+    expect([0, 1, 2, 3, 4, 5, 6, 7].map((n) => levelOf(n, 8, 'seru'))).toEqual([0, 0, 1, 1, 1, 2, 2, 2]);
+    expect([0, 1, 2, 3, 4, 5].map((n) => levelOf(n, 6, 'gila'))).toEqual([1, 1, 2, 2, 3, 3]);
+  });
+
+  it('Seru adds a fourth obstacle past the warm-up and always brings the fragile planks once', () => {
+    for (const route of ROUTES) {
+      const secs = [0, 1, 2, 3, 4, 5].map((no) => buildSection(route, no, 6, 4321, 'seru'));
+      expect(secs[0]!.segments).toHaveLength(3);
+      expect(secs[2]!.segments).toHaveLength(4);
+      for (const s of secs) expect(s.saves).toHaveLength(2);
+      // The first section past the warm-up introduces the planks.
+      expect(secs[2]!.segments.map((g) => g.kind)).toContain('rapuh');
+      expect(secs[2]!.planks.length).toBeGreaterThanOrEqual(4);
+      expect(secs[5]!.segments.at(-1)!.kind).toBe('climb');
+    }
+  });
+
+  it('Gila drops the save pad half way once the climb gets hard (start pad only)', () => {
+    for (const route of ROUTES)
+      for (let no = 0; no < 6; no++) {
+        const s = buildSection(route, no, 6, 555, 'gila');
+        expect(s.saves).toHaveLength(s.level <= 1 ? 2 : 1);
+        expect(s.segments).toHaveLength(no === 0 ? 3 : 4);
+        for (const d of s.solids) expect(d.pos.y - d.half.y).toBeGreaterThan(s.killY);
+      }
+  });
+
+  it('makes mistakes cost more on Seru and Gila', () => {
+    const [santai, seru, gila] = (['santai', 'seru', 'gila'] as const).map(rulesFor);
+    expect(seru!.wipeFreeze).toBeGreaterThan(santai!.wipeFreeze);
+    expect(gila!.wipeFreeze).toBeGreaterThan(seru!.wipeFreeze);
+    expect(gila!.sectionMax).toBeLessThan(seru!.sectionMax);
+    expect(seru!.sectionMax).toBeLessThan(santai!.sectionMax);
+    expect(gila!.plankWarn).toBeLessThan(seru!.plankWarn);
+    expect(gila!.ropeRest).toBeLessThan(santai!.ropeRest);
+    // One fall still earns two stars on Santai at 1.5 x par, not on Seru or Gila.
+    expect(starsFor(70, 2, 50, santai)).toBe(2);
+    expect(starsFor(70, 2, 50, seru)).toBe(1);
+    expect(starsFor(48, 0, 50, gila)).toBe(2);
+    expect(starsFor(44, 0, 50, gila)).toBe(3);
+  });
+
+  it('freezes the team longer after a fall on Gila, and plays with a shorter rope', () => {
+    const m = new TaliMatch({ climbers: people(2), route: 'senja', sections: 2, seed: 2, level: 'gila' });
+    expect(m.rope.tuning.rest).toBe(2.6);
+    toClimb(m);
+    m.sim.place(2, { x: 0, y: m.section.killY - 1, z: 0 }, 0);
+    run(m, 0.1);
+    expect(m.wipes).toBe(1);
+    expect(m.sim.body(1)!.frozenLeft).toBeGreaterThan(rulesFor('santai').wipeFreeze);
+  });
+
+  it('defaults to Seru', () => {
+    const m = new TaliMatch({ climbers: people(1), route: 'senja', sections: 3, seed: 1 });
+    expect(m.difficulty).toBe('seru');
+    expect(m.timeLeft()).toBe(rulesFor('seru').sectionMax);
+  });
+});
+
+/** A Seru match on the first section that has fragile planks, climbing. */
+function onPlanks(n: number): TaliMatch {
+  const m = new TaliMatch({ climbers: people(n), route: 'senja', sections: 6, seed: 12, level: 'seru' });
+  for (let no = 0; m.section.planks.length === 0 && no < 5; no++) m.load(no + 1);
+  expect(m.section.planks.length).toBeGreaterThan(0);
+  toClimb(m);
+  return m;
+}
+
+function standOn(m: TaliMatch, id: number, plank: number, dx: number): void {
+  const d = m.section.solids[plank]!;
+  m.sim.place(id, { x: d.pos.x + dx, y: d.pos.y + d.half.y + 0.02, z: 0 }, Math.PI / 2);
+}
+
+describe('Satu Tali fragile planks (papan rapuh)', () => {
+  it('holds one climber, cracks under two and drops after the warning', () => {
+    const m = onPlanks(2);
+    const [plank, next] = m.section.planks as [number, number];
+    // One per plank: nothing cracks.
+    standOn(m, 1, plank, 0);
+    standOn(m, 2, next, 0);
+    run(m, 0.3);
+    expect(m.sim.solids[plank]!.state).toBe('solid');
+    expect(m.sim.solids[next]!.state).toBe('solid');
+    standOn(m, 1, plank, -0.6);
+    standOn(m, 2, plank, 0.6);
+    const ev = run(m, 0.2);
+    const crack = ev.find((e) => e.k === 'crack');
+    expect(crack?.k === 'crack' && crack.ids.sort()).toEqual([1, 2]);
+    expect(m.sim.solids[plank]!.state).toBe('warn');
+    expect(m.climber(2)!.sinceCrack).toBeLessThan(TIMING.crackAlert);
+    run(m, m.rules.plankWarn);
+    expect(m.sim.solids[plank]!.state).toBe('gone');
+  });
+
+  it('calls NYARIS when everyone gets off a cracked plank in time', () => {
+    const m = onPlanks(2);
+    const [a, b] = m.section.planks as [number, number];
+    standOn(m, 1, a, -0.6);
+    standOn(m, 2, a, 0.6);
+    run(m, 0.1);
+    expect(m.sim.solids[a]!.state).toBe('warn');
+    // Both step over to the next plank and the ground beyond it before it drops.
+    standOn(m, 2, b, 0);
+    const ground = m.section.solids[b + 1]!;
+    m.sim.place(1, { x: ground.pos.x, y: ground.pos.y + ground.half.y + 0.02, z: 0 }, 0);
+    const ev = run(m, m.rules.plankWarn + 0.1);
+    expect(ev.some((e) => e.k === 'nyaris')).toBe(true);
+  });
+
+  it('a fall from a dropped plank sends everyone back and restores the planks', () => {
+    const m = onPlanks(2);
+    const plank = m.section.planks[0]!;
+    standOn(m, 1, plank, -0.6);
+    standOn(m, 2, plank, 0.6);
+    const ev = run(m, m.rules.plankWarn + 3);
+    expect(ev.some((e) => e.k === 'nyaris')).toBe(false);
+    expect(ev.some((e) => e.k === 'wipe')).toBe(true);
+    expect(m.sim.solids[plank]!.state).toBe('solid');
+  });
+});
+
+describe('Satu Tali feedback', () => {
+  const result = (patch: Partial<SectionResult>): SectionResult => ({
+    no: 0,
+    time: 50,
+    wipes: 0,
+    stars: 2,
+    done: true,
+    threeBy: 45,
+    streak: 1,
+    ...patch,
+  });
+
+  it('says how close three stars were, honestly', () => {
+    expect(nearStar(result({}))).toEqual({ kind: 'time', by: 5 });
+    expect(nearStar(result({ time: 45 + TIMING.nearStarS + 1 }))).toBeNull();
+    expect(nearStar(result({ time: 40, wipes: 1 }))).toEqual({ kind: 'wipe' });
+    expect(nearStar(result({ time: 50, wipes: 1 }))).toBeNull();
+    expect(nearStar(result({ stars: 3, time: 40 }))).toBeNull();
+    expect(nearStar(result({ done: false, stars: 0 }))).toBeNull();
+  });
+
+  it('shows the clean streak and the near miss on the flag card', () => {
+    expect(flagLines(result({ streak: 3 }), 8, 9)).toEqual([
+      'Waktu 0:50',
+      '3 bagian beruntun tanpa jatuh',
+      '8/9 bintang',
+      'Hampir 3 bintang, kurang 5 dtk',
+    ]);
+    expect(flagLines(result({ wipes: 2, stars: 1, time: 90 }), 1, 3)).toEqual([
+      'Waktu 1:30',
+      'Jatuh 2 kali',
+      '1/3 bintang',
+    ]);
+  });
+
+  it('counts clean sections in a row and announces the last section', () => {
+    const m = new TaliMatch({ climbers: people(2), route: 'senja', sections: 2, seed: 3, level: 'seru' });
+    toClimb(m);
+    onFinish(m);
+    const ev = run(m, 1 + TIMING.flag + TIMING.intro + TIMING.count + 0.2);
+    const flag = ev.find((e) => e.k === 'flag');
+    expect(flag?.k === 'flag' && flag.result.streak).toBe(1);
+    expect(m.cleanStreak).toBe(1);
+    expect(m.finalSection).toBe(true);
+    expect(ev.some((e) => e.k === 'final')).toBe(true);
   });
 });
 
@@ -221,7 +415,7 @@ describe('Satu Tali match', () => {
   it('moves on with no stars when time runs out, and ends after the last section', () => {
     const m = new TaliMatch({ climbers: people(2), route: 'senja', sections: 1, seed: 9 });
     toClimb(m);
-    const ev = run(m, TIMING.sectionMax + 0.2);
+    const ev = run(m, m.rules.sectionMax + 0.2);
     const flag = ev.find((e) => e.k === 'flag');
     expect(flag?.k === 'flag' && flag.result.stars).toBe(0);
     expect(ev.filter((e) => e.k === 'second')).toHaveLength(10);

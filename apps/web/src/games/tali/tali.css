@@ -470,6 +470,17 @@
   font-weight: 800;
 }
 
+.tl-intro-rule {
+  display: inline-block;
+  margin-top: 10px;
+  padding: 5px 14px 4px;
+  border-radius: 10px;
+  background: #fff7f0;
+  color: #b4361a;
+  font-size: 16px;
+  font-weight: 800;
+}
+
 .tl-intro-ahead {
   margin-top: 16px;
   font-size: 13px;

@@ -1,7 +1,7 @@
 import { FRUITS, lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import type { FlagCard, IntroCard } from './hud';
-import { type ClimberInfo, SACK_ID, TaliMatch, TIMING } from './logic';
+import { type ClimberInfo, rulesFor, SACK_ID, TaliMatch, TIMING } from './logic';
 import {
   applyMirror,
   type BodyRow,
@@ -9,6 +9,7 @@ import {
   EVENT_KEEP_S,
   EventLog,
   FLAG,
+  levelOf,
   MAX_CLIMBERS,
   MAX_EVENTS,
   type MirrorSource,
@@ -52,6 +53,7 @@ function source(m: TaliMatch | null, extra: Partial<MirrorSource> = {}): MirrorS
     paused: false,
     route: 'bambu',
     sections: 6,
+    level: 'seru',
     pick: null,
     match: m,
     gameT: m ? 7.25 : 0,
@@ -75,15 +77,16 @@ function busy(m: TaliMatch): TaliMirror {
   const intro: IntroCard = {
     of: 'Bagian 6 dari 6',
     name: 'Puncak Salju',
-    level: 'Makin tinggi',
-    segments: ['Dinding panjat', 'Palang berputar', 'Titian sempit', 'Lift naik', 'Rakit geser'],
+    level: 'Puncak gila · Bagian penentu',
+    rule: 'Tanpa titik simpan: satu jatuh, ulang dari awal bagian',
+    segments: ['Dinding panjat', 'Palang berputar', 'Titian sempit', 'Lift naik', 'Papan rapuh'],
     solo: false,
   };
   const flagCard: FlagCard = {
     title: 'Bendera 6 berkibar!',
     done: true,
     stars: 3,
-    lines: ['Waktu 12:34', 'Jatuh 12 kali', 'Bintang 18 dari 18'],
+    lines: ['Waktu 12:34', 'Jatuh 12 kali', 'Bintang 18 dari 18', 'Hampir 3 bintang, kurang 8 dtk'],
     sub: 'Hasil akhir sebentar lagi',
   };
   return toMirror(source(m, { intro, flagCard, events: log.recent(7), gameT: 7 }));
@@ -154,7 +157,13 @@ describe('toMirror / applyMirror', () => {
   it('carries enough for a far-away screen to rebuild the same course and section', () => {
     const m = climbing(2);
     const s = toMirror(source(m));
-    const far = new TaliMatch({ climbers: people(2), route: s.ro, sections: s.sn, seed: s.sd });
+    const far = new TaliMatch({
+      climbers: people(2),
+      route: s.ro,
+      sections: s.sn,
+      seed: s.sd,
+      level: levelOf(s),
+    });
     expect(far.section.solids).toEqual(m.section.solids);
     far.load(3);
     const host = new TaliMatch({ climbers: people(2), route: 'bambu', sections: 6, seed: 4242 });
@@ -202,6 +211,49 @@ describe('toMirror / applyMirror', () => {
     expect(bad({ ev: [{ n: 1, t: 0, e: { k: 'count', value: 0 } }] })).toBeNull();
     expect(bad({ ev: [{ n: 1, t: -1, e: { k: 'throw' } }] })).toBeNull();
     expect(bad({ pz: 'no' })).toBeNull();
+    expect(bad({ lv: 3 })).toBeNull();
+    expect(bad({ lv: 'gila' })).toBeNull();
+    expect(bad({ cr: [[4, 3, 1, 2]] })).toBeNull();
+    expect(bad({ cr: [[4, 1, -1, 2]] })).toBeNull();
+    expect(bad({ cr: [[4, 1, 1]] })).toBeNull();
+    expect(bad({ cr: Array.from({ length: 25 }, (_, i) => [i, 1, 1, 2]) })).toBeNull();
+    expect(bad({ ic: { of: 'a', name: 'b', level: 'c', segments: [], solo: false } })).toBeNull();
+    expect(bad({ ev: [{ n: 1, t: 0, e: { k: 'crack', solid: -1, ids: [1] } }] })).toBeNull();
+    expect(bad({ ev: [{ n: 1, t: 0, e: { k: 'nyaris', ids: [0] } }] })).toBeNull();
+  });
+
+  it('carries the match level, so a Gila course is rebuilt as Gila', () => {
+    const m = new TaliMatch({ climbers: people(2), route: 'salju', sections: 6, seed: 77, level: 'gila' });
+    m.load(5);
+    const s = toMirror(source(m));
+    expect(levelOf(s)).toBe('gila');
+    const far = new TaliMatch({
+      climbers: people(2),
+      route: s.ro,
+      sections: s.sn,
+      seed: s.sd,
+      level: levelOf(s),
+    });
+    far.load(s.no);
+    expect(far.section.solids).toEqual(m.section.solids);
+    expect(far.rope.tuning.rest).toBe(m.rope.tuning.rest);
+    expect(applyMirror(json(s))).toEqual(s);
+  });
+
+  it('sends cracked planks and the new call-outs', () => {
+    const m = new TaliMatch({ climbers: people(2), route: 'senja', sections: 6, seed: 5, level: 'seru' });
+    let no = 0;
+    while (m.section.planks.length === 0 && no < 5) m.load(++no);
+    const plank = m.section.planks[0]!;
+    expect(plank).toBeDefined();
+    m.sim.crumble(plank, 0.75, 3);
+    const log = new EventLog();
+    log.push({ k: 'crack', solid: plank, ids: [1, 2] }, 3);
+    log.push({ k: 'nyaris', ids: [1, 2] }, 3.5);
+    log.push({ k: 'final' }, 4);
+    const s = toMirror(source(m, { events: log.recent(4) }));
+    expect(s.cr).toEqual([[plank, 1, m.sim.t, m.sim.t + 0.75]]);
+    expect(applyMirror(json(s))).toEqual(s);
   });
 
   it('stays well under one packet with 4 climbers at the busiest moment', () => {
@@ -233,12 +285,19 @@ describe('EventLog', () => {
 describe('clockAt', () => {
   it('reads the climb clock ahead at server time, holds it when paused or not climbing', () => {
     const s = state(10_000, 20, [], { ph: 'climb', ct: 30, tt: 100 });
-    expect(clockAt(s, 10_000)).toEqual({ total: 130, left: TIMING.sectionMax - 30 });
+    const max = rulesFor('seru').sectionMax;
+    expect(clockAt(s, 10_000)).toEqual({ total: 130, left: max - 30 });
     expect(clockAt(s, 10_500).total).toBeCloseTo(130.5);
     expect(clockAt(s, 10_000 + 60_000).total).toBeCloseTo(130 + CLOCK_AHEAD_MAX_MS / 1000);
     expect(clockAt({ ...s, pz: true }, 10_500).total).toBe(130);
     expect(clockAt({ ...s, ph: 'flag' }, 10_500)).toEqual({ total: 100, left: null });
-    expect(clockAt({ ...s, ct: TIMING.sectionMax + 5 }, 10_000).left).toBe(0);
+    expect(clockAt({ ...s, ct: max + 5 }, 10_000).left).toBe(0);
+  });
+
+  it('counts down the section clock of the level of the Host', () => {
+    const s = state(10_000, 20, [], { ph: 'climb', ct: 30, tt: 0 });
+    expect(clockAt({ ...s, lv: 0 }, 10_000).left).toBe(rulesFor('santai').sectionMax - 30);
+    expect(clockAt({ ...s, lv: 2 }, 10_000).left).toBe(rulesFor('gila').sectionMax - 30);
   });
 });
 
@@ -251,6 +310,7 @@ function state(at: number, st: number, bo: BodyRow[], patch: Partial<TaliMirror>
     gt: st,
     st,
     sg: 'play',
+    lv: 1,
     pz: false,
     ro: 'senja',
     pk: null,
@@ -267,6 +327,7 @@ function state(at: number, st: number, bo: BodyRow[], patch: Partial<TaliMirror>
     pl: [],
     bo,
     rp: [[3, st]],
+    cr: [],
     br: '',
     ic: null,
     fc: null,

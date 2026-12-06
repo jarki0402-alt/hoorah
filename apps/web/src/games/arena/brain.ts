@@ -3,17 +3,13 @@
  * first), and the sharper ones now and then cut across a rival's path. Human-like on purpose:
  * they react in intervals (slower when gentle), see less far when gentle and sometimes slip.
  * Their commands go through `ArenaMatch.setInput`, exactly like a phone's.
+ *
+ * On Seru and Gila (`hunt` > 0) they go after the crowned leader: they spot it from further away
+ * and cut across its path more often, so a long snake has to watch its head. They always plan
+ * inside the closing fence.
  */
 import { bySkill, SKILL_MAX, SKILL_MIN } from '../common/cpu';
-import {
-  type ArenaMatch,
-  insideArena,
-  PELLET_AMBIENT,
-  PELLET_DROP,
-  PELLET_FREE,
-  type Snake,
-  wrapAngle,
-} from './logic';
+import { type ArenaMatch, PELLET_AMBIENT, PELLET_DROP, PELLET_FREE, type Snake, wrapAngle } from './logic';
 
 /** Skill of the brain that steers a snake whose phone dropped. */
 export const TAKEOVER_SKILL = 0.55;
@@ -130,9 +126,14 @@ export class SnakeBrain {
   private turnUntil = 0;
   private readonly tr: Trace = { free: 0, near: 0 };
 
+  /**
+   * @param skill 0 gentle .. 1 sharp (cpu.ts adaptive skill plus the level's boost).
+   * @param hunt 0..1, how keen this snake is on the crowned leader (the level's `hunt`).
+   */
   constructor(
     readonly skill: number,
     private readonly rnd: () => number = Math.random,
+    readonly hunt = 0,
   ) {}
 
   /** The command for this frame; the brain only reconsiders every so often. */
@@ -167,7 +168,7 @@ export class SnakeBrain {
     ty: number,
   ): Trace {
     const t = m.tuning;
-    const v = me.boosting ? t.boostSpeed : t.speed;
+    const v = (me.boosting ? t.boostSpeed : t.speed) * m.speedMul;
     const rate = me.boosting ? t.boostTurnRate : t.turnRate;
     const turnDist = (Math.abs(turnMs) / 1000) * v;
     const dA = ((rate * TRACE_STEP) / v) * Math.sign(turnMs);
@@ -181,7 +182,7 @@ export class SnakeBrain {
       if (d <= turnDist) a += dA;
       x += Math.cos(a) * TRACE_STEP;
       y += Math.sin(a) * TRACE_STEP;
-      if (!insideArena(x, y, m.width, m.height, m.corner, margin) || sensors.blocked(x, y, mask)) {
+      if (!m.inside(x, y, margin) || sensors.blocked(x, y, mask)) {
         out.free = d - TRACE_STEP;
         out.near = near;
         return out;
@@ -213,7 +214,7 @@ export class SnakeBrain {
       const facing = (dx * ca + dy * sa) / d;
       let weight = kind === PELLET_DROP ? 1.7 : kind === PELLET_AMBIENT ? 1 : 0.8;
       // Seeds hugging the hedge are a trap: worth much less.
-      if (!insideArena(P.x[i]!, P.y[i]!, m.width, m.height, m.corner, me.radius + 50)) weight *= 0.25;
+      if (!m.inside(P.x[i]!, P.y[i]!, me.radius + 50)) weight *= 0.25;
       const score = ((P.value[i]! * weight) / (d + 60)) * (facing < -0.2 ? 0.35 : 1 + facing * 0.4);
       if (score > bestScore) {
         bestScore = score;
@@ -229,11 +230,13 @@ export class SnakeBrain {
     let bestD = bySkill(this.skill, 160, 260);
     for (const o of m.all) {
       if (o === me || !o.alive || o.gone || m.isProtected(o)) continue;
-      const d = Math.hypot(o.x - me.x, o.y - me.y);
+      // The crowned leader is spotted from further away (and looks closer than it is).
+      const lead = m.leaderId === o.id ? this.hunt : 0;
+      const d = Math.hypot(o.x - me.x, o.y - me.y) - lead * 220;
       if (d >= bestD) continue;
-      const lead = 50 + (o.boosting ? 60 : 30);
+      const ahead = 50 + (o.boosting ? 60 : 30);
       bestD = d;
-      best = { x: o.x + Math.cos(o.angle) * lead, y: o.y + Math.sin(o.angle) * lead };
+      best = { x: o.x + Math.cos(o.angle) * ahead, y: o.y + Math.sin(o.angle) * ahead };
     }
     return best;
   }
@@ -250,7 +253,9 @@ export class SnakeBrain {
     let ty = 0;
     let hunting = false;
     let bigSeed = false;
-    if (me.len > t.baseLen + 10 && this.rnd() < bySkill(this.skill, 0.02, 0.2)) {
+    const chase =
+      bySkill(this.skill, 0.02, 0.2) + (m.leaderId !== null && m.leaderId !== me.id ? this.hunt * 0.12 : 0);
+    if (me.len > t.baseLen + 10 && this.rnd() < chase) {
       const v = this.pickVictim(m, me);
       if (v) {
         tx = v.x;
@@ -273,7 +278,7 @@ export class SnakeBrain {
       }
       // Drift back toward the middle when wandering near the edge.
       const toMid = Math.atan2(m.height / 2 - me.y, m.width / 2 - me.x);
-      const edge = Math.min(me.x, m.width - me.x, me.y, m.height - me.y);
+      const edge = Math.min(me.x, m.width - me.x, me.y, m.height - me.y) - m.fence;
       const a = edge < 160 ? toMid : me.angle + this.wander;
       tx = me.x + Math.cos(a) * 200;
       ty = me.y + Math.sin(a) * 200;

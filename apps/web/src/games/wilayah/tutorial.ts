@@ -69,7 +69,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'stick', dir: 'left' },
     },
     {
-      text: 'Potong jejak lawan yang belum pulang. Wilayah terluas menang!',
+      text: 'Potong jejak lawan. Di Seru dan Gila lantai menyempit di akhir. Terluas menang!',
       scene: () =>
         scene(
           BG,

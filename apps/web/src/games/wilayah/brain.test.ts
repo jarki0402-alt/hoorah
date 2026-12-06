@@ -1,7 +1,8 @@
 import { FRUITS, lookOfFruit, type PlayerInfo } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
-import { fieldSkills, styleFor, TAKEOVER_STYLE, TerritoryBrain } from './brain';
-import { type Arena, arenaFor, type OutCause, type Runner, WilayahMatch } from './logic';
+import type { Level } from '../common/level';
+import { fieldSkills, leaderValue, styleFor, TAKEOVER_STYLE, TerritoryBrain } from './brain';
+import { type Arena, arenaFor, LEVEL_RULES, type OutCause, type Runner, WilayahMatch } from './logic';
 
 const COLORS = ['#F2453D', '#2F8CFF', '#22B35E', '#FFC928', '#FF8A3D', '#FF5C9A', '#14B8A6', '#C4C7CC'];
 
@@ -42,11 +43,14 @@ function simulate(
   seconds: number,
   seed: number,
   arena: Arena = arenaFor(n),
+  level: Level = 'santai',
+  minutes = 10,
 ): SimResult {
-  const m = new WilayahMatch({ players: players(n), minutes: 10, now: 0, rnd: rng(seed), arena });
+  const m = new WilayahMatch({ players: players(n), minutes, now: 0, rnd: rng(seed), arena, level });
   const r = rng(seed * 31);
-  for (const p of m.all()) m.setPilot(p.id, new TerritoryBrain(styleFor(skill), r));
-  const outs: Record<OutCause, number> = { self: 0, cut: 0, crash: 0, wiped: 0 };
+  const bias = LEVEL_RULES[level].leaderBias;
+  for (const p of m.all()) m.setPilot(p.id, new TerritoryBrain(styleFor(skill, bias), r));
+  const outs: Record<OutCause, number> = { self: 0, cut: 0, crash: 0, wiped: 0, zone: 0 };
   let captures = 0;
   const windows: number[] = [];
   let spent = 0;
@@ -148,6 +152,29 @@ describe('computer players', () => {
     // A frame's logic (six brains included) stays far below the 16.7 ms of a 60 fps frame; the
     // bound is loose because the whole suite runs in parallel on a busy machine.
     expect(meanMs).toBeLessThan(4);
+  }, 30_000);
+
+  it("know who leads, and carry the level's appetite for the leader", () => {
+    const m = new WilayahMatch({ players: players(3), minutes: 3, now: 0, rnd: rng(5), arena: arenaFor(3) });
+    const [a, b, c] = m.all() as [Runner, Runner, Runner];
+    m.field.fillDisc(20, 20, 9, b.v);
+    expect(leaderValue(m, a)).toBe(b.v);
+    expect(leaderValue(m, c)).toBe(b.v);
+    // The leader itself hunts nobody in particular.
+    expect(leaderValue(m, b)).toBe(0);
+    expect(styleFor(0.5).leaderBias).toBe(0);
+    expect(styleFor(0.5, LEVEL_RULES.gila.leaderBias).leaderBias).toBe(1);
+    expect(styleFor(0.5, 7).leaderBias).toBe(1);
+  });
+
+  it('play a whole Gila match inside the closing floor without running into themselves', () => {
+    const { m, outs, captures } = simulate(5, 0.6, 120, 13, arenaFor(5), 'gila', 2);
+    expect(m.stage).toBe('final');
+    expect(m.zone.x0).toBeGreaterThan(0);
+    expect(captures).toBeGreaterThan(40);
+    expect(outs.self).toBeLessThanOrEqual(4);
+    for (const r of m.all()) expect(r.stats.captures).toBeGreaterThan(2);
+    for (let i = 0; i < m.field.size; i++) if (!m.field.cellInZone(i)) expect(m.field.owner[i]).toBe(0);
   }, 30_000);
 
   it('are deterministic for a given seed', () => {

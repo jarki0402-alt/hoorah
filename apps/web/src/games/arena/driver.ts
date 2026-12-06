@@ -10,21 +10,37 @@
  * two or more people there are none, but the same brain steers a snake whose phone dropped until
  * it reconnects.
  *
+ * Match level (Santai, Seru, Gila) comes from `settings.level`; Seru and Gila announce each new
+ * stretch of the round on the main screen and every phone, and the computer snakes are sharper and
+ * go after the leader.
+ *
  * Demo mode (`?demo=N`, promo clips and layout checks): `autopilot()` hands every snake to a brain
  * and `fastForward()` plays the opening offline so the first frame is already mid-match.
  */
 import type { PlayerInfo, RelayedInput } from '@hoorah/protocol';
-import type { GameResult, HoorahGame } from '@hoorah/sdk';
+import type { GameResult, HoorahGame, MusicIntensity } from '@hoorah/sdk';
 import type * as Phaser from 'phaser';
 import { celebrate } from '../../shared/confetti';
 import { cpuSkill, isCpu, reportSoloResult, soloOpponents } from '../common/cpu';
+import { levelFrom } from '../common/level';
 import { fieldSkills, Sensors, SnakeBrain, TAKEOVER_SKILL } from './brain';
 import { GameClock } from './clock';
-import { FEED_MS, GO_MS, koFlourish, leadFlourish, warningFlourish } from './effects';
+import {
+  crownFlourish,
+  FEED_MS,
+  GO_MS,
+  koFlourish,
+  leadFlourish,
+  nearFlourish,
+  outFlourish,
+  stageFlourish,
+  streakFlourish,
+  warningFlourish,
+} from './effects';
 import type { BoardRow, Hud, HudState, Overlay, PodiumPlace } from './hud';
 import { type PadCommand, PadInputs } from './input';
 import { panelRect } from './layout';
-import { type ArenaEvent, ArenaMatch, type Snake, type Tuning } from './logic';
+import { type ArenaEvent, ArenaMatch, LEVEL_RULES, type Snake, type Tuning } from './logic';
 import { MIRROR_MS, MirrorFeed } from './mirror';
 import { buildResult, soloOutcome } from './results';
 import { type ArenaScene, HEAD_SCALE } from './scene';
@@ -36,6 +52,8 @@ const SOLO_OPPONENTS = 4;
 const HUD_MS = 100;
 const VIEW_MS = 250;
 const WARN_SHOW_MS = 2200;
+/** A new stretch of the round stays on the main screen this long. */
+export const STAGE_SHOW_MS = 2600;
 const SFX_EAT_MS = 80;
 const SFX_BIG_MS = 120;
 const SFX_BOOST_MS = 260;
@@ -66,6 +84,7 @@ export class Driver {
   private lastHud = Number.NEGATIVE_INFINITY;
   private lastViews = Number.NEGATIVE_INFINITY;
   private warnAt = Number.NEGATIVE_INFINITY;
+  private intensity: MusicIntensity = 0;
   private readonly lastSfx = new Map<string, number>();
   private readonly pt = { x: 0, y: 0 };
   private readonly mirror = new MirrorFeed();
@@ -86,11 +105,13 @@ export class Driver {
     aspect: number,
     tuning?: Partial<Tuning>,
   ) {
-    this.match = new ArenaMatch({ roundMs, aspect, tuning });
+    const level = levelFrom(game.settings);
+    const rules = LEVEL_RULES[level];
+    this.match = new ArenaMatch({ roundMs, aspect, tuning, level });
     this.cpus = soloOpponents(game.players, SOLO_OPPONENTS);
-    const skills = fieldSkills(cpuSkill(game.gameId), this.cpus.length);
+    const skills = fieldSkills(cpuSkill(game.gameId) + rules.cpuBoost, this.cpus.length);
     this.cpus.forEach((cpu, i) => {
-      this.brains.set(cpu.id, new SnakeBrain(skills[i] ?? 0.5));
+      this.brains.set(cpu.id, new SnakeBrain(skills[i] ?? 0.5, Math.random, rules.hunt));
     });
     this.onPlayers();
   }
@@ -243,6 +264,12 @@ export class Driver {
     }
   }
 
+  private setMusic(level: MusicIntensity): void {
+    if (level === this.intensity) return;
+    this.intensity = level;
+    this.game.musicIntensity(level);
+  }
+
   private sfx(name: string, gapMs = 0): void {
     const t = this.clock.now();
     if (gapMs > 0 && t - (this.lastSfx.get(name) ?? Number.NEGATIVE_INFINITY) < gapMs) return;
@@ -319,6 +346,42 @@ export class Driver {
         this.warnAt = t;
         this.sfx('tension');
         warningFlourish(this.scene);
+        return;
+      case 'stage': {
+        if (e.stage === 'warm') return;
+        this.sfx(e.stage === 'final' ? 'gong' : 'round');
+        stageFlourish(this.scene, e.stage);
+        this.setMusic(e.stage === 'rise' ? 1 : e.stage === 'fence' ? 2 : 3);
+        this.lastHud = Number.NEGATIVE_INFINITY;
+        this.mirrorNow = true;
+        this.sendViews();
+        return;
+      }
+      case 'near':
+        nearFlourish(this.scene, this.hud, e.x, e.y);
+        this.sfx('skid', 400);
+        this.buzz(e.id, 25);
+        this.sendView(e.id);
+        return;
+      case 'streak': {
+        const s = m.snake(e.id);
+        if (s) streakFlourish(this.scene, this.hud, s, e.count, t);
+        this.sfx('super', 300);
+        this.buzz(e.id, [40, 30, 40]);
+        this.sendView(e.id);
+        return;
+      }
+      case 'crown': {
+        const s = m.snake(e.id);
+        if (s) crownFlourish(this.scene, this.hud, s, m.snake(e.victim), e.gain, t);
+        this.sfx('stinger-win', 600);
+        this.buzz(e.id, [60, 40, 60]);
+        this.sendView(e.id);
+        return;
+      }
+      case 'out':
+        outFlourish(this.hud, m.snake(e.id), t);
+        this.sendView(e.id);
         return;
       case 'tick':
         this.sfx('count');
@@ -466,6 +529,7 @@ export class Driver {
         if (m.now - m.playStart < GO_MS) return { kind: 'go' };
         if (left <= 5000) return { kind: 'final', value: Math.max(1, Math.ceil(left / 1000)) };
         if (t - this.warnAt < WARN_SHOW_MS) return { kind: 'warning' };
+        if (m.stage !== 'warm' && m.now - m.stageAt < STAGE_SHOW_MS) return { kind: 'stage', stage: m.stage };
         return { kind: 'none' };
       }
       case 'over':
@@ -487,6 +551,7 @@ export class Driver {
       overlay: this.overlay(t),
       panel: panelRect(this.stageW, this.stageH),
       arena: { x: v.x, y: v.y, w: v.w, h: v.h },
+      level: m.difficulty,
     };
   }
 
