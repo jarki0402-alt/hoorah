@@ -9,6 +9,20 @@
  */
 import { floorWidth, RUSUN } from '../../shared/art/rusun';
 import { CONTROL_DEFAULTS, type RusunTuning } from '../../shared/controls';
+import { LEVEL_DEFAULT, type Level } from '../common/level';
+import {
+  type Act,
+  actOf,
+  CALM,
+  CLOSE_PX,
+  FASTEST_PERIOD_MS,
+  landPoints,
+  perAct,
+  type RusunRules,
+  rulesFor,
+  type Wind,
+  windFor,
+} from './rules';
 
 /* ------------------------------------------------------------------ Tuning */
 
@@ -25,6 +39,7 @@ export const SWING_AMPLITUDE = 200;
  */
 export const SWING_DEFAULTS: Readonly<RusunTuning> = CONTROL_DEFAULTS.rusun;
 
+/** Turn length on Santai (the old feel); Seru and Gila are shorter (rules.ts, `RusunLogic.turnMs`). */
 export const TURN_MS = 8000;
 /** Straight gravity drop from the hook to the tower top (the floor hangs just above it). */
 export const FALL_MS = 260;
@@ -54,7 +69,7 @@ export const PAS_PX = 8;
 export const BALANCE_YELLOW = 0.5;
 export const BALANCE_RED = 0.8;
 
-/** This many misses by one player in one round and they bring the tower down. */
+/** Misses by one player in one round that bring the tower down on Santai (rules.ts per level). */
 export const MAX_STRIKES = 3;
 /** Hard cap: a tower this tall ends the round and everybody wins it. */
 export const MAX_HEIGHT = 40;
@@ -180,20 +195,41 @@ export interface RosterEntry {
 
 export type RusunEvent =
   | { type: 'intro'; round: number; at: number }
-  | { type: 'turn'; playerId: number; floorIndex: number; skipped: number | null }
+  | { type: 'turn'; playerId: number; floorIndex: number; skipped: number | null; wind: Wind }
+  /** The tower entered a harder act (Seru and Gila only): announced on the main screen. */
+  | { type: 'act'; act: Act; floorIndex: number; lastTower: boolean }
   | { type: 'waiting'; skipped: number | null }
   | { type: 'drop'; fall: Fall }
   | {
       type: 'land';
       fall: Fall;
       pas: boolean;
+      /** Net points of this landing (multiplier, streak bonus and lean penalty included). */
       points: number;
       streak: number;
       /** Balance just crossed into the red zone. */
       enteredRed: boolean;
       newRecord: boolean;
+      /** Seru/Gila: this landing made the tower lean more and left it in the red zone (penalty). */
+      lean: boolean;
+      /** Streak bonus point included in `points`. */
+      bonus: number;
+      /** Lantai Maut: points were multiplied. */
+      climax: boolean;
+      /** Not PAS but landed within CLOSE_PX of the edge. */
+      close: boolean;
     }
-  | { type: 'miss'; fall: Fall; strikes: number }
+  | {
+      type: 'miss';
+      fall: Fall;
+      strikes: number;
+      /** Strikes that bring the tower down this game. */
+      maxStrikes: number;
+      /** Points lost. */
+      penalty: number;
+      /** Missed the edge by at most CLOSE_PX. */
+      close: boolean;
+    }
   | { type: 'collapse'; info: CollapseInfo; fall: Fall }
   | { type: 'topped'; info: ToppedInfo }
   | { type: 'finale' }
@@ -261,7 +297,12 @@ export function findUnstableFloor(floors: readonly Floor[]): Balance['fail'] {
  * - Otherwise it lands exactly where it was dropped (PAS within PAS_PX); if the new weight puts
  *   any lower floor's load past its edge, the tower topples there.
  */
-export function resolveDrop(floors: readonly Floor[], width: number, dropX: number): DropOutcome {
+export function resolveDrop(
+  floors: readonly Floor[],
+  width: number,
+  dropX: number,
+  pasPx: number = PAS_PX,
+): DropOutcome {
   const top = floors[floors.length - 1]!;
   const offset = dropX - top.x;
   const before = analyzeBalance(floors).ratio;
@@ -276,7 +317,7 @@ export function resolveDrop(floors: readonly Floor[], width: number, dropX: numb
       collapse: null,
     };
   }
-  const pas = Math.abs(offset) <= PAS_PX;
+  const pas = Math.abs(offset) <= pasPx;
   const x = dropX;
   const after = analyzeBalance([...floors, { x, width }]);
   if (after.fail) {
@@ -362,10 +403,23 @@ export interface RusunOptions {
   now: number;
   /** Swing timing (the driver passes this device's Lab Kontrol values); defaults otherwise. */
   swing?: Partial<RusunTuning>;
+  /** Difficulty (PRD 6.6); Seru when absent. */
+  level?: Level;
+  /** Overrides on top of the level's rules (tests). */
+  rules?: Partial<RusunRules>;
+  /** Seeds the wind gusts (same seed, same gusts). */
+  seed?: number;
 }
 
 export class RusunLogic {
   readonly rounds: number;
+  readonly level: Level;
+  readonly rules: RusunRules;
+  private readonly seed: number;
+  /** Wind on the current turn (calm between turns). */
+  wind: Wind = CALM;
+  /** Act of the floor on the crane (see rules.ts). */
+  act: Act = 1;
   phase: Phase = 'intro';
   round = 1;
   floors: Floor[] = [];
@@ -400,11 +454,16 @@ export class RusunLogic {
   private readonly strikes = new Map<number, number>();
   private roster: number[] = [];
   private turns = 0;
+  /** Highest act announced in this tower. */
+  private announced: Act = 1;
   private lastTurnPlayer: number | null = null;
   private events: RusunEvent[] = [];
 
   constructor(opts: RusunOptions) {
     this.rounds = Math.max(1, Math.floor(opts.rounds));
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    this.rules = { ...rulesFor(this.level), ...opts.rules };
+    this.seed = Math.floor(opts.seed ?? 1);
     this.swingTune = { ...SWING_DEFAULTS, ...opts.swing };
     this.setRoster(opts.roster, opts.now);
     this.startRound(opts.now, true);
@@ -423,6 +482,16 @@ export class RusunLogic {
 
   get top(): Floor {
     return this.floors[this.floors.length - 1]!;
+  }
+
+  /** Length of a turn on this level. */
+  get turnMs(): number {
+    return this.rules.turnMs;
+  }
+
+  /** Misses by one player in one tower that bring it down. */
+  get maxStrikes(): number {
+    return this.rules.strikes;
   }
 
   get solo(): boolean {
@@ -602,6 +671,9 @@ export class RusunLogic {
     this.floors = [{ x: CENTER_X, width: floorWidth(0) }];
     this.balance = 0;
     this.fall = null;
+    this.wind = CALM;
+    this.announced = 1;
+    this.act = this.actAt(1);
     this.strikes.clear();
     if (!first) {
       this.collapse = null;
@@ -614,9 +686,17 @@ export class RusunLogic {
     this.emit({ type: 'intro', round: this.round, at });
   }
 
+  private actAt(floorIndex: number): Act {
+    return actOf(this.rules, floorIndex, this.round, this.rounds);
+  }
+
   /** Set up the swing for the next turn so it starts at an end (alternating sides). */
   private prepareSwing(turnAt: number): void {
-    const period = swingPeriod(this.floors.length, this.swingTune);
+    this.act = this.actAt(this.floors.length);
+    const base = swingPeriod(this.floors.length, this.swingTune);
+    const mul = perAct(this.rules.swingMul, this.act);
+    // Never faster than FASTEST_PERIOD_MS, and a level never slows a Lab setting below it either.
+    const period = mul < 1 ? Math.max(Math.min(base, FASTEST_PERIOD_MS), base * mul) : base;
     const fromRight = this.turns % 2 === 0;
     this.swing = { start: turnAt - period * (fromRight ? 0.25 : 0.75), period };
   }
@@ -630,17 +710,29 @@ export class RusunLogic {
     }
     this.current = playerId;
     this.turnStartAt = at;
-    this.deadline = at + TURN_MS;
+    this.deadline = at + this.rules.turnMs;
     this.phase = 'aim';
     this.turns++;
-    this.emit({ type: 'turn', playerId, floorIndex: this.floors.length, skipped });
+    this.act = this.actAt(this.floors.length);
+    if (this.level !== 'santai' && this.act > this.announced) {
+      this.announced = this.act;
+      this.emit({
+        type: 'act',
+        act: this.act,
+        floorIndex: this.floors.length,
+        lastTower: this.rounds > 1 && this.round >= this.rounds,
+      });
+    }
+    this.wind = windFor(this.rules, this.act, this.seed, this.turns);
+    this.emit({ type: 'turn', playerId, floorIndex: this.floors.length, skipped, wind: this.wind });
   }
 
   private release(evalAt: number, startAt: number, auto: boolean): void {
     const playerId = this.current!;
     const index = this.floors.length;
     const width = floorWidth(index);
-    const dropX = this.swingX(evalAt);
+    // Wind pushes the floor sideways while it falls (the scene glides it from fromX to dropX).
+    const dropX = this.swingX(evalAt) + this.wind.px;
     const landAt = startAt + FALL_MS;
     this.fall = {
       playerId,
@@ -664,13 +756,17 @@ export class RusunLogic {
     const o = fall.outcome;
     const s = this.stats.get(fall.playerId)!;
     this.lastTurnPlayer = fall.playerId;
+    const top = this.top;
     if (o.kind === 'miss') {
       s.misses++;
       s.streak = 0;
+      const penalty = this.rules.missPenalty;
+      s.score -= penalty;
       const strikes = this.strikesOf(fall.playerId) + 1;
       this.strikes.set(fall.playerId, strikes);
-      this.emit({ type: 'miss', fall, strikes });
-      if (strikes >= MAX_STRIKES) {
+      const close = Math.abs(o.offset) - top.width / 2 <= CLOSE_PX;
+      this.emit({ type: 'miss', fall, strikes, maxStrikes: this.rules.strikes, penalty, close });
+      if (strikes >= this.rules.strikes) {
         const n = this.floors.length;
         this.collapseTower(fall, 'strikes', Math.max(1, Math.ceil(n * 0.45)), o.offset >= 0 ? 1 : -1, false);
         return;
@@ -687,9 +783,9 @@ export class RusunLogic {
       return;
     }
     const pas = o.kind === 'pas';
+    const act = this.actAt(fall.floorIndex);
     this.floors.push({ x: o.x, width: fall.width });
     s.floors++;
-    s.score += o.points;
     if (pas) {
       s.pas++;
       s.streak++;
@@ -698,10 +794,26 @@ export class RusunLogic {
       s.streak = 0;
     }
     const enteredRed = balanceZone(this.balance) !== 'red' && balanceZone(o.balance) === 'red';
+    const lean = this.rules.leanPenalty > 0 && o.balance > this.balance && balanceZone(o.balance) === 'red';
+    const { points, bonus } = landPoints(this.rules, { pas, act, streak: s.streak, lean });
+    s.score += points;
+    const close = !pas && top.width / 2 - Math.abs(o.offset) <= CLOSE_PX;
     this.balance = o.balance;
     const newRecord = this.floors.length > this.bestHeight;
     this.bestHeight = Math.max(this.bestHeight, this.floors.length);
-    this.emit({ type: 'land', fall, pas, points: o.points, streak: s.streak, enteredRed, newRecord });
+    this.emit({
+      type: 'land',
+      fall,
+      pas,
+      points,
+      streak: s.streak,
+      enteredRed,
+      newRecord,
+      lean,
+      bonus,
+      climax: act === 3 && this.rules.climaxMul > 1,
+      close,
+    });
     if (this.floors.length >= MAX_HEIGHT) {
       // Skyscraper: nobody brought it down, so everybody wins the round.
       for (const id of this.roster) this.stats.get(id)!.score += SURVIVE_BONUS;

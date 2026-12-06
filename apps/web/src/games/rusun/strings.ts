@@ -47,9 +47,31 @@ export const STR = {
   offline: 'Terputus',
 
   popupPas: 'PAS!',
-  popupPoints: (p: number) => `+${p}`,
+  popupPoints: (p: number) => (p < 0 ? `-${-p}` : `+${p}`),
   popupStreak: (n: number) => `Beruntun ${n}x`,
   popupRecord: 'REKOR BARU!',
+  popupLean: (penalty: number) => `MIRING! -${penalty}`,
+  popupLeanSub: 'Menara makin condong',
+  popupBonus: (streak: number) => `PAS ${streak}x beruntun, bonus +1`,
+  popupClimax: 'Lantai Maut ×2',
+  popupClose: 'Nyaris di pinggir!',
+
+  /* Difficulty acts (PRD 6.6), announced on the main screen */
+  actRiseTitle: 'MAKIN TINGGI!',
+  actRiseSub: (wind: boolean) => (wind ? 'Crane makin cepat, angin mulai bertiup' : 'Crane makin cepat'),
+  actClimaxTitle: 'LANTAI MAUT!',
+  actClimaxSub: 'Crane paling cepat, angin kencang, poin ×2',
+  actLastTowerTitle: 'MENARA PENENTU!',
+  actLastTowerSub: 'Menara terakhir: crane cepat sejak awal, poin ×2',
+  windChip: 'ANGIN',
+  windSecret: 'Arah rahasia, cek HP',
+  windLabel: (power: number) => {
+    const dir = power < 0 ? 'ke kiri' : 'ke kanan';
+    const strength = Math.abs(power) >= 3 ? 'kencang' : Math.abs(power) === 2 ? 'sedang' : 'pelan';
+    return `${dir}, ${strength}`;
+  },
+  windArrow: (power: number) => (power < 0 ? '←'.repeat(Math.abs(power)) : '→'.repeat(power)),
+  climaxChip: 'LANTAI MAUT ×2',
 
   introTitle: (round: number, rounds: number) => (rounds > 1 ? `MENARA ${round}` : 'AYO SUSUN!'),
   introSub: (rounds: number) => (rounds > 1 ? `dari ${rounds} menara` : 'Jatuhkan lantai pas di atas menara'),
@@ -70,8 +92,9 @@ export const STR = {
   finaleTie: (names: string[]) => (names.length === 2 ? `${names[0]} & ${names[1]} seri!` : 'Hasilnya seri!'),
 
   shoutMiss: 'MELESET!',
-  shoutMissSub: (name: string, strikes: number, max: number) =>
-    `${name} kehilangan giliran · ${strikes}/${max}`,
+  shoutMissSub: (name: string, strikes: number, max: number, penalty: number) =>
+    `${name} kehilangan giliran · ${strikes}/${max}${penalty > 0 ? ` · -${penalty} poin` : ''}`,
+  shoutClose: 'NYARIS!',
   toppedTitle: 'Rusun pencakar langit!',
   toppedSub: (h: number) => `Setinggi ${h} lantai! Semua pemain dapat +3 poin.`,
   toppedNext: (round: number, rounds: number) => `Menara ${round} dari ${rounds} segera dimulai.`,
@@ -86,6 +109,11 @@ export const STR = {
   phoneTurnTitle: (n: number) => `Lantai ${n} · makin sempit`,
   phoneTurnLabel: 'JATUHKAN',
   phoneTurnHint: 'Lihat crane di layar, tekan saat lantai tepat di atas menara.',
+  phoneTurnWindEyebrow: (power: number) => `GILIRANMU! ANGIN ${power < 0 ? '←' : '→'}`,
+  phoneTurnWindHint: (label: string, secret: boolean) =>
+    secret
+      ? `Rahasia: angin ${label}. Hanya kamu yang tahu, lepas lebih awal melawan angin.`
+      : `Angin ${label}: lantai terdorong saat jatuh. Lepas melawan angin.`,
   phoneWaitEyebrow: 'SEKARANG GILIRAN',
   phoneHeight: 'Tinggi Rusun',
   phoneHeightValue: (h: number) => `${h} lantai`,
@@ -102,6 +130,11 @@ export const STR = {
   phonePasSub: (streak: number) =>
     streak > 1 ? `PAS ${streak}x beruntun! Tepat di tengah.` : 'Tepat di tengah menara.',
   phoneLandSub: 'Lantai terpasang. Tunggu giliran berikutnya.',
+  phoneLeanTitle: 'Miring!',
+  phoneLeanSub: (penalty: number) => `Menara makin condong ke zona bahaya: -${penalty} poin.`,
+  phoneCloseSub: 'Nyaris di pinggir. Lebih ke tengah lagi!',
+  phoneBonusSub: (streak: number) => `PAS ${streak}x beruntun! Bonus +1.`,
+  phoneClimaxChip: 'Lantai Maut ×2',
   phoneLoseTitle: 'Yah, roboh!',
   phoneLoseSubFinal: (winner: string | null) =>
     winner ? `${winner} menang kali ini. Tapi lantai susunanmu kokoh:` : 'Tapi lantai susunanmu kokoh:',
@@ -113,6 +146,8 @@ export const STR = {
       ? 'Awas! Sekali lagi meleset, Rusun ikut roboh.'
       : 'Lantainya jatuh ke jalan. Tunggu sampai pas di atas menara.',
   phoneMissChip: (strikes: number, max: number) => `Meleset ${strikes}/${max}`,
+  phoneMissPenalty: (penalty: number) => `-${penalty} poin`,
+  phoneMissClose: 'Nyaris! Kurang sedikit lagi.',
   phoneToppedTitle: 'Pencakar langit!',
   phoneToppedSub: (h: number) => `Rusun setinggi ${h} lantai. Semua dapat +3!`,
   phoneWinTitle: 'Kamu selamat!',

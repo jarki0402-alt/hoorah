@@ -30,6 +30,7 @@ import {
   SWING_DEFAULTS,
   type Swing,
   swingX,
+  TURN_MS,
 } from './logic';
 import type { SceneLogic } from './scene';
 
@@ -61,6 +62,9 @@ export const FX_KEPT = 6;
 const FX_MAX = 12;
 /** A call-out never stays longer than this. */
 const FX_MS_MAX = 10_000;
+const MAX_WIND = 3;
+const TURN_MS_MIN = 1000;
+const TURN_MS_MAX = 20_000;
 
 /* ------------------------------------------------------------------ wire shape */
 
@@ -129,6 +133,10 @@ export interface HudRow {
   rs: boolean;
   ps: PlayerRow[];
   bn: BannerRow | null;
+  /** Wind power (-3..3), wind secret (Gila), Lantai Maut chip. */
+  wi: number;
+  wh: boolean;
+  cx: boolean;
 }
 
 /**
@@ -165,6 +173,8 @@ export interface RusunMirror {
   /** End of the current timed phase, the turn deadline, swing start and period (game ms). */
   pe: number;
   dl: number;
+  /** Turn length on the Host's level (the far screen's countdown ring). */
+  tm: number;
   sw: [number, number];
   /** Standing floors' x, bottom up (widths follow from the index). */
   fl: number[];
@@ -192,6 +202,7 @@ export interface MirrorSource {
   intros: number;
   phaseEndsAt: number;
   deadline: number;
+  turnMs: number;
   swing: Swing;
   floors: readonly Floor[];
   fall: MirrorFall | null;
@@ -279,6 +290,7 @@ export function toMirror(src: MirrorSource): RusunMirror {
     ik: src.intros,
     pe: src.phaseEndsAt,
     dl: src.deadline,
+    tm: src.turnMs,
     sw: [src.swing.start, src.swing.period],
     fl: src.floors.map((f) => px(f.x)),
     fa: src.fall ? fallRow(src.fall) : null,
@@ -294,6 +306,9 @@ export function toMirror(src: MirrorSource): RusunMirror {
       rs: h.recordSolo,
       ps,
       bn: h.banner ? bannerRow(h.banner, card) : null,
+      wi: h.wind,
+      wh: h.windSecret,
+      cx: h.climax,
     },
     pl: [...cards.values()],
   };
@@ -437,7 +452,22 @@ function parseHud(v: unknown, known: (id: unknown) => id is number): HudRow | nu
   const ps = parseList(v.ps, parsePlayerRow, MAX_PLAYERS);
   const bn = parseBanner(v.bn, known);
   if (!ps || bn === undefined || !ps.every((p) => known(p[0]))) return null;
-  return { st: v.st, fn: v.fn, tu: v.tu, rh: v.rh, zo: v.zo, ba: v.ba, rc: v.rc, rs: v.rs, ps, bn };
+  if (!isInt(v.wi) || Math.abs(v.wi) > MAX_WIND || !isBool(v.wh) || !isBool(v.cx)) return null;
+  return {
+    st: v.st,
+    fn: v.fn,
+    tu: v.tu,
+    rh: v.rh,
+    zo: v.zo,
+    ba: v.ba,
+    rc: v.rc,
+    rs: v.rs,
+    ps,
+    bn,
+    wi: v.wi,
+    wh: v.wh,
+    cx: v.cx,
+  };
 }
 
 /** Validates a published state from the network; null if anything is off. */
@@ -447,6 +477,7 @@ export function applyMirror(raw: unknown): RusunMirror | null {
   if (!isNum(j.off) || !(j.pz === null || isNum(j.pz)) || !oneOf(PHASES, j.ph)) return null;
   if (!isInt(j.rn) || j.rn < 1 || j.rn > MAX_ROUNDS || !isInt(j.rd) || j.rd < 1 || j.rd > j.rn) return null;
   if (!isNat(j.ik) || !isNum(j.pe) || !isNum(j.dl)) return null;
+  if (!isNum(j.tm) || j.tm < TURN_MS_MIN || j.tm > TURN_MS_MAX) return null;
   if (!Array.isArray(j.sw) || j.sw.length !== 2 || !isNum(j.sw[0]) || !isNum(j.sw[1]) || j.sw[1] <= 0)
     return null;
   const fl = parseList(j.fl, (x) => (isX(x) ? x : null), MAX_FLOORS);
@@ -469,6 +500,7 @@ export function applyMirror(raw: unknown): RusunMirror | null {
     ik: j.ik,
     pe: j.pe,
     dl: j.dl,
+    tm: j.tm,
     sw: [j.sw[0], j.sw[1]],
     fl,
     fa,
@@ -529,6 +561,9 @@ export function mirrorHud(s: RusunMirror): HudModel {
     record: h.rc,
     recordSolo: h.rs,
     banner,
+    wind: h.wi,
+    windSecret: h.wh,
+    climax: h.cx,
   };
 }
 
@@ -555,6 +590,8 @@ export class MirrorTower implements SceneLogic {
   phase: Phase = 'intro';
   phaseEndsAt = 0;
   deadline = 0;
+  /** Turn length on the Host's level. */
+  turnMs = TURN_MS;
   floors: Floor[] = floorsOf([CENTER_X]);
   fall: Fall | null = null;
   swing: Swing = { start: 0, period: SWING_DEFAULTS.periodMs };
@@ -687,6 +724,7 @@ export class MirrorTower implements SceneLogic {
     }
     this.fall = null;
     this.deadline = s.dl;
+    this.turnMs = s.tm;
     this.swing = { start: s.sw[0], period: s.sw[1] };
     const floors = floorsOf(s.fl);
     if (shown && !sameFloors(floorsOf(shown), floors)) this.resync = true;
@@ -750,7 +788,7 @@ export class MirrorTower implements SceneLogic {
   private land(fall: Fall, row: FallRow, r: FallResultRow, s: RusunMirror): void {
     const o = fall.outcome;
     if (o.kind === 'miss') {
-      this.emit({ type: 'miss', fall, strikes: 0 });
+      this.emit({ type: 'miss', fall, strikes: 0, maxStrikes: 0, penalty: 0, close: false });
       if (r.s) {
         const info = this.collapseInfo(fall, 'strikes', r.s, false, s);
         this.floors = this.floors.slice(0, Math.min(this.floors.length, info.fromIndex));
@@ -776,6 +814,10 @@ export class MirrorTower implements SceneLogic {
       streak: 0,
       enteredRed: false,
       newRecord: false,
+      lean: false,
+      bonus: 0,
+      climax: false,
+      close: false,
     });
     if (r.t) {
       this.phase = 'topped';

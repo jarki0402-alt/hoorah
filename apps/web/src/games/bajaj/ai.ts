@@ -6,6 +6,7 @@
  */
 import type { Arena } from './arena';
 import { type Controls, type Kart, type Mode, type Race, TUNE, yawCap } from './logic';
+import { type BajajRules, cpuBaseMul, rulesFor } from './rules';
 import type { Track } from './track';
 
 export interface AiState {
@@ -29,11 +30,22 @@ export interface AiState {
   slowT: number;
 }
 
-export function newAiState(idx: number, human: boolean, mode: Mode, rnd: () => number): AiState {
+/**
+ * A driver's personality. CPU pace and nerve come from the level (rules.ts), shifted by the
+ * adaptive solo skill (cpu.ts) when one human plays alone; null = no shift.
+ */
+export function newAiState(
+  idx: number,
+  human: boolean,
+  mode: Mode,
+  rnd: () => number,
+  rules: BajajRules = rulesFor('santai'),
+  skill: number | null = null,
+): AiState {
   let baseMul: number;
   if (human) baseMul = 0.97;
-  else if (mode === 'duel') baseMul = 0.94 + 0.03 * rnd();
-  else baseMul = 0.885 + 0.06 * rnd() + (idx < 2 ? 0.01 : 0);
+  else if (mode === 'duel') baseMul = cpuBaseMul(rules, true, rnd(), skill);
+  else baseMul = cpuBaseMul(rules, false, rnd(), skill) + (idx < 2 ? 0.01 : 0);
   return {
     lane: (rnd() - 0.5) * 6,
     laneTarget: 0,
@@ -43,7 +55,7 @@ export function newAiState(idx: number, human: boolean, mode: Mode, rnd: () => n
     holdT: 0,
     patience: 0.6 + rnd() * 2.2,
     steerGain: 2.0 + rnd() * 0.5,
-    nerve: human ? 0.9 : 0.82 + rnd() * 0.1,
+    nerve: human ? 0.9 : rules.nerve[0] + rnd() * (rules.nerve[1] - rules.nerve[0]),
     reverseT: 0,
     reverseSteer: 0,
     slowT: 0,
@@ -122,9 +134,12 @@ function circuitControl(race: Race, T: Track, k: Kart, dt: number): Controls {
   }
   ai.lane += clamp(ai.laneTarget - ai.lane, -1.2 * dt, 1.2 * dt);
 
-  // Mild rubber band against the humans (CPUs only).
+  // Mild rubber band against the humans (CPUs only); on Seru and Gila nobody waits on the final lap.
   ai.speedMul = ai.baseMul;
   if (!k.human && race.phase === 'race' && race.mode !== 'time') {
+    const R = race.rules;
+    const finalLap = k.lap >= race.laps;
+    if (finalLap) ai.speedMul += R.finalPush;
     let best = -Infinity;
     let worst = Infinity;
     for (const o of race.karts) {
@@ -133,8 +148,9 @@ function circuitControl(race: Race, T: Track, k: Kart, dt: number): Controls {
       worst = Math.min(worst, o.u);
     }
     if (best > -Infinity) {
-      if (k.u - best > 55) ai.speedMul *= 0.92;
-      else if (worst - k.u > 90) ai.speedMul *= 1.05;
+      if (k.u - best > 55) {
+        if (!(finalLap && R.noWaitFinal)) ai.speedMul *= R.waitMul;
+      } else if (worst - k.u > 90) ai.speedMul *= 1.05;
     }
   }
 

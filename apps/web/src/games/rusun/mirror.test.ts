@@ -52,6 +52,9 @@ function hudFor(ids: number[], name?: (id: number) => string): HudModel {
     balance: 0.61234,
     record: 12,
     recordSolo: false,
+    wind: -2,
+    windSecret: false,
+    climax: true,
     banner: {
       kind: 'roboh',
       key: 7,
@@ -83,6 +86,7 @@ class Host {
       rounds,
       roster: ids.map((id) => ({ id, connected: true })),
       now: this.clock.now(),
+      level: 'santai',
     });
     this.logic.pressWindowMs = FAR_PRESS_MS;
     this.hud = hudFor(ids);
@@ -137,6 +141,7 @@ class Host {
       round: L.round,
       rounds: L.rounds,
       intros: this.intros,
+      turnMs: L.turnMs,
       phaseEndsAt: L.phaseEndsAt,
       deadline: L.deadline,
       swing: L.swing,
@@ -270,6 +275,14 @@ describe('toMirror / applyMirror', () => {
       bad((s) => ((s.hud as Record<string, unknown>).zo = 'blue')),
       bad((s) => ((s.hud as Record<string, unknown>).bn = { kind: 'roboh', key: 1 })),
       bad((s) => ((s.hud as Record<string, unknown>).ps = [[1, 'a', 1, true, 2, 'happy']])),
+      // Levels (PRD 6.6): turn length, wind and the Lantai Maut chip.
+      bad((s) => delete s.tm),
+      bad((s) => (s.tm = 0)),
+      bad((s) => (s.tm = 99_999)),
+      bad((s) => ((s.hud as Record<string, unknown>).wi = 4)),
+      bad((s) => ((s.hud as Record<string, unknown>).wi = 1.5)),
+      bad((s) => delete (s.hud as Record<string, unknown>).wh),
+      bad((s) => ((s.hud as Record<string, unknown>).cx = 'ya')),
     ];
     for (const c of cases) expect(applyMirror(c)).toBeNull();
   });
@@ -305,6 +318,22 @@ describe('toMirror / applyMirror', () => {
 });
 
 /* ------------------------------------------------------------------ swing sync */
+
+describe('levels on the far screen', () => {
+  it('carries the turn length, wind and Lantai Maut chip of the Host level', () => {
+    const host = new Host([1]);
+    host.hud = { ...host.hud, wind: 3, windSecret: true, climax: true };
+    const state = applyMirror(JSON.parse(JSON.stringify(host.publish())))!;
+    expect(state.tm).toBe(host.logic.turnMs);
+    const hud = mirrorHud(state);
+    expect(hud.wind).toBe(3);
+    expect(hud.windSecret).toBe(true);
+    expect(hud.climax).toBe(true);
+    const tower = new MirrorTower();
+    tower.push(state, host.server);
+    expect(tower.turnMs).toBe(host.logic.turnMs);
+  });
+});
 
 describe('swing on the far screen', () => {
   it('hangs where the Host draws it at the same server time, paused or not', () => {

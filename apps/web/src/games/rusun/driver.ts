@@ -9,6 +9,7 @@ import { floorWidth } from '../../shared/art/rusun';
 import type { Sfx } from '../../shared/audio';
 import { celebrate } from '../../shared/confetti';
 import { CONTROL_TUNING } from '../../shared/controls';
+import { levelFrom } from '../common/level';
 import { readRecord as readSoloRecord, submitRecord } from '../common/records';
 import type { Banner, Bubble, HudPlayer, HudStore, PlayerCard, Popup, Shout } from './hud';
 import {
@@ -19,7 +20,6 @@ import {
   FLOOR_H,
   GameClock,
   GROUND_Y,
-  MAX_STRIKES,
   type RusunEvent,
   RusunLogic,
   type ToppedInfo,
@@ -27,18 +27,23 @@ import {
 } from './logic';
 import { FX_KEPT, type FxRow, type MirrorFall, toMirror } from './mirror';
 import { buildResult, leaders, rankStandings, type SoloRecord, type Standing, soloRecord } from './results';
+import type { Act } from './rules';
 import type { SceneDriver } from './scene';
 import { STR } from './strings';
 import * as V from './views';
 
 const RECORD_KEY = 'hoorah:rusun:record';
-/** Key for the solo records (PRD 6.4); the variant is the number of towers. */
+/**
+ * Key for the solo records (PRD 6.4); the variant is the number of towers, plus the level on Seru
+ * and Gila (Santai keeps the old key: it plays by the old rules).
+ */
 const GAME_ID = 'rusun';
 const REACTION_GAP_MS = 700;
 const TICK_MS = 200;
 const POPUP_MS = 1500;
 const BUBBLE_MS = 2600;
 const SHOUT_MS = 1500;
+const ACT_SHOUT_MS = 2600;
 /** Records shorter than this are not worth a ruler mark. */
 const MIN_RECORD = 3;
 /** HUD card edges (stage px) the hanging floor can slide behind. */
@@ -109,6 +114,8 @@ export class RusunDriver implements SceneDriver {
   private drops = 0;
   private mirrorFall: MirrorFall | null = null;
   private fxLog: FxRow[] = [];
+  /** Solo record variant (see GAME_ID). */
+  private variant = '';
 
   constructor(
     private readonly game: HoorahGame,
@@ -156,6 +163,8 @@ export class RusunDriver implements SceneDriver {
 
   start(): void {
     const rounds = parseRounds(this.game.settings.rounds);
+    const level = levelFrom(this.game.settings);
+    this.variant = level === 'santai' ? String(rounds) : `${rounds}.${level}`;
     this.connected = new Set(this.game.allPlayers.filter((p) => p.connected).map((p) => p.id));
     // Swing timing comes from the Lab Kontrol settings of this (main screen) browser.
     this.logicRef = new RusunLogic({
@@ -163,9 +172,11 @@ export class RusunDriver implements SceneDriver {
       roster: this.roster(),
       now: this.clock.now(),
       swing: { ...CONTROL_TUNING.rusun },
+      level,
+      seed: Math.floor(Math.random() * 1e9),
     });
     this.soloStart = this.logicRef.order.length === 1;
-    if (this.soloStart) this.recordBefore = readSoloRecord(GAME_ID, String(rounds));
+    if (this.soloStart) this.recordBefore = readSoloRecord(GAME_ID, this.variant);
     this.setFarPresses(this.game.mirrored);
     this.game.on('mirrors', (on) => {
       this.setFarPresses(on);
@@ -208,11 +219,11 @@ export class RusunDriver implements SceneDriver {
     if (!L) return;
     if (L.phase === 'aim') {
       const rem = Math.max(0, L.deadline - now);
-      this.ringFrac = rem / TURN_MS;
+      this.ringFrac = rem / L.turnMs;
       this.ringSecs = Math.ceil(rem / 1000);
     } else if (L.phase !== 'falling') {
       this.ringFrac = 1;
-      this.ringSecs = TURN_MS / 1000;
+      this.ringSecs = L.turnMs / 1000;
     }
     // Fade a HUD card while the hanging floor swings behind it.
     let fadeLeft = false;
@@ -406,6 +417,7 @@ export class RusunDriver implements SceneDriver {
         intros: this.intros,
         phaseEndsAt: L.phaseEndsAt,
         deadline: L.deadline,
+        turnMs: L.turnMs,
         swing: L.swing,
         floors: L.floors,
         fall: this.mirrorFall,
@@ -447,6 +459,9 @@ export class RusunDriver implements SceneDriver {
           this.sfx('go');
         }
         return;
+      case 'act':
+        this.onAct(e.act, e.lastTower);
+        return;
       case 'waiting':
         this.transient.clear();
         if (this.banner?.kind === 'intro') this.banner = null;
@@ -454,10 +469,10 @@ export class RusunDriver implements SceneDriver {
       case 'drop':
         return;
       case 'land':
-        this.onLand(e.fall, e.pas, e.points, e.streak, e.enteredRed);
+        this.onLand(e);
         return;
       case 'miss':
-        this.onMiss(e.fall, e.strikes);
+        this.onMiss(e.fall, e.strikes, e.maxStrikes, e.penalty, e.close);
         return;
       case 'collapse':
         this.onCollapse(e.info);
@@ -476,14 +491,35 @@ export class RusunDriver implements SceneDriver {
     }
   }
 
-  private onLand(f: Fall, pas: boolean, points: number, streak: number, enteredRed: boolean): void {
+  /** Seru/Gila: the tower got harder (announced once per act and tower). */
+  private onAct(act: Act, lastTower: boolean): void {
+    const L = this.logic;
+    const windy = L.rules.wind !== null;
+    this.sfx(act === 3 ? 'tension' : 'whistle');
+    this.shout(
+      {
+        id: ++this.seq,
+        text: lastTower ? STR.actLastTowerTitle : act === 3 ? STR.actClimaxTitle : STR.actRiseTitle,
+        sub: lastTower ? STR.actLastTowerSub : act === 3 ? STR.actClimaxSub : STR.actRiseSub(windy),
+        until: this.clock.now() + ACT_SHOUT_MS,
+      },
+      ACT_SHOUT_MS,
+    );
+  }
+
+  private onLand(e: Extract<RusunEvent, { type: 'land' }>): void {
+    const { fall: f, pas, points, streak, enteredRed, lean, bonus, climax, close } = e;
     this.sfx('drop');
     if (pas) {
       this.sfx('perfect');
       this.game.vibrate(f.playerId, 260);
     }
-    if (enteredRed) this.sfx('tension');
-    this.transient.set(f.playerId, V.landView(pas, points, streak));
+    if (enteredRed || lean) this.sfx('tension');
+    const leanPenalty = this.logic.rules.leanPenalty;
+    this.transient.set(
+      f.playerId,
+      V.landView(pas, points, streak, { lean, leanPenalty, bonus, climax, close }),
+    );
 
     const now = this.clock.now();
     const topY = GROUND_Y - (f.floorIndex + 1) * FLOOR_H;
@@ -495,8 +531,22 @@ export class RusunDriver implements SceneDriver {
         x: px,
         y: topY - 24,
         kind: pas ? 'pas' : 'land',
-        text: pas ? `${STR.popupPas} ${STR.popupPoints(points)}` : STR.popupPoints(points),
-        sub: pas && streak > 1 ? STR.popupStreak(streak) : null,
+        text: lean
+          ? STR.popupLean(leanPenalty)
+          : pas
+            ? `${STR.popupPas} ${STR.popupPoints(points)}`
+            : STR.popupPoints(points),
+        sub: lean
+          ? STR.popupLeanSub
+          : bonus > 0
+            ? STR.popupBonus(streak)
+            : pas && streak > 1
+              ? STR.popupStreak(streak)
+              : climax
+                ? STR.popupClimax
+                : close
+                  ? STR.popupClose
+                  : null,
         tilt: this.side * -6,
         until: now + POPUP_MS,
       },
@@ -524,18 +574,18 @@ export class RusunDriver implements SceneDriver {
     }
   }
 
-  private onMiss(f: Fall, strikes: number): void {
+  private onMiss(f: Fall, strikes: number, max: number, penalty: number, close: boolean): void {
     this.sfx('wrong');
     this.game.vibrate(f.playerId, [140, 60, 140]);
-    this.transient.set(f.playerId, V.missView(strikes, MAX_STRIKES));
+    this.transient.set(f.playerId, V.missView(strikes, max, penalty, close));
     // On the final strike the ROBOH banner tells the story instead.
-    if (strikes >= MAX_STRIKES) return;
+    if (strikes >= max) return;
     const now = this.clock.now();
     this.shout(
       {
         id: ++this.seq,
-        text: STR.shoutMiss,
-        sub: STR.shoutMissSub(this.name(f.playerId), strikes, MAX_STRIKES),
+        text: close ? STR.shoutClose : STR.shoutMiss,
+        sub: STR.shoutMissSub(this.name(f.playerId), strikes, max, penalty),
         until: now + SHOUT_MS,
       },
       SHOUT_MS,
@@ -612,7 +662,7 @@ export class RusunDriver implements SceneDriver {
       key: ++this.seq,
       collapser: this.card(info.playerId),
       winner: winner !== null ? this.card(winner) : null,
-      who: info.reason === 'strikes' ? STR.robohStrikes(MAX_STRIKES) : STR.robohWho(info.floorNumber),
+      who: info.reason === 'strikes' ? STR.robohStrikes(L.maxStrikes) : STR.robohWho(info.floorNumber),
       highlight,
       rest,
     };
@@ -633,7 +683,7 @@ export class RusunDriver implements SceneDriver {
   private submitSolo(): SoloRecord | null {
     const L = this.logic;
     if (this.record || L.order.length !== 1) return this.record;
-    const r = submitRecord(GAME_ID, String(L.rounds), L.bestHeight);
+    const r = submitRecord(GAME_ID, this.variant, L.bestHeight);
     this.record = soloRecord(r, L.bestHeight);
     return this.record;
   }
@@ -743,6 +793,9 @@ export class RusunDriver implements SceneDriver {
       record: this.recordFloors,
       recordSolo: this.soloNow,
       banner: this.banner,
+      wind: (phase === 'aim' || phase === 'falling') && L.current !== null ? L.wind.power : 0,
+      windSecret: L.rules.wind?.secret ?? false,
+      climax: showTurn && L.level !== 'santai' && L.act === 3,
     };
     this.publishMirror();
   }
@@ -768,7 +821,12 @@ export class RusunDriver implements SceneDriver {
         const cur = L.current;
         if (cur === null) return V.idleView();
         if (cur === id) {
-          return V.turnView(L.floorIndex + 1, this.clock.toServer(L.deadline));
+          return V.turnView(
+            L.floorIndex + 1,
+            this.clock.toServer(L.deadline),
+            L.wind,
+            L.rules.wind?.secret ?? false,
+          );
         }
         return V.watchView(cur, this.name(cur), L.height, balanceZone(L.balance));
       }

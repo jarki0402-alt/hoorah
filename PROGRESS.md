@@ -68,6 +68,35 @@ Daftar ini hasil diskusi. Tidak ada yang dikerjakan sebelum pemilik memutuskan d
 
 ## Log
 
+### 2026-12-06 · Tingkat Santai/Seru/Gila + kesulitan sungguhan di Rusun dan Bajaj Rush (Gelombang 2a)
+
+**Apa yang diubah:**
+- **Rusun** (aturan di `rusun/rules.ts`, logika murni + tes):
+  - **Santai** = aturan lama persis (giliran 8 dtk, 3 kali meleset, tanpa angin, tanpa potongan poin). Rekor main sendiri Santai tetap memakai kunci lama.
+  - **Seru:** giliran 6,5 dtk, 2 kali meleset merobohkan menara, meleset −1 poin, pendaratan yang membuat menara makin condong ke zona merah −1 poin ("MIRING!"), PAS 3x beruntun +1 bonus.
+  - **Gila:** giliran 5 dtk, potongan 2 poin, angin dari lantai pertama. Arah dan kekuatan angin **rahasia**: hanya tampil di HP pemain yang sedang giliran, layar utama cuma menulis "ANGIN · Arah rahasia, cek HP".
+  - **Kurva tiga babak per menara:** pemanasan, "MAKIN TINGGI!" (Seru lantai 5, Gila lantai 4), lalu "LANTAI MAUT!" (Seru lantai 10, Gila lantai 8) dengan crane makin cepat, angin makin sering dan kencang, dan poin ×2. Diumumkan di layar utama, chip "LANTAI MAUT ×2" di kartu giliran. Kalau main beberapa menara, menara terakhir jadi "MENARA PENENTU" (seluruhnya babak 3).
+  - **Angin:** mendorong lantai ke samping saat jatuh (lantai meluncur dari titik lepas ke titik dorongan). Ditentukan per giliran dari seed, deterministik. Seru: chip arah di layar utama dan HP.
+  - Crane tidak pernah lebih cepat dari 1.850 ms per ayunan dan jendela PAS tetap 8 px di semua tingkat, supaya PAS tetap soal keterampilan, bukan untung-untungan jeda jaringan.
+  - Umpan balik jujur: "NYARIS!" saat meleset ≤12 px dari tepi, "Nyaris di pinggir!" saat mendarat ≤12 px dari tepi, sisa kesempatan meleset per tingkat.
+  - **Main jarak jauh:** kiriman layar teman membawa lama giliran (`tm`) dan HUD angin/Lantai Maut (`wi`, `wh`, `cx`), divalidasi dan dites. Posisi jatuh tetap dari `fa.dx` (angin sudah termasuk).
+  - Tutorial langkah 1 dan 3 diperbarui (angin, miring potong poin), tetap ≤80 karakter.
+- **Bajaj Rush** (aturan di `bajaj/rules.ts`, logika murni + tes):
+  - **Santai** = angka lama persis (kecepatan lawan komputer 88,5–94,5%, menunggu saat jauh di depan, oli/tembok seperti dulu).
+  - **Seru:** lawan komputer 93–97,5%, lebih berani di tikungan, berhenti menunggu di putaran terakhir dan +1,5% di putaran terakhir; tabrakan tembok keras memangkas kecepatan (sisa 75%) dan bikin setir goyang 0,7 dtk; keluar jalan lebih lambat (45%); kardus muncul lagi 5 dtk.
+  - **Gila:** lawan komputer 97,5–101% (Duel 100–102,5%), boleh lebih cepat dari pemain, tidak pernah menunggu, +3% di putaran terakhir; tabrakan tembok keras bikin bajaj berputar 0,75 dtk; keluar jalan 38%; kardus 6,5 dtk.
+  - **Putaran terakhir lebih ketat:** saat pemimpin masuk putaran terakhir, oli tumpah di lintasan (Seru 3, Gila 5 genangan), terlihat di jalan dan bisa dihindari, diumumkan "Oli tumpah!". Oli ini tidak hilang saat banyak oli dilempar.
+  - **NITRO hemat:** putaran bersih (tanpa tabrak tembok, tanpa kena serangan, tanpa keluar jalan) memberi Turbo di slot item (Seru/Gila, GP dan Duel), dipakai kapan pun pemain mau. Putaran bersih beruntun dihitung di layar.
+  - **HP sebagai layar rahasia:** di putaran terakhir (Seru/Gila) HP menampilkan jarak waktu ke bajaj di depan dan di belakang (per 0,5 dtk) dan peringatan "Awas oli di depan!".
+  - "NYARIS!" saat finis ≤1 dtk di belakang posisi di depannya (selisih terukur).
+  - **Lawan komputer adaptif:** Bajaj kini memakai `cpuSkill`/`reportSoloResult` dari `games/common/cpu.ts` (sebelumnya tidak), menggeser kecepatan ±2/±2,5% di Seru/Gila; posisi 1 = menang, separuh belakang = kalah. Tetap tanpa label BOT.
+  - Tutorial langkah 2 dan 4 diperbarui (nabrak tembok, NITRO), ≤80 karakter.
+- **Katalog:** `levels: true` untuk Rusun dan Bajaj Rush, satu tips baru masing-masing.
+**Alasan:** Gelombang 2 PRD 6.6: game terlalu mudah dan cepat membosankan, harus layak dicoba dan dibeli.
+**File:** `apps/web/src/games/rusun/{rules.ts,rules.test.ts,logic.ts,logic.test.ts,driver.ts,mirror.ts,mirror.test.ts,replica.ts,hud.tsx,rusun.css,strings.ts,views.ts,tutorial.ts}`, `apps/web/src/games/bajaj/{rules.ts,rules.test.ts,ai.ts,logic.ts,logic.test.ts,driver.ts,raceview.ts,strings.ts,tutorial.ts}`, `apps/web/src/shared/games.ts` (entri Rusun dan Bajaj saja), `PRD-Hoorah.md`, `PROGRESS.md`. Server dan protocol tidak diubah.
+**Verifikasi:** `npx tsc --noEmit -p apps/web` → lulus. `npx biome check` file yang diubah → lulus. `npx vitest run apps/web/src/games/rusun apps/web/src/games/bajaj` → lulus (rusun 77 tes, bajaj 88 tes). `npm run check` → percobaan pertama gagal 1 tes **Obby** (game lain, tidak disentuh) karena batas waktu 5 dtk saat mesin sibuk, lulus saat dijalankan sendiri; percobaan kedua lulus semua (156 file tes, 2.811 tes, build OK). `npx playwright test e2e/hoorah.spec.ts e2e/remote-games.spec.ts` (alur penuh termasuk Rusun dan Bajaj Rush, plus layar teman jauh termasuk Rusun) → 28 lulus (12,6 menit); `e2e/remote.spec.ts` dan `e2e/host-offer.spec.ts` tidak dijalankan. Perubahan kecil terakhir (teks spanduk saat oli tumpah) masuk setelah e2e mulai, dicek ulang dengan tsc, biome, dan tes unit. Docker dan uji di perangkat belum dilakukan (agen lokal tanpa Docker; dijalankan sesi utama setelah merge). Tampilan baru (chip angin, chip Lantai Maut, oli di lintasan, petunjuk jarak di HP) belum dilihat di 16:9/16:10/4:3 maupun HP sungguhan.
+**Selanjutnya / catatan:** (1) Angka Seru/Gila hasil simulasi dan tes, perlu disetel di perangkat sungguhan (terutama kecepatan lawan Gila dan kekuatan angin). (2) Rekor main sendiri Rusun di Seru/Gila mulai dari nol (kunci per tingkat); Santai memakai rekor lama. (3) Format kiriman layar teman Rusun berubah: kedua layar harus memakai build yang sama. (4) Belum dibuat: bentuk lantai aneh di Rusun (butuh gambar lantai baru dan ubah kiriman jarak jauh), meteran NITRO terpisah di Bajaj (butuh tombol baru di tampilan `drive`, menyentuh protocol), Arena Tempur dan Lawan Waktu hanya ikut kecepatan lawan dan kardus. (5) Antrean item 7 (troli lurus Rusun) belum dikerjakan; aturan baru tetap memakai ayunan bandul.
+
 ### 2026-12-06 · Tingkat Santai/Seru/Gila + kesulitan sungguhan di 17 game (Gelombang 1)
 
 **Apa yang diubah:**

@@ -37,7 +37,8 @@ const rankLabelOf = (s: { floors: number; pas: number; misses: number }) =>
 const roster = (...ids: number[]) => ids.map((id) => ({ id, connected: true }));
 
 function newGame(ids: number[], rounds = 1, now = 0) {
-  return new RusunLogic({ rounds, roster: roster(...ids), now });
+  // The old rules live on as Santai; Seru/Gila have their own tests below.
+  return new RusunLogic({ rounds, roster: roster(...ids), now, level: 'santai' });
 }
 
 /** Run until the first turn starts and return the game at that moment. */
@@ -129,7 +130,13 @@ describe('swing', () => {
     expect(swingPeriod(3, tune)).toBeCloseTo(3000 * 0.98 ** 2);
     expect(swingPeriod(1, { periodMs: 1500, speedup: 0.02, minPeriodMs: 2000 })).toBe(2000);
     expect(swingPeriod(5, { periodMs: 3000, speedup: -1, minPeriodMs: 2000 })).toBe(3000);
-    const g = new RusunLogic({ rounds: 1, roster: roster(1), now: 0, swing: { periodMs: 4000 } });
+    const g = new RusunLogic({
+      rounds: 1,
+      roster: roster(1),
+      now: 0,
+      swing: { periodMs: 4000 },
+      level: 'santai',
+    });
     toFirstTurn(g);
     expect(g.swing.period).toBe(4000);
     expect(g.swingTune).toEqual({ ...SWING_DEFAULTS, periodMs: 4000 });
@@ -530,7 +537,7 @@ describe('rounds and scoring', () => {
   it('a long pause never fires the deadline', () => {
     let server = 0;
     const clock = new GameClock(() => server);
-    const g = new RusunLogic({ rounds: 1, roster: roster(1), now: clock.now() });
+    const g = new RusunLogic({ rounds: 1, roster: roster(1), now: clock.now(), level: 'santai' });
     server = INTRO_MS;
     g.tick(clock.now());
     server += 2000;

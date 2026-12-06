@@ -107,6 +107,49 @@
   padding: 3px 8px;
 }
 
+.rs-chip.is-maut {
+  color: #ffffff;
+  background: var(--red);
+}
+
+.rs-wind {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--yellow);
+  color: var(--ink);
+  font-weight: 800;
+  animation: rs-wind-in 240ms ease-out;
+}
+
+.rs-wind-label {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+
+.rs-wind-value {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.rs-wind.is-secret .rs-wind-value {
+  font-size: 12px;
+}
+
+@keyframes rs-wind-in {
+  from {
+    transform: scale(0.85);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
 .rs-turn-who {
   display: flex;
   align-items: center;

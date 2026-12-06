@@ -156,6 +156,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'santai',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FF5A1F',
@@ -168,6 +169,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     tips: [
       'Lihat gerak crane di layar utama, bukan di HP.',
       'Pantau meter KESEIMBANGAN di pojok kanan atas.',
+      'Seru dan Gila: ada angin dan Lantai Maut. Cek arah angin di HP, lepas melawan angin.',
     ],
   },
   bajaj: {
@@ -183,6 +185,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'heboh',
     available: true,
+    levels: true,
     badge: 'BARU',
     logoColor: '#FFC928',
     howTo: [
@@ -194,6 +197,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     tips: [
       'Tahan REM sambil tekan ITEM untuk melempar ke belakang.',
       'Petasan mengejar lawan yang tepat di depanmu.',
+      'Seru dan Gila: putaran bersih dapat NITRO, awas oli di putaran terakhir.',
     ],
   },
   masak: {

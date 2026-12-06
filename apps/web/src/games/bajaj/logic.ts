@@ -13,9 +13,11 @@ import {
   type Look,
   u16Delta,
 } from '@hoorah/protocol';
+import { LEVEL_DEFAULT, type Level } from '../common/level';
 import { type AiState, aiControl, newAiState } from './ai';
 import { type Arena, getArena } from './arena';
 import type { CircuitId } from './maps/types';
+import { type BajajRules, rulesFor } from './rules';
 import { CURB_W, ROAD_HALF, type Track } from './track';
 import { getTrack } from './tracks';
 
@@ -111,6 +113,11 @@ export interface Controls {
   back: boolean;
 }
 
+/** Oil spilled by the road for the final lap (Seru/Gila) belongs to nobody. */
+export const NO_OWNER = -1;
+/** Spilled oil stays for the rest of the race. */
+const SPILL_LIFE_S = 600;
+
 export interface KartStats {
   hitsGiven: number;
   hitsTaken: number;
@@ -202,6 +209,10 @@ export interface Kart {
 
   stats: KartStats;
   ai: AiState;
+  /** This lap so far: no hard wall hit, no hit taken, never off the road. */
+  cleanLap: boolean;
+  /** Clean laps in a row. */
+  cleanStreak: number;
 }
 
 export interface ItemBox {
@@ -278,6 +289,12 @@ export type RaceEvent =
   | { type: 'land'; kart: number; air: number }
   | { type: 'rescue'; kart: number }
   | { type: 'wrongWay'; kart: number; on: boolean }
+  /** Seru/Gila: a hard wall hit wobbled (or, on Gila, spun) the bajaj. */
+  | { type: 'crash'; kart: number; spin: boolean }
+  /** A lap without wall hits, hits taken or off-road; `nitro` = a boost was given for it. */
+  | { type: 'clean'; kart: number; streak: number; nitro: boolean }
+  /** Seru/Gila: oil spilled across the road for the final lap. */
+  | { type: 'oilSpill'; count: number }
   | { type: 'end' };
 
 /** Small seeded PRNG so races replay identically in tests. */
@@ -362,6 +379,12 @@ export interface RaceOptions {
   seed?: number;
   /** Arena time limit override (tests). */
   arenaMs?: number;
+  /** Difficulty (PRD 6.6); Seru when absent. */
+  level?: Level;
+  /** Overrides on top of the level's rules (tests). */
+  rules?: Partial<BajajRules>;
+  /** Adaptive solo skill of the computer (cpu.ts, 0..1); null = no shift. */
+  cpuSkill?: number | null;
 }
 
 export class Race {
@@ -369,7 +392,11 @@ export class Race {
   readonly track: Track | null;
   readonly arena: Arena | null;
   readonly laps: number;
+  readonly level: Level;
+  readonly rules: BajajRules;
   readonly karts: Kart[];
+  /** Oil has been spilled for the final lap. */
+  spilled = false;
   readonly boxes: ItemBox[] = [];
   hazards: Hazard[] = [];
   projectiles: Projectile[] = [];
@@ -386,11 +413,15 @@ export class Race {
   /** Sorted kart indices, leader first. */
   order: number[] = [];
   private readonly rnd: () => number;
+  private readonly cpuSkill: number | null;
   private seq = 0;
 
   constructor(opts: RaceOptions) {
     this.mode = opts.mode;
     this.laps = Math.max(1, Math.floor(opts.laps));
+    this.level = opts.level ?? LEVEL_DEFAULT;
+    this.rules = { ...rulesFor(this.level), ...opts.rules };
+    this.cpuSkill = opts.cpuSkill ?? null;
     this.rnd = mulberry32(opts.seed ?? 1);
     this.arenaMs = opts.arenaMs ?? TUNE.arenaTimeMs;
     const isArena = opts.mode === 'arena';
@@ -511,7 +542,9 @@ export class Race {
       stuckZ: z,
       stuckT: 0,
       stats: { hitsGiven: 0, hitsTaken: 0, overtakes: 0, wallHits: 0, itemsUsed: 0, boxes: 0 },
-      ai: newAiState(idx, r.human, this.mode, this.rnd),
+      ai: newAiState(idx, r.human, this.mode, this.rnd, this.rules, this.cpuSkill),
+      cleanLap: true,
+      cleanStreak: 0,
     };
   }
 
@@ -711,7 +744,7 @@ export class Race {
   private topSpeed(k: Kart): number {
     let top = TUNE.topSpeed * (k.autopilot ? k.ai.speedMul : 1);
     if (k.finishT !== null) top *= 0.72;
-    if (k.offroad) top *= TUNE.offroadMul;
+    if (k.offroad) top *= this.rules.offroadMul;
     if (k.wobbleT > 0) top *= 0.6;
     return top;
   }
@@ -911,7 +944,11 @@ export class Race {
     }
     const hz: Hazard = { id: ++this.seq, kind, x, z, y, owner: k.idx, life: TUNE.hazardLife, born: this.t };
     this.hazards.push(hz);
-    if (this.hazards.length > TUNE.hazardMax) this.hazards.shift();
+    // Too many on the ground: the oldest thrown one goes (spilled oil stays).
+    if (this.hazards.filter((o) => o.owner !== NO_OWNER).length > TUNE.hazardMax) {
+      const i = this.hazards.findIndex((o) => o.owner !== NO_OWNER);
+      if (i >= 0) this.hazards.splice(i, 1);
+    }
     k.ownT = 1.0;
     this.emit({ type: 'hazard', kart: k.idx, id: hz.id, kind });
   }
@@ -1081,6 +1118,7 @@ export class Race {
       return false;
     }
     victim.boostT = 0;
+    victim.cleanLap = false;
     victim.stats.hitsTaken++;
     if (by !== victim.idx && by >= 0) this.karts[by]!.stats.hitsGiven++;
     if (kind === 'horn') {
@@ -1150,7 +1188,22 @@ export class Race {
     if (vn > 4 && k.wallCd <= 0) {
       k.wallCd = 0.5;
       k.stats.wallHits++;
+      k.cleanLap = false;
       this.emit({ type: 'wall', kart: k.idx, power: vn });
+    }
+  }
+
+  /** Seru/Gila, circuits: a hard wall hit wobbles or spins the bajaj (corners have a price). */
+  private crash(k: Kart, vn: number): void {
+    const R = this.rules;
+    if (vn <= R.hardWall || this.phase !== 'race' || k.finishT !== null || k.spinT > 0) return;
+    if (R.wallSpinS > 0) {
+      k.spinT = R.wallSpinS;
+      k.boostT = 0;
+      this.emit({ type: 'crash', kart: k.idx, spin: true });
+    } else if (R.wallWobbleS > 0 && k.wobbleT <= 0) {
+      k.wobbleT = R.wallWobbleS;
+      this.emit({ type: 'crash', kart: k.idx, spin: false });
     }
   }
 
@@ -1250,14 +1303,16 @@ export class Race {
       if (vn > 0) {
         k.vx -= nx * vn * (1 + TUNE.wallRestitution);
         k.vz -= nz * vn * (1 + TUNE.wallRestitution);
-        const scrub = vn > 4 ? 0.9 : 0.985;
+        const scrub = vn > this.rules.hardWall ? this.rules.hardWallKeep : vn > 4 ? 0.9 : 0.985;
         k.vx *= scrub;
         k.vz *= scrub;
         this.wallHit(k, vn);
+        this.crash(k, vn);
       }
       p = T.project(k.x, k.z, p.i, 4);
     }
     k.offroad = Math.abs(p.d) > ROAD_HALF + CURB_W && !k.airborne;
+    if (k.offroad && this.phase === 'race') k.cleanLap = false;
     k.d = p.d;
     k.hint = p.i;
     let ds = lost ? 0 : T.delta(k.s, p.s);
@@ -1311,6 +1366,7 @@ export class Race {
   private crossLine(k: Kart): void {
     const lap = k.lap + 1;
     if (k.lap >= 1) {
+      this.judgeCleanLap(k, lap > this.laps);
       const lapTime = this.t - k.lapStartT;
       const best = k.lapTimes.length === 0 || lapTime < Math.min(...k.lapTimes);
       k.lapTimes.push(lapTime);
@@ -1343,6 +1399,54 @@ export class Race {
       k.lapStartT = this.t;
     }
     k.lap = lap;
+    k.cleanLap = true;
+    if (lap === this.laps) this.spillOil(k);
+  }
+
+  /** End of a lap: a clean one counts towards the streak and, on Seru/Gila, earns a nitro. */
+  private judgeCleanLap(k: Kart, finishing: boolean): void {
+    if (!k.cleanLap) {
+      k.cleanStreak = 0;
+      return;
+    }
+    k.cleanStreak++;
+    const racing = this.mode === 'gp' || this.mode === 'duel';
+    const nitro = racing && !finishing && this.rules.cleanLapNitro && !k.item && k.rollT <= 0 && !k.autopilot;
+    if (nitro) {
+      k.item = 'boost';
+      this.emit({ type: 'item', kart: k.idx, item: 'boost' });
+    }
+    this.emit({ type: 'clean', kart: k.idx, streak: k.cleanStreak, nitro });
+  }
+
+  /**
+   * Seru/Gila: when the leader starts the final lap, oil spills across the road ahead of it,
+   * spread over the lap and across the lanes. Visible on the road and avoidable.
+   */
+  private spillOil(leader: Kart): void {
+    const n = this.rules.finalOil;
+    if (this.spilled || n <= 0 || !this.track || (this.mode !== 'gp' && this.mode !== 'duel')) return;
+    this.spilled = true;
+    const T = this.track;
+    const margin = 70;
+    const span = Math.max(0, T.length - 2 * margin);
+    const lanes = [-4.5, 3, -1.5, 4.5, -3, 1.5];
+    for (let i = 0; i < n; i++) {
+      const s = T.wrap(leader.s + margin + (span * (i + 0.3 + 0.4 * this.rnd())) / n);
+      const d = lanes[(i + Math.floor(this.rnd() * lanes.length)) % lanes.length]!;
+      const p = T.point(s, d);
+      this.hazards.push({
+        id: ++this.seq,
+        kind: 'oil',
+        x: p.x,
+        z: p.z,
+        y: p.y,
+        owner: NO_OWNER,
+        life: SPILL_LIFE_S,
+        born: this.t,
+      });
+    }
+    this.emit({ type: 'oilSpill', count: n });
   }
 
   private rescueTrack(k: Kart): void {
@@ -1393,7 +1497,7 @@ export class Race {
         const dz = k.z - b.z;
         if (dx * dx + dz * dz > r2 || Math.abs(k.y - b.y) > 2.5) continue;
         b.active = false;
-        b.respawnT = TUNE.boxRespawnS;
+        b.respawnT = this.rules.boxRespawnS;
         this.emit({ type: 'pickup', kart: k.idx, box: b.id });
         if (k.finishT === null && !k.item && k.rollT <= 0 && this.phase === 'race') {
           k.stats.boxes++;

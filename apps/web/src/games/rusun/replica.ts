@@ -88,11 +88,11 @@ export class RusunReplica implements SceneDriver {
     const L = this.logic;
     if (L.phase === 'aim') {
       const rem = Math.max(0, L.deadline - now);
-      this.ringFrac = rem / TURN_MS;
+      this.ringFrac = rem / L.turnMs;
       this.ringSecs = Math.ceil(rem / 1000);
     } else if (L.phase !== 'falling') {
       this.ringFrac = 1;
-      this.ringSecs = TURN_MS / 1000;
+      this.ringSecs = L.turnMs / 1000;
     }
     let fadeLeft = false;
     let fadeRight = false;

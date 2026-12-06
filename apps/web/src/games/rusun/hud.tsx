@@ -63,6 +63,12 @@ export interface HudModel {
   /** Solo: the ruler shows the player's own record, not "kalian". */
   recordSolo: boolean;
   banner: Banner | null;
+  /** Wind on the current turn: signed power -3..3, 0 = calm (Seru/Gila, PRD 6.6). */
+  wind: number;
+  /** Gila: the main screen only says there is wind; the dropper's phone has the details. */
+  windSecret: boolean;
+  /** The floor on the crane is a Lantai Maut floor (act 3, points doubled). */
+  climax: boolean;
 }
 
 export interface Popup {
@@ -119,6 +125,9 @@ const EMPTY: HudModel = {
   record: 0,
   recordSolo: false,
   banner: null,
+  wind: 0,
+  windSecret: false,
+  climax: false,
 };
 
 export class HudStore {
@@ -225,6 +234,7 @@ function TurnCard({ m, store }: { m: HudModel; store: HudStore }) {
       <div class="rs-turn-head">
         <div class="display outline-text rs-logo">{STR.logo}</div>
         <div class="rs-chip">{STR.floorChip(m.floorNumber)}</div>
+        {m.climax && <div class="rs-chip is-maut">{STR.climaxChip}</div>}
       </div>
       {t ? (
         <div class="rs-turn-who" key={t.id}>
@@ -330,6 +340,12 @@ function SidePanel({ m, store }: { m: HudModel; store: HudStore }) {
       }}
     >
       <BalanceMeter zone={m.zone} balance={m.balance} />
+      {m.wind !== 0 && (
+        <div class={`rs-wind${m.windSecret ? ' is-secret' : ''}`}>
+          <span class="rs-wind-label">{STR.windChip}</span>
+          <span class="rs-wind-value">{m.windSecret ? STR.windSecret : STR.windArrow(m.wind)}</span>
+        </div>
+      )}
       <div class="rs-sep" />
       <div class="rs-players">
         {m.players.map((p) => (

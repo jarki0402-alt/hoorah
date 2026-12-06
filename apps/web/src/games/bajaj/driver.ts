@@ -18,14 +18,17 @@ import {
 import type { GameResult } from '@hoorah/sdk';
 import type { Sfx } from '../../shared/audio';
 import { celebrate } from '../../shared/confetti';
+import { cpuSkill, reportSoloResult } from '../common/cpu';
+import { levelFrom } from '../common/level';
 import { getArena } from './arena';
 import { Flyover } from './flyover';
 import type { HudStore, KartCard, MenuModel, VpInfo, VpModel } from './hud';
-import { type Kart, type Mode, Race, type RaceEvent, type RacerSetup, STEP_MS } from './logic';
+import { type Kart, type Mode, NO_OWNER, Race, type RaceEvent, type RacerSetup, STEP_MS } from './logic';
 import { type MapLibrary, MUSIC } from './maps';
 import { CIRCUITS, type CircuitId, type MapId } from './maps/types';
 import { RaceView } from './raceview';
 import { buildResult, finalRows } from './results';
+import { gapSeconds, NEAR_MISS_MS } from './rules';
 import type { RaceRenderer, Viewport } from './scene';
 import { Showroom } from './showroom';
 import { formatDelta, formatTime, STR } from './strings';
@@ -62,6 +65,18 @@ const CALLOUT_MS = 1600;
 export const KART_TIMEOUT_MS = 30_000;
 export const POST_TIMEOUT_MS = 25_000;
 const ALL_READY_DELAY_MS = 900;
+/** Key of the adaptive solo skill (cpu.ts). */
+const GAME_ID = 'bajaj';
+/** Gaps shown on the phone only up to this many seconds. */
+const GAP_SHOWN_S = 4;
+/** Oil this close ahead (m) is warned about on the phone. */
+const OIL_WARN_M = 70;
+
+/** How a solo race went for the adaptive computer (cpu.ts): place 1 wins, the back half loses. */
+export function soloOutcome(place: number, total: number): 'win' | 'lose' | 'draw' {
+  if (place <= 1) return 'win';
+  return place > Math.ceil(total / 2) ? 'lose' : 'draw';
+}
 
 /** CPUs added for a mode and number of humans. */
 export function cpuCount(mode: Mode, humans: number): number {
@@ -182,6 +197,8 @@ export class BajajDriver {
   private frames = 0;
   private fpsT = 0;
   private readonly prevBrake = new Map<number, boolean>();
+  /** The solo result of this race went to the adaptive computer already (or there is none). */
+  private soloReported = true;
   fps = 0;
   /** Called with the measured fps (rendered frames) once a second. */
   onFps: (fps: number) => void = () => {};
@@ -459,13 +476,17 @@ export class BajajDriver {
     this.renderer.setMap(map);
     const players = this.game.allPlayers.filter((p) => p.connected || this.picks.has(p.id));
     const racers = buildRacers(players, this.mode, STR.cpuNames, this.picks);
+    const solo = racers.filter((r) => r.human).length === 1 && racers.some((r) => !r.human);
     const race = new Race({
       mode: this.mode,
       laps: this.laps,
       racers,
       circuit: this.circuit,
       seed: this.seed + Math.floor(this.menuT),
+      level: levelFrom(this.game.settings),
+      cpuSkill: solo ? cpuSkill(GAME_ID) : null,
     });
+    this.soloReported = !solo;
     for (const p of players) if (!p.connected) race.setConnected(p.id, false);
     this.race = race;
     this.view = new RaceView(this.renderer, race, map);
@@ -695,6 +716,7 @@ export class BajajDriver {
         this.sfx(e.place === 1 ? 'win' : 'cheer', 0);
         if (e.place <= 3 && R.mode !== 'time') celebrate();
         this.game.vibrate(k.id, [80, 40, 80, 40, 220]);
+        this.nearMiss(R, k, e.place);
         this.syncViews();
         this.syncHud(true);
         return;
@@ -825,14 +847,67 @@ export class BajajDriver {
         this.syncHud(true);
         return;
       }
+      case 'crash': {
+        const k = this.human(R, e.kart);
+        if (!k) return;
+        this.sfx('hit');
+        this.game.vibrate(k.id, e.spin ? [160, 60, 160] : [90, 40, 90]);
+        this.callout(e.kart, {
+          text: e.spin ? STR.crashSpin : STR.crashWobble,
+          sub: STR.crashSub,
+          tone: 'bad',
+        });
+        return;
+      }
+      case 'clean': {
+        const k = this.human(R, e.kart);
+        if (!k || k.finishT !== null) return;
+        if (e.nitro) this.sfx('correct', 0);
+        this.callout(e.kart, {
+          text: STR.cleanLap,
+          sub: e.nitro ? STR.cleanNitro : e.streak > 1 ? STR.cleanStreak(e.streak) : undefined,
+          tone: 'good',
+        });
+        this.syncViews();
+        return;
+      }
+      case 'oilSpill':
+        this.sfx('skid', 0);
+        // Whoever just started the final lap keeps that banner, with the oil as its subline.
+        for (const k of R.karts) {
+          if (!k.human || k.finishT !== null) continue;
+          const text = k.lap >= R.laps ? STR.finalLap : STR.oilSpill;
+          this.callout(k.idx, { text, sub: STR.oilSpillSub, tone: 'final' });
+        }
+        return;
       case 'horn':
       case 'hazard':
         return;
       case 'end':
+        this.reportSolo(R);
         this.result = buildResult(R, STR.maps[this.circuit].name);
         this.enterStep('post');
         return;
     }
+  }
+
+  /** Finished just behind someone: say how close it was (measured, PRD 6.6). */
+  private nearMiss(R: Race, k: Kart, place: number): void {
+    if (R.mode === 'time' || place <= 1 || k.finishT === null) return;
+    const ahead = R.karts[R.order[place - 2] ?? -1];
+    if (!ahead || ahead.finishT === null) return;
+    const gap = k.finishT - ahead.finishT;
+    if (gap < 0 || gap > NEAR_MISS_MS) return;
+    this.callout(k.idx, { text: STR.nearMiss, sub: STR.nearMissSub(gap / 1000, place - 1), tone: 'final' });
+  }
+
+  /** One human against the computer: nudge its adaptive skill once per race (cpu.ts). */
+  private reportSolo(R: Race): void {
+    if (this.soloReported || R.mode === 'time') return;
+    this.soloReported = true;
+    const me = R.karts.find((k) => k.human);
+    if (!me) return;
+    reportSoloResult(GAME_ID, soloOutcome(me.place, R.karts.length));
   }
 
   /** Brake squeal and the reversing beeper for human karts. */
@@ -985,12 +1060,38 @@ export class BajajDriver {
       if (k.item === 'firecracker') return STR.phoneHintFirecracker;
       return STR.phoneHintItem(name);
     }
-    if (R.mode !== 'arena' && k.lap === R.laps && R.mode !== 'time') return STR.phoneHintFinalLap;
+    if (R.mode !== 'arena' && k.lap === R.laps && R.mode !== 'time') {
+      if (R.level === 'santai') return STR.phoneHintFinalLap;
+      // Seru/Gila: this phone alone knows the oil ahead and the gaps around it.
+      if (this.oilAhead(R, k)) return STR.phoneHintOil;
+      return this.gapHint(R, k);
+    }
     return R.mode === 'arena'
       ? STR.phoneHintArena
       : R.mode === 'time'
         ? STR.phoneHintTime
         : STR.phoneHintRace;
+  }
+
+  private oilAhead(R: Race, k: Kart): boolean {
+    const T = R.track;
+    if (!T) return false;
+    return R.hazards.some((o) => {
+      if (o.owner !== NO_OWNER) return false;
+      const ds = T.delta(k.s, T.projectGlobal(o.x, o.z).s);
+      return ds > 0 && ds < OIL_WARN_M;
+    });
+  }
+
+  private gapHint(R: Race, k: Kart): string {
+    const v = Math.max(0, k.speed);
+    const near = (o: Kart | undefined, metres: number) =>
+      o && o.finishT === null && metres / Math.max(8, v) <= GAP_SHOWN_S ? gapSeconds(metres, v) : null;
+    const aheadK = R.karts[R.order[k.place - 2] ?? -1];
+    const behindK = R.karts[R.order[k.place] ?? -1];
+    const ahead = aheadK ? near(aheadK, aheadK.u - k.u) : null;
+    const behind = behindK ? near(behindK, k.u - behindK.u) : null;
+    return STR.phoneHintGaps(ahead, behind);
   }
 
   private viewFor(p: PlayerInfo): ControllerView | null {

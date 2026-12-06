@@ -44,7 +44,8 @@ export class RaceView implements SceneContent {
   private readonly smoke: Particles;
   private readonly glow: Particles;
   private readonly boxes: BoxField;
-  private readonly oils = new OilField(16);
+  // Thrown slicks plus the oil spilled for the final lap (Seru/Gila): every one must show.
+  private readonly oils = new OilField(TUNE.hazardMax + 8);
   private readonly horns = new HornRings();
   private readonly skids = new SkidMarks(500);
   private readonly shadows: Shadows;

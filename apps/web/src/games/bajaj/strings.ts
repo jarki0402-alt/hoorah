@@ -196,6 +196,18 @@ export const STR = {
   boostOn: 'Turbo!',
   thrownBack: 'Dilempar ke belakang',
   rescued: 'Diderek balik ke jalan',
+  /* Difficulty (PRD 6.6): corners with a price, clean laps, the final-lap oil, near misses */
+  crashWobble: 'Nabrak! Setir goyang',
+  crashSpin: 'Nabrak! Berputar',
+  crashSub: 'Rem sebelum tikungan',
+  cleanLap: 'Putaran bersih!',
+  cleanNitro: 'Dapat NITRO, pakai di lurusan',
+  cleanStreak: (n: number) => `${n} putaran bersih beruntun`,
+  oilSpill: 'Oli tumpah!',
+  oilSpillSub: 'Ada genangan oli di lintasan',
+  nearMiss: 'NYARIS!',
+  nearMissSub: (seconds: number, place: number) =>
+    `Kurang ${seconds.toFixed(1).replace('.', ',')} dtk dari posisi ${place}`,
   airtime: 'Terbang!',
   ghostTag: 'BAYANGAN',
 
@@ -219,6 +231,15 @@ export const STR = {
   phoneHintFirecracker: 'ITEM: petasan mengejar lawan di depanmu',
   phoneHintWrongWay: 'Salah arah! Putar balik.',
   phoneHintFinalLap: 'Putaran terakhir, gas terus!',
+  /** Gaps in seconds to the bajaj ahead and behind (null = none), only on this phone. */
+  phoneHintGaps: (ahead: number | null, behind: number | null) => {
+    const f = (v: number) => `${v.toFixed(1).replace('.', ',')} dtk`;
+    const parts: string[] = [];
+    if (ahead !== null) parts.push(`Depan ${f(ahead)}`);
+    if (behind !== null) parts.push(`Belakang ${f(behind)}`);
+    return parts.length ? parts.join(' · ') : 'Putaran terakhir, gas terus!';
+  },
+  phoneHintOil: 'Awas oli di depan! Geser ke jalur bersih.',
   phoneHintFinished: 'Mantap! Tunggu yang lain di layar utama.',
   phoneHintOut: 'Kamu tersingkir. Tonton di layar utama.',
   phoneHintSpectator: 'Kamu menonton ronde ini. Ikut di ronde berikutnya!',

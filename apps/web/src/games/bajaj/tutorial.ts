@@ -69,7 +69,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'buttons', labels: ['REM', 'GAS'], press: 1 },
     },
     {
-      text: 'Tekan kiri atau kanan di setir untuk belok.',
+      text: 'Tekan kiri atau kanan untuk belok. Seru dan Gila: nabrak tembok bikin oleng.',
       scene: () =>
         scene(
           SKY,
@@ -87,7 +87,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'tap', label: 'Durian' },
     },
     {
-      text: 'Selesaikan semua putaran paling dulu untuk jadi juara!',
+      text: 'Finis paling dulu! Putaran bersih tanpa nabrak dapat NITRO di Seru dan Gila.',
       scene: () =>
         scene(
           SKY,

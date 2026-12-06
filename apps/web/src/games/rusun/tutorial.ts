@@ -53,7 +53,7 @@ export const TUTORIAL: Tutorial = {
     'Terinspirasi dari game menyusun menara balok. Bedanya: menaranya rumah susun, dimainkan bergiliran, dan yang merobohkan kalah.',
   steps: [
     {
-      text: 'Saat giliranmu, crane menggeser lantai baru ke kanan dan kiri.',
+      text: 'Crane menggeser lantai. Di Seru dan Gila ada angin, arahnya tampil di HP.',
       scene: () =>
         scene(
           BG,
@@ -71,7 +71,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'tap', label: 'JATUHKAN' },
     },
     {
-      text: 'Lantai yang terlalu ke pinggir bikin menara miring dan goyang.',
+      text: 'Terlalu ke pinggir bikin miring. Di Seru dan Gila, miring ke merah potong poin.',
       scene: () =>
         scene(
           BG,

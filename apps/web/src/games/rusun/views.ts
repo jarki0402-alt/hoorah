@@ -2,6 +2,7 @@
 import type { ControllerView, ViewAction } from '@hoorah/protocol';
 import type { BalanceZone, PlayerStats } from './logic';
 import type { SoloRecord, Standing } from './results';
+import type { Wind } from './rules';
 import { STR } from './strings';
 
 const REACTIONS: ViewAction[] = [
@@ -12,14 +13,23 @@ const REACTIONS: ViewAction[] = [
 const AGAIN: ViewAction[] = [{ id: 'rematch', label: STR.phoneAgain, style: 'primary' }];
 const REMATCH: ViewAction[] = [{ id: 'rematch', label: STR.phoneRematch, style: 'primary' }];
 
-/** Deadline is server ms. No position indicator: players watch the crane on the main screen. */
-export function turnView(floorNumber: number, deadline: number): ControllerView {
+/**
+ * Deadline is server ms. No position indicator: players watch the crane on the main screen. The
+ * wind (Seru/Gila) is told here; on Gila only this phone knows its direction and strength.
+ */
+export function turnView(
+  floorNumber: number,
+  deadline: number,
+  wind: Wind | null = null,
+  secret = false,
+): ControllerView {
+  const windy = wind !== null && wind.power !== 0;
   return {
     kind: 'button',
-    eyebrow: STR.phoneTurnEyebrow,
+    eyebrow: windy ? STR.phoneTurnWindEyebrow(wind.power) : STR.phoneTurnEyebrow,
     title: STR.phoneTurnTitle(floorNumber),
     label: STR.phoneTurnLabel,
-    hint: STR.phoneTurnHint,
+    hint: windy ? STR.phoneTurnWindHint(STR.windLabel(wind.power), secret) : STR.phoneTurnHint,
     deadline: Math.round(deadline),
   };
 }
@@ -68,13 +78,15 @@ export function idleView(): ControllerView {
   return { kind: 'message', title: STR.phoneNoPlayers, tone: 'warn' };
 }
 
-export function missView(strikes: number, max: number): ControllerView {
+export function missView(strikes: number, max: number, penalty = 0, close = false): ControllerView {
+  const chips = [STR.phoneMissChip(strikes, max)];
+  if (penalty > 0) chips.push(STR.phoneMissPenalty(penalty));
   return {
     kind: 'result',
     tone: 'bad',
-    title: STR.phoneMissTitle,
-    subtitle: STR.phoneMissSub(strikes, max),
-    chips: [STR.phoneMissChip(strikes, max)],
+    title: close ? STR.shoutClose : STR.phoneMissTitle,
+    subtitle: close && strikes < max - 1 ? STR.phoneMissClose : STR.phoneMissSub(strikes, max),
+    chips,
   };
 }
 
@@ -89,13 +101,39 @@ export function toppedView(s: PlayerStats, height: number): ControllerView {
   };
 }
 
-export function landView(pas: boolean, points: number, streak: number): ControllerView {
+/** How a landing went beyond PAS or not (Seru/Gila details). */
+export interface LandNotes {
+  lean: boolean;
+  leanPenalty: number;
+  bonus: number;
+  climax: boolean;
+  close: boolean;
+}
+
+const PLAIN: LandNotes = { lean: false, leanPenalty: 0, bonus: 0, climax: false, close: false };
+
+export function landView(
+  pas: boolean,
+  points: number,
+  streak: number,
+  notes: LandNotes = PLAIN,
+): ControllerView {
+  const subtitle = notes.lean
+    ? STR.phoneLeanSub(notes.leanPenalty)
+    : notes.bonus > 0
+      ? STR.phoneBonusSub(streak)
+      : pas
+        ? STR.phonePasSub(streak)
+        : notes.close
+          ? STR.phoneCloseSub
+          : STR.phoneLandSub;
   return {
     kind: 'result',
-    tone: 'good',
-    title: pas ? STR.phonePas : STR.phoneLanded,
+    tone: notes.lean ? 'bad' : 'good',
+    title: notes.lean ? STR.phoneLeanTitle : pas ? STR.phonePas : STR.phoneLanded,
     big: STR.popupPoints(points),
-    subtitle: pas ? STR.phonePasSub(streak) : STR.phoneLandSub,
+    subtitle,
+    ...(notes.climax ? { chips: [STR.phoneClimaxChip] } : {}),
   };
 }
 

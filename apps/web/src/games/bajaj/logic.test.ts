@@ -70,7 +70,8 @@ function newRace(
   seed = 1,
   arenaMs?: number,
 ): Race {
-  return new Race({ mode, laps, racers: racers(humans, cpus), circuit, seed, arenaMs });
+  // The old rules live on as Santai; Seru/Gila have their own tests (rules.test.ts).
+  return new Race({ mode, laps, racers: racers(humans, cpus), circuit, seed, arenaMs, level: 'santai' });
 }
 
 function stepUntil(race: Race, pred: () => boolean, maxSteps = 60 * 600): RaceEvent[] {
