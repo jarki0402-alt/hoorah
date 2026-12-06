@@ -7,6 +7,9 @@
  * tied to the sandbag instead. A dropped phone's climber stands still and holds the rope until it
  * reconnects.
  *
+ * Match level (`settings.level`, PRD 6.6) sets the course and rules (logic.ts, course.ts); team
+ * records are kept per level (Santai keeps the records of the original climb).
+ *
  * Long-distance play: with a `mirror` link the display state goes out about 15 times a second
  * while climbing and at once on every flourish, pause or card change; a far-away main screen draws
  * the same climb from it (replica.ts).
@@ -22,23 +25,27 @@ import {
   unpackStick,
 } from '@hoorah/protocol';
 import type { GameAward, GameResult, HoorahGame, MusicIntensity } from '@hoorah/sdk';
+import { type Level, levelFrom } from '../common/level';
 import { loadJson, saveJson } from '../common/store';
 import { GameClock } from '../dapur/clock';
 import { isRouteId, ROUTES, type RouteId } from './course';
 import type { ClimberChip, HudStore, RosterRow } from './hud';
-import { type ClimberInfo, type TaliEvent, TaliMatch } from './logic';
+import { type ClimberInfo, type SectionResult, type TaliEvent, TaliMatch } from './logic';
 import { EventLog, type MirrorLink, PUBLISH_MS, toMirror } from './mirror';
 import { buildResult, pickAwards } from './results';
 import type { TaliScene } from './scene';
 import { type ShowEvent, showEvent } from './show';
 import { formatClock, STR } from './strings';
-import { flagLeft, pickView, viewFor } from './views';
+import { flagLeft, flagLines, pickView, viewFor } from './views';
 
 const HUD_MS = 100;
 const VIEW_MS = 250;
 const MAX_CLIMBERS = 4;
 const BEST_KEY = 'tali.best';
 const ROUTE_KEY = 'tali.route';
+
+/** Team records per level; Santai keeps the key of the original climb. */
+const bestKey = (level: Level): string => (level === 'santai' ? BEST_KEY : `${BEST_KEY}.${level}`);
 
 /** The subset of the SDK the director needs (a demo stand-in implements it too). */
 export type GameLike = Pick<
@@ -59,8 +66,8 @@ export type GameLike = Pick<
   | 'end'
 >;
 
-function loadBest(): Partial<Record<RouteId, number>> {
-  const raw = loadJson<Record<string, unknown>>(BEST_KEY, {});
+function loadBest(level: Level): Partial<Record<RouteId, number>> {
+  const raw = loadJson<Record<string, unknown>>(bestKey(level), {});
   const out: Partial<Record<RouteId, number>> = {};
   for (const id of ROUTES) {
     const v = raw?.[id];
@@ -74,6 +81,7 @@ export class Director {
   private match: TaliMatch | null = null;
   private stage: 'pick' | 'play' | 'ended' = 'pick';
   private route: RouteId;
+  private readonly level: Level;
   private readonly online = new Set<number>();
   private readonly sent = new Map<number, string>();
   private titles = new Map<number, string>();
@@ -107,6 +115,7 @@ export class Director {
   ) {
     const last = loadJson<unknown>(ROUTE_KEY, 'senja');
     this.route = isRouteId(last) ? last : 'senja';
+    this.level = levelFrom(game.settings);
   }
 
   start(): void {
@@ -153,7 +162,7 @@ export class Director {
 
   private pushPick(): void {
     const host = this.game.allPlayers.find((p) => p.isHost);
-    const best = loadBest();
+    const best = loadBest(this.level);
     const n = Math.min(MAX_CLIMBERS, this.humans().length);
     this.hud.pick.value = {
       selected: this.route,
@@ -182,6 +191,7 @@ export class Director {
       sections: Number.isFinite(sections) && sections > 0 ? sections : 6,
       seed: Math.floor(Math.random() * 0x7fffffff),
       aspect: this.scene.stage.aspect,
+      level: this.level,
     });
     this.stage = 'play';
     this.hud.pick.value = null;
@@ -344,14 +354,17 @@ export class Director {
       case 'section': {
         this.scene.load(m);
         this.hud.flagCard.value = null;
+        const tier = STR.levelName[m.section.level];
         this.hud.intro.value = {
           of: STR.sectionLong(e.no, m.sections),
           name: STR.routes[m.route].name,
-          level: STR.levelName[m.section.level],
+          level: m.finalSection ? STR.finalLevel(tier) : tier,
+          rule:
+            m.section.saves.length < 2 ? STR.ruleNoSave : m.section.planks.length > 0 ? STR.rulePlanks : '',
           segments: m.section.segments.map((s) => STR.segments[s.kind]),
           solo: m.sack,
         };
-        this.hud.brand.value = STR.brand(m.route, e.no, m.sections);
+        this.hud.brand.value = STR.brand(m.route, e.no, m.sections, m.difficulty);
         this.scene.players?.setTags(false);
         for (const c of m.climbers) this.scene.players?.setCheer(c.id, false);
         this.setHurry(false);
@@ -442,6 +455,23 @@ export class Director {
         this.show({ k: 'throw' });
         this.game.sfx('throw');
         return;
+      case 'crack':
+        this.show({ k: 'crack', solid: e.solid, ids: [...e.ids] });
+        this.game.sfx('hit');
+        for (const id of e.ids) this.buzz(id, [90, 30, 90]);
+        this.setIntensity(3);
+        this.sendViews(true);
+        return;
+      case 'nyaris':
+        this.show({ k: 'nyaris', ids: [...e.ids] });
+        this.game.sfx('perfect');
+        for (const id of e.ids) this.buzz(id, 40);
+        this.setIntensity(this.baseIntensity());
+        return;
+      case 'final':
+        this.show({ k: 'final' });
+        this.game.sfx('round');
+        return;
       case 'second':
         this.game.sfx(e.left % 2 === 0 ? 'tick' : 'tock');
         if (e.left <= 10) this.setHurry(true);
@@ -455,7 +485,7 @@ export class Director {
     }
   }
 
-  private onFlag(r: { no: number; time: number; wipes: number; stars: number; done: boolean }): void {
+  private onFlag(r: SectionResult): void {
     const m = this.match;
     if (!m) return;
     this.setHurry(false);
@@ -479,13 +509,7 @@ export class Director {
         title: r.done ? STR.flagTitle(r.no) : STR.timeoutTitle,
         done: r.done,
         stars: r.stars,
-        lines: r.done
-          ? [
-              STR.flagTime(formatClock(r.time)),
-              STR.flagWipes(r.wipes),
-              STR.starsOf(m.stars, m.results.length * 3),
-            ]
-          : [STR.timeoutSub],
+        lines: r.done ? flagLines(r, m.stars, m.results.length * 3) : [STR.timeoutSub],
         sub: last ? STR.flagLast : STR.flagNext(flagLeft(m)),
       };
       this.mirrorDirty = true;
@@ -499,10 +523,10 @@ export class Director {
     this.stage = 'ended';
     const awards = this.awards.length > 0 ? this.awards : pickAwards(m.climbers);
     this.titles = new Map(awards.map((a) => [a.playerId, a.title]));
-    const best = loadBest();
+    const best = loadBest(this.level);
     const complete = m.results.length === m.sections && m.results.every((r) => r.done);
     const record = complete && (best[m.route] === undefined || m.teamTime < best[m.route]!);
-    if (record) saveJson(BEST_KEY, { ...best, [m.route]: Math.round(m.teamTime * 10) / 10 });
+    if (record) saveJson(bestKey(this.level), { ...best, [m.route]: Math.round(m.teamTime * 10) / 10 });
     const result: GameResult = buildResult(m, awards, record);
     this.game.sfx('win');
     this.game.music(null);
@@ -529,7 +553,7 @@ export class Director {
         isHost: this.canPick(id),
         hostName: host?.name ?? '',
         humans: this.humans().length,
-        best: loadBest(),
+        best: loadBest(this.level),
       });
     } else {
       view = viewFor({
@@ -570,6 +594,7 @@ export class Director {
         paused: this.clock.paused,
         route: this.route,
         sections: Number(this.game.settings.rounds),
+        level: this.level,
         pick: h.pick.peek(),
         match: this.match,
         gameT: this.gameT,

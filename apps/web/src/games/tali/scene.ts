@@ -224,7 +224,8 @@ export class TaliScene {
         case 'climb':
           return this.climbWall(hx, hy, hz);
         case 'mover':
-        case 'beam': {
+        case 'beam':
+        case 'plank': {
           const g = toyBlock(st, L.colors[look], hx, hy, hz, { flat: true });
           // Plank lines across the top.
           const n = Math.max(2, Math.round(hx * 1.6));

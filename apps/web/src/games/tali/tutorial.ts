@@ -6,6 +6,7 @@ const SKY = '#FFB98A';
 const ROCK = '#C9794B';
 const ROCK_DARK = '#B4663E';
 const ROPE = '#FFF7F0';
+const PLANK = '#A86B42';
 const RED = '#F2453D';
 const TOP = 250;
 
@@ -24,6 +25,12 @@ function line(x1: number, y1: number, x2: number, y2: number): string {
 
 function flag(x: number, y: number): string {
   return `${box(x - 3, y - 110, 6, 110, ROPE, 2)}<polygon points="${x + 3},${y - 108} ${x + 60},${y - 90} ${x + 3},${y - 72}" fill="${RED}"/>`;
+}
+
+/** Fragile planks over the drop between two cliffs, the middle one cracking. */
+function planks(): string {
+  const plank = (x: number) => box(x, TOP, 104, 18, PLANK, 4);
+  return `${plank(160)}${shake(plank(272), 324, TOP + 9, 0.3)}${plank(384)}`;
 }
 
 /** Three climbers tied together, standing on the ground from `x`. */
@@ -64,13 +71,13 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'stick', dir: 'left', button: 'PEGANG' },
     },
     {
-      text: 'Semua berdiri di bendera untuk lanjut ke bagian berikutnya.',
+      text: 'Papan rapuh cuma kuat satu orang. Satu-satu, lalu kumpul di bendera.',
       scene: () =>
         scene(
           SKY,
-          `${cliff(0, 640)}${flag(300, TOP)}${hop(team(200), 30, 1)}${label('Lanjut!', 320, 80, { size: 40 })}`,
+          `${cliff(0, 150)}${cliff(500, 140)}${planks()}${line(110, TOP - 28, 250, TOP - 28)}${fruit('jeruk', 110, TOP - 28, 56, 'effort')}${bubble('PEGANG', 110, TOP - 70, { w: 120 })}${hop(fruit('semangka', 250, TOP - 32, 64), 20, 0.9)}${flag(570, TOP)}${label('Satu-satu!', 330, 80, { size: 36 })}`,
         ),
-      phone: { kind: 'look', text: 'Kumpul di bendera' },
+      phone: { kind: 'look', text: 'Satu orang per papan' },
     },
   ],
 };

@@ -8,13 +8,15 @@
  *
  * The course itself never crosses the network: route, seed and section number rebuild the same
  * blocks, and moving blocks are a pure function of the section's sim time. Per state only the
- * bodies (team and sandbag), each rope link's slack length and stretch, the clocks and the HUD
- * cards travel. The far-away screen bends the rope over ledges and frames the camera itself.
+ * bodies (team and sandbag), each rope link's slack length and stretch, the cracked fragile planks,
+ * the clocks and the HUD cards travel. The match level travels too: it shapes the course and the
+ * rope. The far-away screen bends the rope over ledges and frames the camera itself.
  */
 import { type Fruit, isFruit, type Look, parseLook } from '@hoorah/protocol';
+import { LEVELS, type Level } from '../common/level';
 import { isRouteId, type RouteId } from './course';
 import type { FlagCard, IntroCard, PickCard } from './hud';
-import { type Phase, SACK_ID, type TaliMatch, TIMING } from './logic';
+import { type Phase, rulesFor, SACK_ID, type TaliMatch } from './logic';
 import { PlayoutClock, sinceStamp } from './playout';
 import type { ShowEvent } from './show';
 
@@ -41,6 +43,8 @@ const MAX_BODIES = MAX_CLIMBERS + 1;
 const MAX_LINKS = MAX_BODIES - 1;
 const MAX_SECTIONS = 8;
 const MAX_SEED = 0x7fffffff;
+/** Fragile planks in one section: at most four segments of five. */
+const MAX_CRACKS = 24;
 
 /** Body flags (bit mask). */
 export const FLAG = { ground: 1, frozen: 2, stunned: 4, grip: 8, hang: 16, offline: 32 } as const;
@@ -50,6 +54,8 @@ const ALL_FLAGS = 63;
 export type BodyRow = [number, number, number, number, number, number];
 /** Rope link (in tie order): slack length, current length (m). */
 export type LinkRow = [number, number];
+/** A cracked fragile plank: solid index, 1 = shaking / 2 = gone, sim time it began, sim time it ends. */
+export type CrackRow = [number, 1 | 2, number, number];
 
 export interface PlayerRow {
   id: number;
@@ -77,6 +83,8 @@ export interface TaliMirror {
   /** Sim time of the current section (s, moving blocks are posed from it). */
   st: number;
   sg: Stage;
+  /** Match level (index in LEVELS). */
+  lv: number;
   /** The Host's game clock is held (pause menu or hidden tab). */
   pz: boolean;
   ro: RouteId;
@@ -101,6 +109,8 @@ export interface TaliMirror {
   /** Bodies in tie order (climbers, then the sandbag). */
   bo: BodyRow[];
   rp: LinkRow[];
+  /** Fragile planks of this section that are cracked or gone. */
+  cr: CrackRow[];
   br: string;
   ic: IntroCard | null;
   fc: FlagCard | null;
@@ -113,6 +123,7 @@ export interface MirrorSource {
   paused: boolean;
   route: RouteId;
   sections: number;
+  level: Level;
   pick: PickCard | null;
   match: TaliMatch | null;
   gameT: number;
@@ -174,6 +185,21 @@ function bodyRows(m: TaliMatch): BodyRow[] {
   return rows;
 }
 
+function crackRows(m: TaliMatch): CrackRow[] {
+  const rows: CrackRow[] = [];
+  for (const i of m.section.planks) {
+    const s = m.sim.solids[i];
+    if (!s || s.state === 'solid') continue;
+    rows.push([i, s.state === 'warn' ? 1 : 2, r3(s.since), r3(s.until)]);
+  }
+  return rows;
+}
+
+/** The match level of a packet. */
+export function levelOf(s: Pick<TaliMirror, 'lv'>): Level {
+  return LEVELS[s.lv] ?? 'seru';
+}
+
 export function toMirror(src: MirrorSource): TaliMirror {
   const m = src.match;
   const pick = src.pick;
@@ -183,6 +209,7 @@ export function toMirror(src: MirrorSource): TaliMirror {
     gt: r3(Math.max(0, src.gameT)),
     st: m ? r3(m.sim.t) : 0,
     sg: src.stage,
+    lv: LEVELS.indexOf(m ? m.difficulty : src.level),
     pz: src.paused,
     ro: m ? m.route : src.route,
     pk: pick ? { sub: pick.sub, note: pick.note, os: pick.options.map((o) => o.sub) } : null,
@@ -199,6 +226,7 @@ export function toMirror(src: MirrorSource): TaliMirror {
     pl: m ? m.climbers.map((c) => ({ id: c.id, n: c.name, f: c.fruit, l: c.look, c: c.color })) : [],
     bo: m ? bodyRows(m) : [],
     rp: m ? m.rope.links.map((_, i): LinkRow => [r2(m.rope.restOf(i)), r2(m.rope.length[i] ?? 0)]) : [],
+    cr: m ? crackRows(m) : [],
     br: src.brand,
     ic: src.intro,
     fc: src.flagCard,
@@ -213,7 +241,7 @@ export function toMirror(src: MirrorSource): TaliMirror {
 export function clockAt(s: TaliMirror, now: number): { total: number; left: number | null } {
   if (s.sg !== 'play' || s.ph !== 'climb') return { total: s.tt, left: null };
   const ct = s.ct + (s.pz ? 0 : sinceStamp(s.at, now) / 1000);
-  return { total: s.tt + ct, left: Math.max(0, TIMING.sectionMax - ct) };
+  return { total: s.tt + ct, left: Math.max(0, rulesFor(levelOf(s)).sectionMax - ct) };
 }
 
 /* ------------------------------------------------------------------ validation */
@@ -273,6 +301,13 @@ function parseLink(v: unknown): LinkRow | null {
   return [rest, len];
 }
 
+function parseCrack(v: unknown): CrackRow | null {
+  if (!Array.isArray(v) || v.length !== 4) return null;
+  const [i, st, since, until] = v as unknown[];
+  if (!isNat(i) || i > 999 || (st !== 1 && st !== 2) || !isTime(since) || !isTime(until)) return null;
+  return [i, st, since, until];
+}
+
 function parsePick(v: unknown): TaliMirror['pk'] | undefined {
   if (v === null) return null;
   if (!isObj(v) || !isText(v.sub, 120) || !isText(v.note, 160)) return undefined;
@@ -283,9 +318,10 @@ function parsePick(v: unknown): TaliMirror['pk'] | undefined {
 function parseIntro(v: unknown): IntroCard | null | undefined {
   if (v === null) return null;
   if (!isObj(v) || !isText(v.of, 80) || !isText(v.name, 80) || !isText(v.level, 80)) return undefined;
+  if (!isText(v.rule, 120)) return undefined;
   const segments = parseList(v.segments, parseText(60), 12);
   if (!segments || !isBool(v.solo)) return undefined;
-  return { of: v.of, name: v.name, level: v.level, segments, solo: v.solo };
+  return { of: v.of, name: v.name, level: v.level, rule: v.rule, segments, solo: v.solo };
 }
 
 function parseFlagCard(v: unknown): FlagCard | null | undefined {
@@ -333,6 +369,16 @@ function parseShow(v: unknown): ShowEvent | null {
     }
     case 'throw':
       return { k: 'throw' };
+    case 'final':
+      return { k: 'final' };
+    case 'crack': {
+      const ids = parseList(v.ids, parseIdItem, MAX_CLIMBERS);
+      return ids && isNat(v.solid) && v.solid <= 999 ? { k: 'crack', solid: v.solid, ids } : null;
+    }
+    case 'nyaris': {
+      const ids = parseList(v.ids, parseIdItem, MAX_CLIMBERS);
+      return ids ? { k: 'nyaris', ids } : null;
+    }
     case 'flag':
       return isBool(v.done) && isNat(v.no) && v.no < MAX_SECTIONS && isNat(v.stars) && v.stars <= 3
         ? { k: 'flag', done: v.done, no: v.no, stars: v.stars }
@@ -353,6 +399,7 @@ export function applyMirror(json: unknown): TaliMirror | null {
   if (!isObj(json) || json.v !== 1) return null;
   const j = json;
   if (!isNum(j.at) || !isTime(j.gt) || !isTime(j.st) || !oneOf(STAGES, j.sg) || !isBool(j.pz)) return null;
+  if (!isNat(j.lv) || j.lv >= LEVELS.length) return null;
   if (!isRouteId(j.ro) || !oneOf(PHASES, j.ph) || !isTime(j.pt)) return null;
   if (!isNat(j.sd) || j.sd > MAX_SEED || !isInt(j.sn) || j.sn < 1 || j.sn > MAX_SECTIONS) return null;
   if (!isNat(j.no) || j.no >= j.sn || !isTime(j.ct) || !isTime(j.tt)) return null;
@@ -362,10 +409,11 @@ export function applyMirror(json: unknown): TaliMirror | null {
   const pl = parseList(j.pl, parsePlayer, MAX_CLIMBERS);
   const bo = parseList(j.bo, parseBody, MAX_BODIES);
   const rp = parseList(j.rp, parseLink, MAX_LINKS);
+  const cr = parseList(j.cr, parseCrack, MAX_CRACKS);
   const ic = parseIntro(j.ic);
   const fc = parseFlagCard(j.fc);
   const ev = parseList(j.ev, parseEvent, MAX_EVENTS);
-  if (!fd || pk === undefined || !pl || !bo || !rp || ic === undefined || fc === undefined || !ev)
+  if (!fd || pk === undefined || !pl || !bo || !rp || !cr || ic === undefined || fc === undefined || !ev)
     return null;
   return {
     v: 1,
@@ -373,6 +421,7 @@ export function applyMirror(json: unknown): TaliMirror | null {
     gt: j.gt,
     st: j.st,
     sg: j.sg,
+    lv: j.lv,
     pz: j.pz,
     ro: j.ro,
     pk,
@@ -389,6 +438,7 @@ export function applyMirror(json: unknown): TaliMirror | null {
     pl,
     bo,
     rp,
+    cr,
     br: j.br,
     ic,
     fc,

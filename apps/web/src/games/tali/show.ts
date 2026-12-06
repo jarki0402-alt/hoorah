@@ -28,6 +28,12 @@ export type ShowEvent =
   /** Someone fell below the course; `live` while climbing (not during the flag). */
   | { k: 'wipe'; id: number; at: V3; live: boolean }
   | { k: 'throw' }
+  /** A fragile plank cracks under `ids`; `solid` is the plank. */
+  | { k: 'crack'; solid: number; ids: number[] }
+  /** Everyone got off a cracked plank before it dropped. */
+  | { k: 'nyaris'; ids: number[] }
+  /** The last section of the session starts. */
+  | { k: 'final' }
   | { k: 'flag'; done: boolean; no: number; stars: number };
 
 export interface ShowTarget {
@@ -120,6 +126,20 @@ export function showEvent(e: ShowEvent, t: ShowTarget): void {
       t.hud.toast(STR.throwToast);
       return;
     }
+    case 'crack': {
+      for (const id of e.ids) floatAbove(t, id, STR.crackFloat, 'bad');
+      const pad = m.section.solids[e.solid];
+      if (pad) fx.dust(pad.pos.x, pad.pos.y + pad.half.y, pad.pos.z, 0.7, '#E9D2A6');
+      t.hud.toast(STR.crackToast, chip(m, e.ids[0] ?? 0) ?? undefined);
+      return;
+    }
+    case 'nyaris':
+      for (const id of e.ids) floatAbove(t, id, STR.nyarisFloat, 'good');
+      t.hud.toast(STR.nyarisToast, chip(m, e.ids[0] ?? 0) ?? undefined);
+      return;
+    case 'final':
+      t.hud.toast(STR.finalToast);
+      return;
     case 'flag': {
       if (!e.done) {
         t.hud.shout(STR.timeoutTitle, 'end');

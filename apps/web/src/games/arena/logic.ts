@@ -8,11 +8,22 @@
  * units thick (radius) and moves 150 units per second. The arena grows with the number of snakes
  * so two players never feel lost and eight are never cramped. Bodies are a trail of points spaced
  * `spacing` apart; one unit of length is one trail point, so "Panjang 42" is 42 points of body.
+ *
+ * Match level (`LEVEL_RULES`, PRD 6.6): Santai is the original game. Seru and Gila ramp up inside
+ * the round: a warm-up, then "Makin cepat" (every snake faster), then the fence closes in (the
+ * playable area shrinks, seeds outside it wither), then the final stretch where a knocked-out snake
+ * stays out until the whistle. Knock-outs cost more (longer wait, shorter shield, more of the body
+ * left for rivals), knocking out the crowned leader pays a bounty, and near misses and knock-out
+ * streaks are reported honestly.
  */
 import type { Fruit, Look, PlayerInfo } from '@hoorah/protocol';
+import { LEVEL_DEFAULT, type Level } from '../common/level';
 
 export type Phase = 'intro' | 'countdown' | 'play' | 'over' | 'podium' | 'done';
 export type KoCause = 'body' | 'head' | 'wall';
+/** Stretch of the round: warm-up, faster snakes, closing fence, final stretch. */
+export type Stage = 'warm' | 'rise' | 'fence' | 'final';
+export const STAGES: readonly Stage[] = ['warm', 'rise', 'fence', 'final'];
 
 export interface Tuning {
   /** Arena shown with the snakes before the countdown. */
@@ -114,6 +125,84 @@ export const DEFAULT_TUNING: Tuning = {
   leadGapMs: 4000,
 };
 
+/** How a match level shapes the round. Fractions are of the round's length. */
+export interface LevelRules {
+  respawnMs: number;
+  protectMs: number;
+  /** Share of a knocked-out body that bursts into seeds (food for the rivals). */
+  burstShare: number;
+  /** "Makin cepat": from this share of the round every snake moves `riseSpeed` times faster. */
+  riseAt: number;
+  riseSpeed: number;
+  /** The fence closes in from `fenceFrom` to `fenceTo` of the round, ending `fenceShare` of the shorter side in from each edge. */
+  fenceFrom: number;
+  fenceTo: number;
+  fenceShare: number;
+  /** Final stretch length (ms, at most `FINAL_CAP` of the round); a knock-out in it stays out. 0: none. */
+  finalMs: number;
+  /** Share of the crowned leader's length its knocker gains on top of the seeds. */
+  bounty: number;
+  /** Added to the solo computer's adaptive skill. */
+  cpuBoost: number;
+  /** 0..1: how keen computer snakes are to go after the leader. */
+  hunt: number;
+}
+
+/** Never reached: a stage a level does not use. */
+const NEVER = 2;
+/** The final stretch never takes more than this share of the round. */
+export const FINAL_CAP = 0.35;
+
+export const LEVEL_RULES: Readonly<Record<Level, LevelRules>> = {
+  santai: {
+    respawnMs: 3000,
+    protectMs: 2000,
+    burstShare: 0.6,
+    riseAt: NEVER,
+    riseSpeed: 1,
+    fenceFrom: NEVER,
+    fenceTo: NEVER,
+    fenceShare: 0,
+    finalMs: 0,
+    bounty: 0,
+    cpuBoost: 0,
+    hunt: 0,
+  },
+  seru: {
+    respawnMs: 4000,
+    protectMs: 1500,
+    burstShare: 0.7,
+    riseAt: 0.3,
+    riseSpeed: 1.08,
+    fenceFrom: 0.45,
+    fenceTo: 0.85,
+    fenceShare: 0.2,
+    finalMs: 30_000,
+    bounty: 0.15,
+    cpuBoost: 0.06,
+    hunt: 0.5,
+  },
+  gila: {
+    respawnMs: 5000,
+    protectMs: 1000,
+    burstShare: 0.8,
+    riseAt: 0.2,
+    riseSpeed: 1.15,
+    fenceFrom: 0.3,
+    fenceTo: 0.8,
+    fenceShare: 0.25,
+    finalMs: 45_000,
+    bounty: 0.25,
+    cpuBoost: 0.14,
+    hunt: 1,
+  },
+};
+
+/** A head passing this close (world units) outside a rival's body counts as a near miss. */
+export const NEAR_GAP = 6;
+/** One near miss per snake per this long. */
+export const NEAR_GAP_MS = 5000;
+
 /** Trail ring buffer size per snake (power of two). */
 export const TRAIL_CAP = 4096;
 const TRAIL_MASK = TRAIL_CAP - 1;
@@ -146,6 +235,15 @@ export type ArenaEvent =
   | { type: 'ko'; id: number; by: number | null; cause: KoCause; x: number; y: number; len: number }
   | { type: 'removed'; id: number }
   | { type: 'lead'; id: number }
+  | { type: 'stage'; stage: Stage }
+  /** A head slipped past a rival's body by a hair. */
+  | { type: 'near'; id: number; x: number; y: number }
+  /** `count` (2 or more) knock-outs in a row without being knocked out. */
+  | { type: 'streak'; id: number; count: number }
+  /** `id` knocked out the crowned leader `victim` and gained `gain` shown length on top. */
+  | { type: 'crown'; id: number; victim: number; gain: number }
+  /** Knocked out in the final stretch: stays out until the whistle. */
+  | { type: 'out'; id: number }
   | { type: 'warning' }
   | { type: 'tick'; left: number }
   | { type: 'timeUp' };
@@ -204,6 +302,13 @@ export function colorNumber(hex: string): number {
   return m ? Number.parseInt(m[1]!, 16) : 0xc4c7cc;
 }
 
+/** Personal news a phone shows for a moment. */
+export type SnakeCue =
+  | { kind: 'near' }
+  | { kind: 'streak'; count: number }
+  | { kind: 'crown'; gain: number }
+  | { kind: 'out' };
+
 export class Snake {
   readonly trailX = new Float32Array(TRAIL_CAP);
   readonly trailY = new Float32Array(TRAIL_CAP);
@@ -249,6 +354,15 @@ export class Snake {
   best = 0;
   boostMs = 0;
   longestLife = 0;
+  /** Knock-outs in a row since this snake was last knocked out, and the best such run. */
+  streak = 0;
+  bestStreak = 0;
+  /** Knocked out in the final stretch: stays out until the whistle. */
+  out = false;
+  lastNearAt = Number.NEGATIVE_INFINITY;
+  /** Newest personal news for the phone, and when it happened (match time). */
+  cue: SnakeCue | null = null;
+  cueAt = Number.NEGATIVE_INFINITY;
   /* collision scratch */
   marked = false;
   markBy: Snake | null = null;
@@ -376,6 +490,8 @@ export interface MatchOptions {
   aspect: number;
   rnd?: () => number;
   tuning?: Partial<Tuning>;
+  /** Match level (default Seru). */
+  level?: Level;
 }
 
 interface Point {
@@ -388,7 +504,17 @@ export class ArenaMatch {
   readonly roundMs: number;
   readonly aspect: number;
   readonly pellets: Pellets;
+  /** Match level and its rules. */
+  readonly difficulty: Level;
+  readonly rules: LevelRules;
   phase: Phase = 'intro';
+  /** Stretch of the round and the match time it began. */
+  stage: Stage = 'warm';
+  stageAt = 0;
+  /** How far the fence has closed in from every edge (world units); 0: the full arena. */
+  fence = 0;
+  /** Every snake's speed multiplier ("Makin cepat"). */
+  speedMul = 1;
   /** Simulated game time in ms. */
   now = 0;
   playStart = 0;
@@ -417,7 +543,16 @@ export class ArenaMatch {
   private readonly pt: Point = { x: 0, y: 0 };
 
   constructor(opts: MatchOptions) {
-    this.tuning = { ...DEFAULT_TUNING, ...opts.tuning };
+    this.difficulty = opts.level ?? LEVEL_DEFAULT;
+    this.rules = LEVEL_RULES[this.difficulty];
+    const r = this.rules;
+    this.tuning = {
+      ...DEFAULT_TUNING,
+      respawnMs: r.respawnMs,
+      protectMs: r.protectMs,
+      burstShare: r.burstShare,
+      ...opts.tuning,
+    };
     this.roundMs = Math.max(10_000, opts.roundMs);
     this.aspect = clamp(Number.isFinite(opts.aspect) ? opts.aspect : 1.5, MIN_ASPECT, MAX_ASPECT);
     this.rnd = opts.rnd ?? Math.random;
@@ -439,6 +574,41 @@ export class ArenaMatch {
   /** Snakes taking part in this round (alive or waiting to respawn). */
   field(): Snake[] {
     return this.list.filter((s) => s.inMatch && !s.gone);
+  }
+
+  /** Is (x, y) inside the playable area (the fence, or the hedge before it closes) by `margin`? */
+  inside(x: number, y: number, margin: number): boolean {
+    return insideArena(x, y, this.width, this.height, this.corner, margin + this.fence);
+  }
+
+  /** Ms of play when the final stretch starts (past the round when the level has none). */
+  finalStartMs(): number {
+    const f = Math.min(this.rules.finalMs, this.roundMs * FINAL_CAP);
+    return f > 0 ? this.roundMs - f : Number.POSITIVE_INFINITY;
+  }
+
+  /** In the final stretch a knocked-out snake stays out. */
+  inFinal(): boolean {
+    return this.phase === 'play' && this.stage === 'final';
+  }
+
+  /** Fence inset (world units) after `playMs` of play. */
+  fenceAt(playMs: number): number {
+    const r = this.rules;
+    if (r.fenceShare <= 0) return 0;
+    const p = playMs / this.roundMs;
+    const k = clamp((p - r.fenceFrom) / Math.max(0.01, r.fenceTo - r.fenceFrom), 0, 1);
+    return Math.round(r.fenceShare * Math.min(this.width, this.height) * k * 10) / 10;
+  }
+
+  /** The stretch of the round after `playMs` of play. */
+  stageFor(playMs: number): Stage {
+    const r = this.rules;
+    const p = playMs / this.roundMs;
+    if (playMs >= this.finalStartMs()) return 'final';
+    if (p >= r.fenceFrom) return 'fence';
+    if (p >= r.riseAt) return 'rise';
+    return 'warm';
   }
 
   isProtected(s: Snake): boolean {
@@ -472,10 +642,10 @@ export class ArenaMatch {
   }
 
   ambientTarget(): number {
-    return Math.min(
-      this.tuning.maxPellets - 200,
-      Math.round((this.width * this.height) / this.tuning.pelletArea),
-    );
+    const f = this.fence;
+    const w = Math.max(0, this.width - 2 * f);
+    const h = Math.max(0, this.height - 2 * f);
+    return Math.min(this.tuning.maxPellets - 200, Math.round((w * h) / this.tuning.pelletArea));
   }
 
   /** Live order: longest first (knocked out = 0), then knock-outs, then join order. */
@@ -757,6 +927,10 @@ export class ArenaMatch {
     this.playStart = this.now;
     this.lastTick = 0;
     this.warned = false;
+    this.stage = 'warm';
+    this.stageAt = this.now;
+    this.fence = 0;
+    this.speedMul = 1;
     this.emit({ type: 'go' });
   }
 
@@ -802,15 +976,18 @@ export class ArenaMatch {
   pickSpawn(self: Snake): { x: number; y: number; angle: number } {
     const W = this.width;
     const H = this.height;
-    const m = Math.min(150, Math.min(W, H) * 0.22);
+    const F = this.fence;
+    // Inside the fence, with a margin that shrinks with it.
+    const m = Math.min(150, (Math.min(W, H) - 2 * F) * 0.22);
+    const lo = F + m;
     let bx = W / 2;
     let by = H / 2;
     let best = Number.NEGATIVE_INFINITY;
     for (let c = 0; c < 24; c++) {
-      const x = m + this.rnd() * (W - 2 * m);
-      const y = m + this.rnd() * (H - 2 * m);
-      if (!insideArena(x, y, W, H, this.corner, m)) continue;
-      let clear = Math.min(x, W - x, y, H - y) * 1.5;
+      const x = lo + this.rnd() * Math.max(0, W - 2 * lo);
+      const y = lo + this.rnd() * Math.max(0, H - 2 * lo);
+      if (!this.inside(x, y, m)) continue;
+      let clear = Math.min(x - F, W - F - x, y - F, H - F - y) * 1.5;
       for (const o of this.list) {
         if (o === self || !o.alive || o.gone) continue;
         // Heads move, keep twice the distance from them.
@@ -896,12 +1073,26 @@ export class ArenaMatch {
 
   /* ------------------------------------------------------------------ simulation */
 
+  /** Stage changes, the fence and the speed for this moment of the round (Seru and Gila). */
+  private ramp(): void {
+    const played = this.now - this.playStart;
+    const next = this.stageFor(played);
+    if (next !== this.stage) {
+      this.stage = next;
+      this.stageAt = this.now;
+      this.emit({ type: 'stage', stage: next });
+    }
+    this.speedMul = next === 'warm' ? 1 : this.rules.riseSpeed;
+    this.fence = this.fenceAt(played);
+  }
+
   private simulate(dt: number): void {
     const sec = dt / 1000;
+    this.ramp();
     for (const s of this.list) {
       if (s.gone || !s.inMatch) continue;
       if (!s.alive) {
-        if (this.now >= s.respawnAt) this.respawn(s);
+        if (!s.out && this.now >= s.respawnAt) this.respawn(s);
         continue;
       }
       this.move(s, dt, sec);
@@ -934,7 +1125,7 @@ export class ArenaMatch {
       this.emit({ type: 'boost', id: s.id, on: boost });
     }
     this.turn(s, (boost ? t.boostTurnRate : t.turnRate) * sec);
-    const v = boost ? t.boostSpeed : t.speed;
+    const v = (boost ? t.boostSpeed : t.speed) * this.speedMul;
     s.x += Math.cos(s.angle) * v * sec;
     s.y += Math.sin(s.angle) * v * sec;
     if (this.isProtected(s)) this.keepInside(s);
@@ -989,7 +1180,8 @@ export class ArenaMatch {
     const W = this.width;
     const H = this.height;
     const C = this.corner;
-    const m = s.radius;
+    const F = this.fence;
+    const m = s.radius + F;
     if (insideArena(s.x, s.y, W, H, C, m)) return;
     const hx = W / 2;
     const hy = H / 2;
@@ -1034,7 +1226,7 @@ export class ArenaMatch {
     let py = y;
     const W = this.width;
     const H = this.height;
-    for (let i = 0; i < 10 && !insideArena(px, py, W, H, this.corner, 10); i++) {
+    for (let i = 0; i < 10 && !insideArena(px, py, W, H, this.corner, 10 + this.fence); i++) {
       px += (W / 2 - px) * 0.12;
       py += (H / 2 - py) * 0.12;
     }
@@ -1066,9 +1258,10 @@ export class ArenaMatch {
     const W = this.width;
     const H = this.height;
     for (let tries = 0; tries < 6; tries++) {
-      const x = 16 + this.rnd() * (W - 32);
-      const y = 16 + this.rnd() * (H - 32);
-      if (!insideArena(x, y, W, H, this.corner, 14)) continue;
+      const F = this.fence;
+      const x = F + 16 + this.rnd() * Math.max(0, W - 2 * F - 32);
+      const y = F + 16 + this.rnd() * Math.max(0, H - 2 * F - 32);
+      if (!this.inside(x, y, 14)) continue;
       const value = this.rnd() < 0.2 ? 2 : 1;
       const color = SEED_COLORS[Math.floor(this.rnd() * SEED_COLORS.length)] ?? 0xffd84d;
       this.pellets.add(PELLET_AMBIENT, x, y, value, color, this.now, 0);
@@ -1114,7 +1307,7 @@ export class ArenaMatch {
     const H = this.height;
     for (const s of live) {
       this.bounds(s);
-      if (!insideArena(s.x, s.y, W, H, this.corner, s.radius * 0.8)) this.mark(s, null, 'wall');
+      if (!insideArena(s.x, s.y, W, H, this.corner, s.radius * 0.8 + this.fence)) this.mark(s, null, 'wall');
     }
     for (let i = 0; i < live.length; i++) {
       const a = live[i]!;
@@ -1131,25 +1324,40 @@ export class ArenaMatch {
     }
     for (const a of live) {
       if (a.marked) continue;
+      // Near misses are looked for only while this snake may report one.
+      const canNear = this.now - a.lastNearAt >= NEAR_GAP_MS;
+      let near = false;
       for (const b of live) {
         if (b === a) continue;
         const thr = a.radius + b.radius - 1.5;
-        if (a.x < b.minX - thr || a.x > b.maxX + thr || a.y < b.minY - thr || a.y > b.maxY + thr) continue;
+        const reach = canNear ? thr + NEAR_GAP : thr;
+        if (a.x < b.minX - reach || a.x > b.maxX + reach || a.y < b.minY - reach || a.y > b.maxY + reach)
+          continue;
         const thr2 = thr * thr;
+        const reach2 = reach * reach;
         const n = b.bodyPoints();
         let hit = false;
+        // The first few points behind b's head are its neck: grazing it is a head-on, not a near miss.
         for (let j = 0; j <= n; j++) {
           const dx = a.x - b.px(j);
           const dy = a.y - b.py(j);
-          if (dx * dx + dy * dy < thr2) {
+          const d2 = dx * dx + dy * dy;
+          if (d2 < thr2) {
             hit = true;
             break;
           }
+          if (d2 < reach2 && j > 3) near = true;
         }
         if (hit) {
           this.mark(a, b, 'body');
+          near = false;
           break;
         }
+      }
+      if (near && !a.marked) {
+        a.lastNearAt = this.now;
+        this.cue(a, { kind: 'near' });
+        this.emit({ type: 'near', id: a.id, x: a.x, y: a.y });
       }
     }
     for (const s of this.marked) {
@@ -1164,6 +1372,8 @@ export class ArenaMatch {
     const len = Math.floor(s.len);
     const x = s.x;
     const y = s.y;
+    const wasLeader = this.leaderId === s.id;
+    const victimLen = s.len;
     this.burst(s);
     s.alive = false;
     s.boosting = false;
@@ -1171,14 +1381,43 @@ export class ArenaMatch {
     s.deaths++;
     s.longestLife = Math.max(s.longestLife, this.now - s.spawnedAt);
     s.diedAt = this.now;
-    s.respawnAt = this.now + this.tuning.respawnMs;
     s.lastKiller = by ? by.id : null;
     s.lastCause = cause;
     s.len = 0;
     s.bodyLen = 0;
-    if (by && cause === 'body') by.kos++;
+    s.streak = 0;
+    if (this.inFinal()) {
+      // The final stretch: knocked out means out until the whistle.
+      s.out = true;
+      s.respawnAt = Number.POSITIVE_INFINITY;
+      this.cue(s, { kind: 'out' });
+    } else {
+      s.respawnAt = this.now + this.tuning.respawnMs;
+    }
     if (this.leaderId === s.id) this.leaderId = null;
     this.emit({ type: 'ko', id: s.id, by: by ? by.id : null, cause, x, y, len });
+    if (s.out) this.emit({ type: 'out', id: s.id });
+    if (!by || cause !== 'body') return;
+    by.kos++;
+    if (by.alive && wasLeader && this.rules.bounty > 0) {
+      const before = by.len;
+      by.len = Math.min(this.tuning.maxLen, by.len + victimLen * this.rules.bounty);
+      if (by.len > by.best) by.best = by.len;
+      const gain = this.shown(by.len) - this.shown(before);
+      this.cue(by, { kind: 'crown', gain });
+      this.emit({ type: 'crown', id: by.id, victim: s.id, gain });
+    }
+    by.streak++;
+    if (by.streak > by.bestStreak) by.bestStreak = by.streak;
+    if (by.streak >= 2) {
+      if (!wasLeader || this.rules.bounty <= 0) this.cue(by, { kind: 'streak', count: by.streak });
+      this.emit({ type: 'streak', id: by.id, count: by.streak });
+    }
+  }
+
+  private cue(s: Snake, cue: SnakeCue): void {
+    s.cue = cue;
+    s.cueAt = this.now;
   }
 
   private updatePellets(dt: number, sec: number): void {
@@ -1192,6 +1431,14 @@ export class ArenaMatch {
       const kind = P.kind[i]!;
       if (kind === PELLET_FREE) continue;
       if (kind !== PELLET_AMBIENT && P.expires[i]! <= now) {
+        P.remove(i);
+        continue;
+      }
+      // Seeds the fence has passed wither.
+      if (
+        this.fence > 0 &&
+        !insideArena(P.x[i]!, P.y[i]!, this.width, this.height, this.corner, this.fence)
+      ) {
         P.remove(i);
         continue;
       }

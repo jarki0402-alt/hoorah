@@ -13,6 +13,9 @@
  * - It goes after exposed trails within reach, and shies away from heads while outside.
  * - Skill silently scales loop size, reaction time, how reliably it notices danger, how eagerly
  *   it hunts and how steady its steering is. Low skill means real slips (late or missed reactions).
+ * - On Seru and Gila (`leaderBias`) it ganges up on whoever holds the most land: it hunts the
+ *   leader's trail from further away and bites its loops into the leader's land.
+ * - It plans inside the zone, so a floor that closes in never lures it out of bounds.
  */
 import { bySkill, wobble } from '../common/cpu';
 import { type Motion, type Pilot, type Runner, stepMotion, type WilayahMatch } from './logic';
@@ -36,9 +39,11 @@ export interface BrainStyle {
   thinkMs: number;
   /** Steering noise (radians). */
   wobble: number;
+  /** How hard it goes after the leader: 0 = like anyone else, 1 = relentless. */
+  leaderBias: number;
 }
 
-export function styleFor(skill: number): BrainStyle {
+export function styleFor(skill: number, leaderBias = 0): BrainStyle {
   return {
     depth: [bySkill(skill, 2.5, 4), bySkill(skill, 5, 11)],
     width: [bySkill(skill, 3, 5), bySkill(skill, 6, 14)],
@@ -49,6 +54,7 @@ export function styleFor(skill: number): BrainStyle {
     maxTrail: bySkill(skill, 24, 55),
     thinkMs: bySkill(skill, 240, 90),
     wobble: bySkill(skill, 0.22, 0.05),
+    leaderBias: Math.min(1, Math.max(0, leaderBias)),
   };
 }
 
@@ -69,6 +75,7 @@ export const TAKEOVER_STYLE: BrainStyle = {
   maxTrail: 0,
   thinkMs: 120,
   wobble: 0,
+  leaderBias: 0,
 };
 
 type Mode = 'home' | 'loop' | 'hunt' | 'flee';
@@ -189,7 +196,11 @@ export class TerritoryBrain implements Pilot {
       }
       if (this.mode === 'home') {
         const prey = this.findPrey(match, me, t);
-        if (prey !== null && this.rnd() < this.style.chase) {
+        const eager =
+          prey !== null && match.runner(prey)?.v === leaderValue(match, me)
+            ? this.style.chase + (1 - this.style.chase) * 0.6 * this.style.leaderBias
+            : this.style.chase;
+        if (prey !== null && this.rnd() < eager) {
           this.prey = prey;
           this.mode = 'hunt';
           this.orbitDir = 0;
@@ -291,6 +302,8 @@ export class TerritoryBrain implements Pilot {
     let theta = 0;
     let edge = 0;
     let room = 0;
+    const leader = this.style.leaderBias > 0 ? leaderValue(match, me) : 0;
+    const leaderWeight = 1 + 3 * this.style.leaderBias;
     const turn = this.rnd() * Math.PI * 2;
     for (let k = 0; k < 12; k++) {
       const a = turn + (k * Math.PI) / 6;
@@ -300,17 +313,17 @@ export class TerritoryBrain implements Pilot {
       let x = me.x;
       let y = me.y;
       const limit = 30 * u;
-      while (s < limit && f.inBounds(x | 0, y | 0) && f.ownerAt(x, y) === me.v) {
+      while (s < limit && f.inZone(x | 0, y | 0) && f.ownerAt(x, y) === me.v) {
         x += cx;
         y += cy;
         s += 1;
       }
-      if (!f.inBounds(x | 0, y | 0) || s >= limit) continue;
+      if (!f.inZone(x | 0, y | 0) || s >= limit) continue;
       let r = 0;
       let enemy = 0;
-      while (f.inBounds(x | 0, y | 0) && r < (dHi + 2) * u) {
+      while (f.inZone(x | 0, y | 0) && r < (dHi + 2) * u) {
         const o = f.ownerAt(x, y);
-        if (o !== 0 && o !== me.v) enemy++;
+        if (o !== 0 && o !== me.v) enemy += o === leader ? leaderWeight : 1;
         x += cx;
         y += cy;
         r++;
@@ -338,7 +351,7 @@ export class TerritoryBrain implements Pilot {
       let n = 0;
       let x = ex + tx * depth * 0.5;
       let y = ey + ty * depth * 0.5;
-      while (f.inBounds(x | 0, y | 0) && n < width * 1.5) {
+      while (f.inZone(x | 0, y | 0) && n < width * 1.5) {
         x += nx;
         y += ny;
         n++;
@@ -354,18 +367,19 @@ export class TerritoryBrain implements Pilot {
     const cx = ex + tx * depth * 0.5;
     const cy = ey + ty * depth * 0.5;
     const lo = match.geo.edge + 1;
+    const z = f.zone;
     this.wn = 0;
     for (const psi of LOBE) {
       const p = psi * Math.PI;
       this.wx[this.wn] = clamp(
         cx + nx * width * 0.5 * Math.cos(p) + tx * depth * 0.5 * Math.sin(p),
-        lo,
-        f.cols - lo,
+        z.x0 + lo,
+        z.x1 - lo,
       );
       this.wy[this.wn] = clamp(
         cy + ny * width * 0.5 * Math.cos(p) + ty * depth * 0.5 * Math.sin(p),
-        lo,
-        f.rows - lo,
+        z.y0 + lo,
+        z.y1 - lo,
       );
       this.wn++;
     }
@@ -412,8 +426,10 @@ export class TerritoryBrain implements Pilot {
   private findPrey(match: WilayahMatch, me: Runner, t: number): number | null {
     if (this.style.chase <= 0) return null;
     const u = match.geo.unit;
+    const bias = this.style.leaderBias;
+    const leader = bias > 0 ? leaderValue(match, me) : 0;
     let best: number | null = null;
-    let bestD = this.style.reach;
+    let bestScore = Number.POSITIVE_INFINITY;
     for (const q of match.all()) {
       if (q === me || !q.alive || q.trail.len < 4 || match.isProtected(q, t)) continue;
       const k = q.trail.nearestIndex(me.x, me.y, 2);
@@ -421,10 +437,16 @@ export class TerritoryBrain implements Pilot {
       const px = q.trail.xs[k]!;
       const py = q.trail.ys[k]!;
       const d = Math.hypot(px - me.x, py - me.y) / u;
-      // Only worth it if we get there before they can be home and safe.
+      // Only worth it if we get there before they can be home and safe; the leader is worth a
+      // longer run.
       const theirs = Math.hypot(px - q.x, py - q.y) / u;
-      if (d < bestD && d <= theirs + 6) {
-        bestD = d;
+      const isLeader = q.v === leader;
+      const reach = this.style.reach * (isLeader ? 1 + bias : 1);
+      const slack = 6 + (isLeader ? 4 * bias : 0);
+      if (d > reach || d > theirs + slack) continue;
+      const score = isLeader ? d / (1 + bias) : d;
+      if (score < bestScore) {
+        bestScore = score;
         best = q.id;
       }
     }
@@ -444,7 +466,7 @@ export class TerritoryBrain implements Pilot {
     }
     const px = q.trail.xs[k]!;
     const py = q.trail.ys[k]!;
-    if (Math.hypot(px - me.x, py - me.y) / u > this.style.reach + 8) {
+    if (Math.hypot(px - me.x, py - me.y) / u > this.style.reach * (1 + this.style.leaderBias) + 8) {
       this.flee();
       return;
     }
@@ -630,6 +652,20 @@ export class TerritoryBrain implements Pilot {
     }
     return stopAtHome ? -1 : horizon;
   }
+}
+
+/** Land value (slot + 1) of the runner holding the most land, 0 when that is `me` (or nobody holds any). */
+export function leaderValue(match: WilayahMatch, me: Runner): number {
+  let best = 0;
+  let cells = 0;
+  for (const q of match.all()) {
+    const c = match.cells(q);
+    if (c > cells) {
+      cells = c;
+      best = q.v;
+    }
+  }
+  return best === me.v ? 0 : best;
 }
 
 function clamp(v: number, lo: number, hi: number): number {

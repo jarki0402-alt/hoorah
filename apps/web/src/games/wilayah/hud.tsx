@@ -8,7 +8,9 @@ import type { Look } from '@hoorah/protocol';
 import { signal } from '@preact/signals';
 import { render } from 'preact';
 import { Avatar, Icon } from '../../shared/ui';
+import type { Level } from '../common/level';
 import { FIELD_H, FIELD_W, FIELD_X, FIELD_Y } from './layout';
+import type { Stage } from './logic';
 import { STR } from './strings';
 
 export interface BoardRow {
@@ -43,6 +45,8 @@ export type Overlay =
   | { kind: 'count'; value: number }
   | { kind: 'go' }
   | { kind: 'warning' }
+  /** A new stage of the round (Seru and Gila): "Makin cepat!", "Lantai menyempit!", "Babak penentu!". */
+  | { kind: 'stage'; stage: Exclude<Stage, 'warm'> }
   | { kind: 'timeUp'; title: string; sub: string; winners: Winner[] };
 
 export interface HudState {
@@ -52,6 +56,8 @@ export interface HudState {
   rows: BoardRow[];
   overlay: Overlay;
   hint: boolean;
+  /** Match level, shown as a chip beside the clock. */
+  level: Level;
 }
 
 export interface FeedLine {
@@ -67,6 +73,7 @@ export const INITIAL_HUD: HudState = {
   rows: [],
   overlay: { kind: 'none' },
   hint: false,
+  level: 'seru',
 };
 
 const FLOAT_POOL = 18;
@@ -185,6 +192,7 @@ function Clock({ hud }: { hud: Hud }) {
     >
       <Icon name="clock" size={24} stroke={2.6} />
       <span class="display">{s.timer}</span>
+      <b class={`wl-level is-${s.level}`}>{STR.levelChip[s.level]}</b>
     </div>
   );
 }
@@ -285,6 +293,13 @@ function OverlayView({ hud }: { hud: Hud }) {
       return (
         <div class="wl-center" style={center} key="warn">
           <div class="wl-warn display outline-text">{STR.warning}</div>
+        </div>
+      );
+    case 'stage':
+      return (
+        <div class="wl-center" style={center} key={`s${o.stage}`}>
+          <div class={`wl-stage display outline-text is-${o.stage}`}>{STR.stageTitle[o.stage]}</div>
+          <div class="wl-count-label">{STR.stageSub[o.stage]}</div>
         </div>
       );
     case 'timeUp':

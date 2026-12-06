@@ -10,6 +10,7 @@ import {
 } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
 import { seeded } from '../../shared/art/svg';
+import type { Level } from '../common/level';
 import { fieldSkills, Sensors, SnakeBrain } from './brain';
 import { type PadCommand, PadInputs, STALE_INPUT_MS } from './input';
 import { boxAspect, fitArena } from './layout';
@@ -18,7 +19,10 @@ import {
   ArenaMatch,
   arenaSize,
   DEFAULT_TUNING,
+  FINAL_CAP,
   insideArena,
+  LEVEL_RULES,
+  NEAR_GAP_MS,
   PELLET_AMBIENT,
   PELLET_DROP,
   PELLET_SHED,
@@ -28,7 +32,7 @@ import {
 } from './logic';
 import { buildResult, pickAwards, soloOutcome } from './results';
 import { formatClock } from './strings';
-import { padView, viewFor } from './views';
+import { alertFor, padView, viewFor } from './views';
 
 const STEP = 1000 / 60;
 const T = DEFAULT_TUNING;
@@ -56,7 +60,7 @@ function run(m: ArenaMatch, ms: number, events?: ArenaEvent[]): void {
 
 /** A match with `n` players, already in the play phase. */
 function playing(n: number, roundMs = 60_000): ArenaMatch {
-  const m = new ArenaMatch({ roundMs, aspect: 1.5, rnd: seeded(7) });
+  const m = new ArenaMatch({ roundMs, aspect: 1.5, rnd: seeded(7), level: 'santai' });
   m.setPlayers(Array.from({ length: n }, (_, i) => player(i + 1)));
   run(m, T.introMs + 3 * T.countMs + 50);
   expect(m.phase).toBe('play');
@@ -118,7 +122,7 @@ describe('setup', () => {
 
 describe('phases', () => {
   it('runs intro, a 3-2-1 countdown, the round, the podium and ends', () => {
-    const m = new ArenaMatch({ roundMs: 20_000, aspect: 1.5, rnd: seeded(3) });
+    const m = new ArenaMatch({ roundMs: 20_000, aspect: 1.5, rnd: seeded(3), level: 'santai' });
     m.setPlayers([player(1), player(2)]);
     const events: ArenaEvent[] = [];
     expect(m.phase).toBe('intro');
@@ -523,7 +527,7 @@ describe('phone views', () => {
   });
 
   it('shows the countdown before the start and the result at the end', () => {
-    const m = new ArenaMatch({ roundMs: 10_000, aspect: 1.5, rnd: seeded(5) });
+    const m = new ArenaMatch({ roundMs: 10_000, aspect: 1.5, rnd: seeded(5), level: 'santai' });
     m.setPlayers([player(1), player(2)]);
     run(m, T.introMs + 10);
     expect(viewFor(m, 1, 1, 2, null)).toMatchObject({ kind: 'countdown', value: '3' });
@@ -591,7 +595,7 @@ describe('computer snakes', () => {
   });
 
   it('survive, eat and grow on their own', () => {
-    const m = new ArenaMatch({ roundMs: 60_000, aspect: 1.5, rnd: seeded(11) });
+    const m = new ArenaMatch({ roundMs: 60_000, aspect: 1.5, rnd: seeded(11), level: 'santai' });
     m.setPlayers([-1, -2, -3, -4, -5].map((id) => player(id)));
     run(m, T.introMs + 3 * T.countMs + 50);
     const sensors = new Sensors();
@@ -610,5 +614,246 @@ describe('computer snakes', () => {
     expect(eaten).toBeGreaterThan(60);
     expect(best).toBeGreaterThan(T.baseLen + 15);
     expect(walls).toBeLessThanOrEqual(2);
+  });
+});
+
+/* ------------------------------------------------------------------ match levels (PRD 6.6) */
+
+/** A match on `level` with `n` players, already in the play phase. */
+function playingAt(level: Level, n: number, roundMs = 60_000): ArenaMatch {
+  const m = new ArenaMatch({ roundMs, aspect: 1.5, rnd: seeded(7), level });
+  m.setPlayers(Array.from({ length: n }, (_, i) => player(i + 1)));
+  run(m, T.introMs + 3 * T.countMs + 50);
+  expect(m.phase).toBe('play');
+  m.drainEvents();
+  return m;
+}
+
+describe('match levels', () => {
+  it('defaults to Seru and keeps Santai as the original game', () => {
+    expect(new ArenaMatch({ roundMs: 60_000, aspect: 1.5 }).difficulty).toBe('seru');
+    const m = playingAt('santai', 2);
+    expect(m.tuning.respawnMs).toBe(3000);
+    expect(m.tuning.protectMs).toBe(2000);
+    expect(m.tuning.burstShare).toBe(0.6);
+    const events: ArenaEvent[] = [];
+    run(m, 60_000, events);
+    expect(events.some((e) => e.type === 'stage')).toBe(false);
+    expect(m.fence).toBe(0);
+    expect(m.speedMul).toBe(1);
+    expect(m.finalStartMs()).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('makes a knock-out cost more on Seru and even more on Gila', () => {
+    const { santai, seru, gila } = LEVEL_RULES;
+    expect(seru.respawnMs).toBeGreaterThan(santai.respawnMs);
+    expect(gila.respawnMs).toBeGreaterThan(seru.respawnMs);
+    expect(gila.protectMs).toBeLessThan(seru.protectMs);
+    expect(gila.burstShare).toBeGreaterThan(seru.burstShare);
+    expect(gila.cpuBoost).toBeGreaterThan(seru.cpuBoost);
+  });
+
+  it('ramps a Seru round: warm-up, faster, closing fence, then the final stretch', () => {
+    const m = playingAt('seru', 2, 100_000);
+    const stages: { stage: string; at: number }[] = [];
+    let speedAfterRise = 0;
+    for (let t = 0; t < 99_000; t += STEP) {
+      m.update(STEP);
+      for (const e of m.drainEvents()) {
+        if (e.type === 'stage') stages.push({ stage: e.stage, at: m.now - m.playStart });
+      }
+      if (m.stage === 'rise' && !speedAfterRise) speedAfterRise = m.speedMul;
+    }
+    expect(stages.map((s) => s.stage)).toEqual(['rise', 'fence', 'final']);
+    expect(Math.abs(stages[0]!.at - 30_000)).toBeLessThan(50);
+    expect(Math.abs(stages[1]!.at - 45_000)).toBeLessThan(50);
+    expect(Math.abs(stages[2]!.at - 70_000)).toBeLessThan(50);
+    expect(speedAfterRise).toBe(1.08);
+    // The fence closes from 45% to 85% of the round, to a fifth of the shorter side.
+    expect(m.fenceAt(44_000)).toBe(0);
+    expect(m.fenceAt(65_000)).toBeGreaterThan(0);
+    expect(m.fenceAt(65_000)).toBeLessThan(m.fenceAt(85_000));
+    expect(m.fenceAt(85_000)).toBeCloseTo(0.2 * Math.min(m.width, m.height), 0);
+    expect(m.fenceAt(99_000)).toBe(m.fenceAt(85_000));
+  });
+
+  it('keeps the final stretch to at most a third of a short round', () => {
+    const m = playingAt('gila', 2, 60_000);
+    expect(m.finalStartMs()).toBe(60_000 * (1 - FINAL_CAP));
+    expect(m.stageFor(10_000)).toBe('warm');
+    expect(m.stageFor(15_000)).toBe('rise');
+    expect(m.stageFor(20_000)).toBe('fence');
+    expect(m.stageFor(40_000)).toBe('final');
+  });
+
+  it('knocks out a snake caught outside the closing fence and withers the seeds out there', () => {
+    const m = playingAt('gila', 2, 60_000);
+    run(m, 50_000);
+    const f = m.fence;
+    expect(f).toBeCloseTo(0.25 * Math.min(m.width, m.height), 0);
+    for (let i = 0; i < m.pellets.span; i++) {
+      if (m.pellets.kind[i] === 0) continue;
+      expect(insideArena(m.pellets.x[i]!, m.pellets.y[i]!, m.width, m.height, m.corner, f)).toBe(true);
+    }
+    expect(m.pellets.ambient).toBeGreaterThan(0);
+    expect(m.ambientTarget()).toBeLessThan(Math.round((m.width * m.height) / T.pelletArea));
+    m.placeAt(1, f * 0.5, m.height / 2, 0);
+    const events: ArenaEvent[] = [];
+    run(m, 50, events);
+    expect(events.find((e) => e.type === 'ko' && e.id === 1)).toMatchObject({ cause: 'wall' });
+  });
+
+  it('keeps a snake knocked out in the final stretch out until the whistle', () => {
+    const m = playingAt('seru', 2, 60_000);
+    // The final stretch starts at 39 s; the crash lands just after.
+    run(m, 38_850 - (m.now - m.playStart));
+    m.placeAt(1, 300, 330, 0);
+    m.placeAt(2, 360, 420, Math.PI / 2);
+    m.pellets.clear();
+    const events: ArenaEvent[] = [];
+    run(m, 600, events);
+    const a = m.snake(1)!;
+    expect(m.stage).toBe('final');
+    expect(a.alive).toBe(false);
+    expect(a.out).toBe(true);
+    expect(events.some((e) => e.type === 'out' && e.id === 1)).toBe(true);
+    run(m, 8000);
+    expect(a.alive).toBe(false);
+    expect(m.respawnLeft(a)).toBe(0);
+    const view = viewFor(m, 1, 2, 2, null);
+    expect(view).toMatchObject({ kind: 'pad', locked: true, title: 'Gugur!' });
+  });
+
+  it('pays a bounty for knocking out the crowned leader (Seru)', () => {
+    const m = playingAt('seru', 2);
+    m.placeAt(1, 300, 330, 0);
+    m.placeAt(2, 360, 420, Math.PI / 2);
+    m.pellets.clear();
+    const a = m.snake(1)!;
+    const b = m.snake(2)!;
+    a.len = 100;
+    const events: ArenaEvent[] = [];
+    run(m, 600, events);
+    expect(a.alive).toBe(false);
+    const crown = events.find((e) => e.type === 'crown');
+    expect(crown).toMatchObject({ id: 2, victim: 1 });
+    expect(b.len).toBeCloseTo(T.baseLen + 100 * LEVEL_RULES.seru.bounty, 0);
+    expect(crown?.type === 'crown' ? crown.gain : 0).toBe(
+      m.shown(T.baseLen + 100 * LEVEL_RULES.seru.bounty) - m.shown(T.baseLen),
+    );
+    expect(alertFor(m, b)?.title).toContain('MAHKOTA');
+  });
+
+  it('pays no bounty on Santai', () => {
+    const m = playingAt('santai', 2);
+    m.placeAt(1, 300, 330, 0);
+    m.placeAt(2, 360, 420, Math.PI / 2);
+    m.snake(1)!.len = 100;
+    const events: ArenaEvent[] = [];
+    run(m, 600, events);
+    expect(m.snake(1)!.alive).toBe(false);
+    expect(events.some((e) => e.type === 'crown')).toBe(false);
+  });
+
+  it('calls a knock-out streak and resets it when the hunter falls', () => {
+    const m = playingAt('santai', 3);
+    m.placeAt(2, 360, 420, Math.PI / 2);
+    m.placeAt(1, 300, 330, 0);
+    m.placeAt(3, 420, 330, Math.PI);
+    m.pellets.clear();
+    const events: ArenaEvent[] = [];
+    run(m, 600, events);
+    const b = m.snake(2)!;
+    expect(b.kos).toBe(2);
+    expect(events.find((e) => e.type === 'streak')).toMatchObject({ id: 2, count: 2 });
+    expect(b.bestStreak).toBe(2);
+    expect(alertFor(m, b)?.title).toBe('2 KO BERUNTUN!');
+    m.placeAt(2, 20, 300, Math.PI);
+    run(m, 100);
+    expect(b.alive).toBe(false);
+    expect(b.streak).toBe(0);
+    expect(b.bestStreak).toBe(2);
+  });
+
+  it('reports a near miss once, and not for a real hit', () => {
+    const m = playingAt('santai', 2);
+    const thr = T.radius * 2 - 1.5;
+    m.placeAt(2, 600, 300, 0);
+    m.placeAt(1, 520, 300 + thr + 3, 0);
+    m.pellets.clear();
+    const events: ArenaEvent[] = [];
+    run(m, 1000, events);
+    const near = events.filter((e) => e.type === 'near');
+    expect(near).toHaveLength(1);
+    expect(near[0]).toMatchObject({ id: 1 });
+    expect(m.snake(1)!.alive).toBe(true);
+    expect(NEAR_GAP_MS).toBeGreaterThan(1000);
+
+    const hit = playingAt('santai', 2);
+    hit.placeAt(2, 600, 300, 0);
+    hit.placeAt(1, 520, 300 + thr - 3, 0);
+    hit.pellets.clear();
+    const got: ArenaEvent[] = [];
+    run(hit, 300, got);
+    expect(hit.snake(1)!.alive).toBe(false);
+    expect(got.some((e) => e.type === 'near')).toBe(false);
+  });
+
+  it('shows a near miss on that phone only', () => {
+    const m = playingAt('santai', 2);
+    const thr = T.radius * 2 - 1.5;
+    m.placeAt(2, 600, 300, 0);
+    m.placeAt(1, 520, 300 + thr + 3, 0);
+    m.pellets.clear();
+    run(m, 200);
+    expect(alertFor(m, m.snake(1)!)?.title).toBe('NYARIS!');
+    expect(alertFor(m, m.snake(2)!)).toBeNull();
+  });
+
+  it('warns a phone whose head is near the closing fence, and announces a new stage', () => {
+    const m = playingAt('gila', 2, 60_000);
+    run(m, 12_100 - (m.now - m.playStart));
+    expect(m.stage).toBe('rise');
+    const s = m.snake(1)!;
+    m.placeAt(1, m.width / 2, m.height / 2, 0);
+    s.cue = null;
+    expect(alertFor(m, s)?.title).toBe('MAKIN CEPAT!');
+    run(m, 22_000);
+    expect(m.fence).toBeGreaterThan(20);
+    m.placeAt(1, m.width / 2, m.fence + s.radius + 30, 0);
+    s.cue = null;
+    expect(alertFor(m, s)?.title).toBe('PAGAR DEKAT!');
+    m.placeAt(1, m.width / 2, m.height / 2, 0);
+    expect(alertFor(m, s)).toBeNull();
+  });
+});
+
+describe('computer snakes on Gila', () => {
+  it('survive the closing fence, eat and grow', () => {
+    const m = new ArenaMatch({ roundMs: 60_000, aspect: 1.5, rnd: seeded(11), level: 'gila' });
+    m.setPlayers([-1, -2, -3, -4, -5].map((id) => player(id)));
+    run(m, T.introMs + 3 * T.countMs + 50);
+    const sensors = new Sensors();
+    const brains = new Map(
+      m.field().map((s, i) => [s.id, new SnakeBrain(0.85, seeded(100 + i), LEVEL_RULES.gila.hunt)]),
+    );
+    let walls = 0;
+    let kos = 0;
+    for (let t = 0; t < 59_000; t += STEP) {
+      for (const [id, brain] of brains) {
+        const cmd = brain.update(m, m.snake(id)!, sensors);
+        m.setInput(id, cmd.turn, cmd.boost);
+      }
+      m.update(STEP);
+      for (const e of m.drainEvents()) {
+        if (e.type === 'ko' && e.cause === 'wall') walls++;
+        if (e.type === 'ko') kos++;
+      }
+    }
+    const eaten = m.field().reduce((n, s) => n + s.eaten, 0);
+    expect(m.fence).toBeGreaterThan(100);
+    expect(eaten).toBeGreaterThan(60);
+    expect(kos).toBeGreaterThan(0);
+    expect(walls).toBeLessThanOrEqual(4);
   });
 });

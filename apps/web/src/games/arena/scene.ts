@@ -130,6 +130,8 @@ export interface StageModel {
   readonly width: number;
   readonly height: number;
   readonly corner: number;
+  /** How far the fence has closed in from every edge (world units); 0: not at all. */
+  readonly fence: number;
   readonly pellets: StagePellets;
   /** Every snake ever seated, in a stable order (append only: the order picks each snake's layer). */
   readonly all: readonly StageSnake[];
@@ -169,6 +171,9 @@ export class ArenaScene extends Phaser.Scene {
   private bulbLayer!: Phaser.GameObjects.Layer;
   private bulbs: Bulb[] = [];
   private glowLayer!: Phaser.GameObjects.Layer;
+  private fenceLayer!: Phaser.GameObjects.Layer;
+  private fenceGfx!: Phaser.GameObjects.Graphics;
+  private drawnFence = -1;
   private seedLayer!: Phaser.GameObjects.Layer;
   private snakeLayers: Phaser.GameObjects.Layer[] = [];
   private fxLayer!: Phaser.GameObjects.Layer;
@@ -208,10 +213,13 @@ export class ArenaScene extends Phaser.Scene {
 
     this.bulbLayer = this.add.layer().setDepth(-5);
     this.glowLayer = this.add.layer().setDepth(0);
+    this.fenceLayer = this.add.layer().setDepth(0.5);
+    this.fenceGfx = this.make.graphics({}, false);
+    this.fenceLayer.add(this.fenceGfx);
     this.seedLayer = this.add.layer().setDepth(1);
     for (let i = 0; i < 16; i++) this.snakeLayers.push(this.add.layer().setDepth(10 + i));
     this.fxLayer = this.add.layer().setDepth(40);
-    main.ignore([this.glowLayer, this.seedLayer, this.fxLayer, ...this.snakeLayers]);
+    main.ignore([this.glowLayer, this.fenceLayer, this.seedLayer, this.fxLayer, ...this.snakeLayers]);
     this.arenaCam.ignore(this.bulbLayer);
 
     this.sparks = this.add.particles(0, 0, ATLAS_KEY, {
@@ -429,11 +437,33 @@ export class ArenaScene extends Phaser.Scene {
     if (!m) return;
     this.syncWorld();
     const now = m.now;
+    this.renderFence(m);
     this.renderPellets(m, now);
     this.renderSnakes(m, now);
     this.renderRings(now);
     this.renderBulbs(now);
     this.atlas.flush();
+  }
+
+  /** The closing fence: the ground outside it darkened, a red line along it (Seru and Gila). */
+  private renderFence(m: StageModel): void {
+    const f = Math.round(m.fence);
+    if (f === this.drawnFence) return;
+    this.drawnFence = f;
+    const g = this.fenceGfx;
+    g.clear();
+    if (f <= 0) return;
+    const W = m.width;
+    const H = m.height;
+    g.fillStyle(0x050d09, 0.62);
+    g.fillRect(0, 0, W, f);
+    g.fillRect(0, H - f, W, f);
+    g.fillRect(0, f, f, H - 2 * f);
+    g.fillRect(W - f, f, f, H - 2 * f);
+    const r = Math.max(0, m.corner - f);
+    g.lineStyle(6, 0xff6f5d, 0.95);
+    if (r >= 1) g.strokeRoundedRect(f, f, W - 2 * f, H - 2 * f, r);
+    else g.strokeRect(f, f, W - 2 * f, H - 2 * f);
   }
 
   private renderBulbs(now: number): void {

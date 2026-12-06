@@ -18,6 +18,7 @@ import {
   clockAt,
   type EventEntry,
   FLAG,
+  levelOf,
   MirrorTimeline,
   type PlayerRow,
   type Posed,
@@ -114,7 +115,7 @@ export class TaliReplica {
 
   /** The local match for the Host's course, on the Host's section. */
   private ensureMatch(s: TaliMirror): TaliMatch {
-    const key = `${s.ro}:${s.sd}:${s.sn}`;
+    const key = `${s.ro}:${s.sd}:${s.sn}:${s.lv}`;
     let m = this.match;
     if (!m || key !== this.matchKey) {
       m = new TaliMatch({
@@ -123,6 +124,7 @@ export class TaliReplica {
         sections: s.sn,
         seed: s.sd,
         aspect: this.scene.stage.aspect,
+        level: levelOf(s),
       });
       this.match = m;
       this.matchKey = key;
@@ -205,6 +207,25 @@ export class TaliReplica {
       rope.bend[i] = A && B ? edgeBetween(m.sim, A, B) : null;
     }
     if (p.snap) this.scene.rope.reset();
+    this.applyCracks(m, s);
+  }
+
+  /** Fragile planks shake and drop as on the Host; a plank no longer listed rises back. */
+  private applyCracks(m: TaliMatch, s: TaliMirror): void {
+    for (const i of m.section.planks) {
+      const solid = m.sim.solids[i];
+      if (!solid) continue;
+      const row = s.cr.find((r) => r[0] === i);
+      if (row) {
+        solid.state = row[1] === 1 ? 'warn' : 'gone';
+        solid.since = row[2];
+        solid.until = row[3];
+      } else if (solid.state !== 'solid') {
+        solid.state = 'solid';
+        solid.since = m.sim.t;
+        solid.until = Number.POSITIVE_INFINITY;
+      }
+    }
   }
 
   private fire(m: TaliMatch, gameT: number): void {

@@ -9,7 +9,9 @@ import { signal } from '@preact/signals';
 import { render } from 'preact';
 import { memo } from 'preact/compat';
 import { Avatar, Icon } from '../../shared/ui';
+import type { Level } from '../common/level';
 import type { Rect } from './layout';
+import type { Stage } from './logic';
 import { STR } from './strings';
 
 export interface BoardRow {
@@ -42,6 +44,8 @@ export type Overlay =
   | { kind: 'count'; value: number }
   | { kind: 'go' }
   | { kind: 'warning' }
+  /** A new stretch of the round (Seru and Gila). */
+  | { kind: 'stage'; stage: Exclude<Stage, 'warm'> }
   | { kind: 'final'; value: number }
   | { kind: 'timeUp' }
   | { kind: 'podium'; title: string; sub: string; places: PodiumPlace[] };
@@ -53,6 +57,8 @@ export interface HudState {
   overlay: Overlay;
   panel: Rect;
   arena: Rect;
+  /** Match level, shown as a chip beside the title. */
+  level: Level;
 }
 
 export interface FeedLine {
@@ -81,6 +87,7 @@ const INITIAL: HudState = {
   overlay: { kind: 'none' },
   panel: { x: 1002, y: 22, w: 256, h: 676 },
   arena: { x: 40, y: 40, w: 940, h: 640 },
+  level: 'seru',
 };
 
 interface TagEl {
@@ -241,6 +248,7 @@ function Panel({ hud }: { hud: Hud }) {
       <div class="ua-brand">
         <span class="ua-brand-dot" />
         {STR.gameTitle}
+        <b class={`ua-level is-${s.level}`}>{STR.levelChip[s.level]}</b>
       </div>
       <div class={`ua-clock${s.urgent ? ' urgent' : ''}`}>
         <div class="ua-clock-label">{STR.timeLabel}</div>
@@ -340,6 +348,15 @@ function OverlayView({ hud }: { hud: Hud }) {
       return (
         <div class="ua-overlay ua-top" style={box}>
           <div class="display outline-text ua-warn">{STR.warning}</div>
+        </div>
+      );
+    case 'stage':
+      return (
+        <div class="ua-overlay ua-top" style={box}>
+          <div class={`display outline-text ua-warn ua-stage is-${o.stage}`} key={o.stage}>
+            {STR.stageTitle[o.stage]}
+          </div>
+          <div class="ua-pill ua-stage-sub">{STR.stageSub[o.stage]}</div>
         </div>
       );
     case 'final':

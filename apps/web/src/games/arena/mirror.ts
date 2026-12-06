@@ -13,7 +13,8 @@
  *   stretch left out heals by itself;
  * - seeds go as numbered changes (added, eaten by whom, faded), repeated for a while so one lost
  *   packet loses nothing, plus bands of `PELLET_BAND` slots in full on the same kind of cycle;
- * - heads, standings and the HUD go in every packet; effect events are numbered and repeated.
+ * - heads, standings and the HUD go in every packet; effect events are numbered and repeated;
+ * - the match level, the stretch of the round and the closing fence go in every packet.
  * Numbers inside the coded strings are base64 digits of 5 bits each (6th bit: more digits
  * follow), and every packet stays under `PACKET_MAX` characters of JSON.
  *
@@ -24,6 +25,7 @@
  */
 import { type Look, parseLook } from '@hoorah/protocol';
 import { isCpu } from '../common/cpu';
+import { LEVELS, type Level } from '../common/level';
 import { GO_MS } from './effects';
 import type { BoardRow, HudState, Overlay, PodiumPlace } from './hud';
 import type { Rect } from './layout';
@@ -39,6 +41,8 @@ import {
   type Phase,
   SEED_COLORS,
   type Snake,
+  STAGES,
+  type Stage,
   wrapAngle,
 } from './logic';
 import { PlayoutClock, sinceStamp } from './playout';
@@ -83,6 +87,13 @@ const VALUE_MAX = 12;
 
 const PHASES: readonly Phase[] = ['intro', 'countdown', 'play', 'over', 'podium', 'done'];
 const CAUSES: readonly KoCause[] = ['body', 'head', 'wall'];
+/** Fence inset steps per world unit. */
+const FENCE_Q = 10;
+/** Largest knock-out streak and crown bounty accepted. */
+const STREAK_MAX = 99;
+const GAIN_MAX = 20_000;
+type RampStage = Exclude<Stage, 'warm'>;
+const isRamp = (v: Stage | undefined): v is RampStage => v !== undefined && v !== 'warm';
 const NAME_MAX = 40;
 const TEXT_MAX = 200;
 const COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
@@ -231,31 +242,41 @@ export type SnakeRow = [
   number,
 ];
 
-/** Effect events: spawn (first: 1), knock-out (by null: nobody), removed, new leader, warning. */
+/**
+ * Effect events: spawn (first: 1), knock-out (by null: nobody), removed, new leader, warning,
+ * new stage (index in STAGES), near miss (at x, y), knock-out streak, crown bounty (hunter,
+ * victim, gain) and out until the whistle.
+ */
 export type EventRow =
   | [number, 's', number, number, number, number]
   | [number, 'k', number, number | null, KoCause, number, number, number]
   | [number, 'r', number]
   | [number, 'l', number]
-  | [number, 'w'];
+  | [number, 'w']
+  | [number, 'g', number]
+  | [number, 'n', number, number, number]
+  | [number, 'b', number, number]
+  | [number, 'm', number, number, number]
+  | [number, 'o', number];
 
 /** Podium place: id, rank, shown length, knock-outs. */
 export type PlaceRow = [number, number, number, number];
 
-/** Overlay: none, intro, count, go, warning, final seconds, time up, podium. */
+/** Overlay: none, intro, count, go, warning, new stage (index in STAGES), final seconds, time up, podium. */
 export type OverlayRow =
   | ['n']
   | ['i']
   | ['c', number]
   | ['g']
   | ['w']
+  | ['st', number]
   | ['f', number]
   | ['u']
   | ['p', string, string, PlaceRow[]];
 
 /** Compact wire shape (short keys: it crosses the network about 16 times a second). */
 export interface ArenaMirror {
-  v: 1;
+  v: 2;
   /** The Host's match (a new number when the Host starts again). */
   e: number;
   /** Server ms the state was made. */
@@ -264,6 +285,10 @@ export interface ArenaMirror {
   w: number;
   h: number;
   cr: number;
+  /** Match level (index in LEVELS), stretch of the round (index in STAGES), fence inset (tenths of a unit). */
+  lv: number;
+  sg: number;
+  fe: number;
   ph: Phase;
   /** Round clock ms left; ms until play starts (intro and countdown); ms of play so far. */
   left: number;
@@ -326,6 +351,8 @@ function overlayRow(o: Overlay): OverlayRow {
       return ['g'];
     case 'warning':
       return ['w'];
+    case 'stage':
+      return ['st', STAGES.indexOf(o.stage)];
     case 'final':
       return ['f', o.value];
     case 'timeUp':
@@ -367,12 +394,15 @@ export function toMirror(src: MirrorSource, part: FeedPart, epoch: number): Aren
   const m = src.match;
   const order = m.order();
   return {
-    v: 1,
+    v: 2,
     e: epoch,
     t: Math.round(src.server),
     w: m.width,
     h: m.height,
     cr: m.corner,
+    lv: LEVELS.indexOf(m.difficulty),
+    sg: STAGES.indexOf(m.stage),
+    fe: r1(m.fence * FENCE_Q),
     ph: m.phase,
     left: Math.round(m.timeLeft()),
     go: Math.round(m.startsIn()),
@@ -455,6 +485,21 @@ export class MirrorFeed {
         break;
       case 'warning':
         row = [n, 'w'];
+        break;
+      case 'stage':
+        row = [n, 'g', STAGES.indexOf(e.stage)];
+        break;
+      case 'near':
+        row = [n, 'n', e.id, r1(e.x), r1(e.y)];
+        break;
+      case 'streak':
+        row = [n, 'b', e.id, Math.min(STREAK_MAX, e.count)];
+        break;
+      case 'crown':
+        row = [n, 'm', e.id, e.victim, Math.max(0, Math.min(GAIN_MAX, Math.round(e.gain)))];
+        break;
+      case 'out':
+        row = [n, 'o', e.id];
         break;
       default:
         break;
@@ -723,7 +768,12 @@ export type MirrorEvent =
     }
   | { n: number; type: 'removed'; id: number }
   | { n: number; type: 'lead'; id: number }
-  | { n: number; type: 'warning' };
+  | { n: number; type: 'warning' }
+  | { n: number; type: 'stage'; stage: RampStage }
+  | { n: number; type: 'near'; id: number; x: number; y: number }
+  | { n: number; type: 'streak'; id: number; count: number }
+  | { n: number; type: 'crown'; id: number; victim: number; gain: number }
+  | { n: number; type: 'out'; id: number };
 
 export type MirrorOverlay =
   | { kind: 'none' }
@@ -731,6 +781,7 @@ export type MirrorOverlay =
   | { kind: 'count'; value: number }
   | { kind: 'go' }
   | { kind: 'warning' }
+  | { kind: 'stage'; stage: RampStage }
   | { kind: 'final'; value: number }
   | { kind: 'timeUp' }
   | {
@@ -747,6 +798,10 @@ export interface MirrorState {
   width: number;
   height: number;
   corner: number;
+  level: Level;
+  stage: Stage;
+  /** Fence inset (world units). */
+  fence: number;
   phase: Phase;
   left: number;
   /** Ms until play starts (intro and countdown, else 0) and ms of play so far. */
@@ -801,6 +856,10 @@ function parseOverlay(v: unknown): MirrorOverlay | null {
       return { kind: 'warning' };
     case 'u':
       return { kind: 'timeUp' };
+    case 'st': {
+      const stage = isNat(a) ? STAGES[a] : undefined;
+      return v.length === 2 && isRamp(stage) ? { kind: 'stage', stage } : null;
+    }
     case 'c':
       return isNat(a) && a <= 9 ? { kind: 'count', value: a } : null;
     case 'f':
@@ -836,9 +895,33 @@ function parseEvent(v: unknown, box: Box): MirrorEvent | null {
   if (!isNat(n)) return null;
   const kind = row[1];
   if (kind === 'w') return row.length === 2 ? { n, type: 'warning' } : null;
+  if (kind === 'g') {
+    const stage = isNat(row[2]) ? STAGES[row[2]] : undefined;
+    return row.length === 3 && isRamp(stage) ? { n, type: 'stage', stage } : null;
+  }
   const id = row[2];
   if (!isId(id)) return null;
   switch (kind) {
+    case 'n': {
+      const [, , , x, y] = row;
+      return row.length === 5 && inBox(x, y, box)
+        ? { n, type: 'near', id, x: x as number, y: y as number }
+        : null;
+    }
+    case 'b': {
+      const count = row[3];
+      return row.length === 4 && isNat(count) && count >= 2 && count <= STREAK_MAX
+        ? { n, type: 'streak', id, count }
+        : null;
+    }
+    case 'm': {
+      const [, , , victim, gain] = row;
+      return row.length === 5 && isId(victim) && isNat(gain) && gain <= GAIN_MAX
+        ? { n, type: 'crown', id, victim, gain }
+        : null;
+    }
+    case 'o':
+      return row.length === 3 ? { n, type: 'out', id } : null;
     case 's': {
       const [, , , x, y, first] = row;
       if (row.length !== 6 || !inBox(x, y, box) || (first !== 0 && first !== 1)) return null;
@@ -962,13 +1045,16 @@ function decodeSeedBand(
 
 /** Validates and decodes a published state from the network; null if anything is off. */
 export function applyMirror(json: unknown): MirrorState | null {
-  if (!isObj(json) || json.v !== 1) return null;
+  if (!isObj(json) || json.v !== 2) return null;
   const j = json;
   if (!isNat(j.e) || !isNum(j.t) || !oneOf(PHASES, j.ph)) return null;
   const w = j.w;
   const h = j.h;
   if (!isNum(w) || !isNum(h) || w < 100 || h < 100 || w > MAX_DIM || h > MAX_DIM) return null;
   if (!isNum(j.cr) || j.cr < 0 || j.cr > Math.min(w, h) / 2) return null;
+  const level = isNat(j.lv) ? LEVELS[j.lv] : undefined;
+  const stage = isNat(j.sg) ? STAGES[j.sg] : undefined;
+  if (!level || !stage || !isNat(j.fe) || j.fe > (Math.min(w, h) / 2) * FENCE_Q) return null;
   if (!isNat(j.left) || j.left > ROUND_MAX_MS || !isNat(j.go) || j.go > GO_MAX_MS) return null;
   if (!isNat(j.el) || j.el > ROUND_MAX_MS || !isBool(j.hold) || !isNat(j.pn) || !isNat(j.en)) return null;
   if (!(j.lead === null || isId(j.lead))) return null;
@@ -1027,6 +1113,9 @@ export function applyMirror(json: unknown): MirrorState | null {
     width: w,
     height: h,
     corner: j.cr,
+    level,
+    stage,
+    fence: j.fe / FENCE_Q,
     phase: j.ph,
     left: j.left,
     goIn: j.go,
@@ -1197,7 +1286,8 @@ export function mirrorClocks(s: MirrorState, now: number): Clocks {
     if (s.elapsed + run < GO_MS) return { left, urgent, overlay: { kind: 'go' } };
     if (left <= 5000)
       return { left, urgent, overlay: { kind: 'final', value: Math.max(1, Math.ceil(left / 1000)) } };
-    return { left, urgent, overlay: s.overlay.kind === 'warning' ? s.overlay : { kind: 'none' } };
+    const keep = s.overlay.kind === 'warning' || s.overlay.kind === 'stage';
+    return { left, urgent, overlay: keep ? s.overlay : { kind: 'none' } };
   }
   return { left: s.left, urgent: false, overlay: null };
 }
@@ -1236,5 +1326,13 @@ export function mirrorHud(s: MirrorState, clocks: Clocks, panel: Rect, arena: Re
     }
     overlay = { kind: 'podium', title: o.title, sub: o.sub, places };
   } else overlay = o;
-  return { timer: formatClock(clocks.left), urgent: clocks.urgent, rows, overlay, panel, arena };
+  return {
+    timer: formatClock(clocks.left),
+    urgent: clocks.urgent,
+    rows,
+    overlay,
+    panel,
+    arena,
+    level: s.level,
+  };
 }

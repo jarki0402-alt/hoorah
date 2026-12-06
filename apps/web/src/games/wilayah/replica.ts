@@ -9,7 +9,8 @@
 import type { HoorahGame } from '@hoorah/sdk';
 import type * as Phaser from 'phaser';
 import { celebrate } from '../../shared/confetti';
-import { FEED_BIG_PCT, gainFloatSize, OUT_RED, outFeedLine } from './director';
+import { FEED_BIG_PCT, gainFloatSize, NEAR_YELLOW, OUT_RED, outFeedLine } from './director';
+import type { Zone } from './field';
 import type { Hud } from './hud';
 import type { Phase } from './logic';
 import {
@@ -47,10 +48,13 @@ class MirrorStage implements StageModel {
   readonly geo: StageModel['geo'];
   readonly list: RunnerView[] = [];
   readonly byId = new Map<number, RunnerView>();
+  /** The Host's open zone at the playback point. */
+  readonly zone: Zone;
 
   constructor(grid: MirrorGrid, unit: number) {
     this.field = { cols: grid.cols, rows: grid.rows, size: grid.cols * grid.rows, owner: grid.owner };
     this.geo = { unit };
+    this.zone = { x0: 0, y0: 0, x1: grid.cols, y1: grid.rows };
   }
 
   all(): readonly StageRunner[] {
@@ -156,6 +160,7 @@ export class WilayahReplica {
       this.scene.paint(changes.cleared, now, 'plain');
       this.scene.paint(changes.fixed, now, 'instant');
     }
+    Object.assign(this.stage.zone, s.zone);
     this.playEvents(s, now);
   }
 
@@ -212,6 +217,13 @@ export class WilayahReplica {
       }
       case 'spawn':
         if (r) this.scene.onEvent({ type: 'spawn', id: e.id, cells: [], x: e.x, y: e.y, first: false }, now);
+        return;
+      case 'close':
+        this.scene.toWorld(e.x, e.y, this.at);
+        this.hud.float(STR.nearFloat, this.at.x, this.at.y - 26, NEAR_YELLOW, 30, 40);
+        return;
+      case 'streak':
+        if (r) this.hud.pushFeed(STR.feedStreak(r.name, e.count), r.color);
         return;
     }
   }

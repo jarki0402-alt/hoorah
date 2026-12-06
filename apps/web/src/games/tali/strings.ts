@@ -1,6 +1,7 @@
 /**
  * Every player-facing text of Satu Tali (Indonesian, no em dash). Code and identifiers stay English.
  */
+import type { Level } from '../common/level';
 import type { RouteId, SegmentKind } from './course';
 
 /** Seconds as m:ss. */
@@ -32,13 +33,16 @@ export const STR = {
     climb: 'Dinding panjat',
     beam: 'Titian sempit',
     lift: 'Lift naik',
+    rapuh: 'Papan rapuh',
   } satisfies Record<SegmentKind, string>,
-  levelName: ['Pemanasan', 'Makin tinggi', 'Puncak'] as const,
+  levelName: ['Pemanasan', 'Makin tinggi', 'Puncak', 'Puncak gila'] as const,
+  levelChip: { santai: 'SANTAI', seru: 'SERU', gila: 'GILA' } satisfies Record<Level, string>,
+  finalLevel: (name: string) => `${name} · Bagian penentu`,
 
   sectionOf: (no: number, total: number) => `Bagian ${no + 1}/${total}`,
   sectionLong: (no: number, total: number) => `Bagian ${no + 1} dari ${total}`,
-  brand: (route: RouteId, no: number, total: number) =>
-    `${STR.routes[route].name} · bagian ${no + 1}/${total}`,
+  brand: (route: RouteId, no: number, total: number, level: Level) =>
+    `${STR.routes[route].name} · bagian ${no + 1}/${total} · ${STR.levelChip[level]}`,
 
   /* Route picker */
   pickEyebrow: 'Satu Tali',
@@ -54,6 +58,8 @@ export const STR = {
   /* Intro card */
   introGoal: 'Semua berdiri di bendera untuk lanjut',
   introAhead: 'Rintangan di bagian ini',
+  ruleNoSave: 'Tanpa titik simpan: satu jatuh, ulang dari awal bagian',
+  rulePlanks: 'Papan rapuh: satu orang per papan, yang lain tahan tali',
   howStick: 'Joystick',
   howStickSub: 'jalan, tali menarik yang tertinggal',
   howJump: 'LOMPAT',
@@ -73,6 +79,11 @@ export const STR = {
   catchFloat: 'Ditangkap!',
   climbFloat: 'Sampai atas!',
   saveFloat: 'Simpan!',
+  crackFloat: 'Retak!',
+  nyarisFloat: 'NYARIS!',
+  crackToast: 'Papan retak! Satu-satu menyeberang',
+  nyarisToast: 'Nyaris! Papan jatuh tepat setelah kalian lewat',
+  finalToast: 'Bagian penentu! Bawa tim sampai puncak',
   sweepFloat: 'Awas palang!',
   catchToast: (name: string, by: readonly string[]) =>
     by.length > 0 ? `Ditangkap! ${names(by)} menahan ${name}` : `Ditangkap! ${name} tertahan tali`,
@@ -100,6 +111,9 @@ export const STR = {
   timeoutSub: 'Tim dipindah ke bagian berikutnya',
   flagTime: (t: string) => `Waktu ${t}`,
   flagWipes: (n: number) => (n === 0 ? 'Tanpa jatuh' : `Jatuh ${n} kali`),
+  flagStreak: (n: number) => `${n} bagian beruntun tanpa jatuh`,
+  nearTime: (s: number) => `Hampir 3 bintang, kurang ${s} dtk`,
+  nearWipe: 'Hampir 3 bintang, cuma jatuh sekali',
   flagNext: (s: number) => `Bagian berikutnya dalam ${Math.max(0, Math.ceil(s))}`,
   flagLast: 'Menuju hasil...',
   starsOf: (n: number, max: number) => `${n}/${max} bintang`,
@@ -125,6 +139,8 @@ export const STR = {
   hangBody: 'Ketuk PANJAT untuk naik tali',
   caughtTitle: 'Ditangkap!',
   caughtBody: (by: readonly string[]) => (by.length > 0 ? `${names(by)} menahanmu` : 'Tali menahanmu'),
+  crackTitle: 'Papan retak!',
+  crackBody: 'Cepat pindah, papan ini cuma kuat satu orang',
   ledgeTitle: 'Bergelantung!',
   ledgeBody: 'Ketuk NAIK untuk naik ke atas',
   sackTitle: 'Karung tergantung',

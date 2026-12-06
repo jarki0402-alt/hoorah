@@ -6,16 +6,29 @@
  * remembered skill rises). With two or more people there are none, but a brain keeps a dropped
  * phone's runner safe at home until the phone is back. Brains steer exactly like a phone's
  * joystick: a target angle every step, under the same turn-rate limit.
+ *
+ * Match level (`settings.level`): the level's rules go to the match; solo opponents get its skill
+ * boost and gang up on the leader on Seru and Gila. Stage changes show on the main screen, play a
+ * sting and raise the music.
  */
 import { FRUITS, PERSON_IDS, PLAYER_COLORS, type PlayerInfo, type RelayedInput } from '@hoorah/protocol';
 import type { GameResult, HoorahGame } from '@hoorah/sdk';
 import type * as Phaser from 'phaser';
 import { celebrate } from '../../shared/confetti';
 import { bySkill, cpuSkill, isCpu, reportSoloResult, soloOpponents } from '../common/cpu';
+import { levelFrom } from '../common/level';
 import { fieldSkills, styleFor, TAKEOVER_STYLE, TerritoryBrain } from './brain';
 import { GameClock } from './clock';
 import type { BoardRow, Hud, HudState, Overlay } from './hud';
-import { type MatchEvent, type OutCause, parseMinutes, type Runner, WilayahMatch } from './logic';
+import {
+  LEVEL_RULES,
+  type MatchEvent,
+  type OutCause,
+  parseMinutes,
+  type Runner,
+  type Stage,
+  WilayahMatch,
+} from './logic';
 import { MIRROR_MS, MirrorFeed } from './mirror';
 import { buildResult, soloOutcome } from './results';
 import type { WilayahScene } from './scene';
@@ -32,6 +45,9 @@ const CAPTURE_SFX_MS = 150;
 /** A loop shorter than this (units) is a dip along the own border: no sound, no buzz. */
 const QUIET_LOOP = 3;
 const OUT_SFX_MS = 120;
+/** A new stage's banner stays on the main screen this long. */
+export const STAGE_MS = 1900;
+export const NEAR_YELLOW = '#FFC928';
 /** Captures smaller than this share (%) get no pop-up. */
 const FLOAT_MIN_PCT = 0.25;
 export const FEED_BIG_PCT = 5;
@@ -55,7 +71,14 @@ export function outFeedLine(
       return { text: STR.feedSelf(victim.name), color: victim.color };
     case 'crash':
       return { text: STR.feedCrash(victim.name), color: victim.color };
+    case 'zone':
+      return { text: STR.feedZone(victim.name), color: victim.color };
   }
+}
+
+/** Music intensity for a stage: calm in the warm-up, up once it gets faster, highest at the end. */
+export function stageIntensity(stage: Stage): 0 | 1 | 2 {
+  return stage === 'final' ? 2 : stage === 'warm' ? 0 : 1;
 }
 
 export class Director {
@@ -89,17 +112,21 @@ export class Director {
     private readonly hud: Hud,
     private readonly phaser: Phaser.Game,
   ) {
-    const skill = cpuSkill(game.gameId);
-    this.cpus = soloOpponents(game.players, Math.round(bySkill(skill, 3, 5)));
+    const level = levelFrom(game.settings);
+    const rules = LEVEL_RULES[level];
+    const remembered = cpuSkill(game.gameId);
+    const skill = Math.min(0.97, remembered + rules.cpuBoost);
+    this.cpus = soloOpponents(game.players, Math.round(bySkill(remembered, 3, 5)));
     this.minutes = parseMinutes(game.settings.rounds);
     this.match = new WilayahMatch({
       players: [...game.allPlayers, ...this.cpus],
       minutes: this.minutes,
       now: this.clock.now(),
+      level,
     });
     const skills = fieldSkills(skill, this.cpus.length);
     this.cpus.forEach((cpu, i) => {
-      this.match.setPilot(cpu.id, new TerritoryBrain(styleFor(skills[i] ?? skill)));
+      this.match.setPilot(cpu.id, new TerritoryBrain(styleFor(skills[i] ?? skill, rules.leaderBias)));
     });
     scene.setup(this.match);
   }
@@ -317,6 +344,32 @@ export class Director {
         this.ended = true;
         this.game.end(this.result ?? this.finalResult());
         return;
+      case 'stage':
+        this.game.sfx(e.stage === 'rise' ? 'round' : 'gong');
+        this.game.musicIntensity(stageIntensity(e.stage));
+        this.lastHud = Number.NEGATIVE_INFINITY;
+        this.sendViews(true);
+        return;
+      case 'close': {
+        const r = match.runner(e.id);
+        if (!r) return;
+        this.mirror.note(e);
+        this.scene.toWorld(e.x, e.y, this.at);
+        this.hud.float(STR.nearFloat, this.at.x, this.at.y - 26, NEAR_YELLOW, 30, 40);
+        this.buzz(e.id, [20, 40, 20]);
+        this.sendView(e.id, true);
+        return;
+      }
+      case 'streak': {
+        const r = match.runner(e.id);
+        if (!r) return;
+        this.mirror.note(e);
+        this.hud.pushFeed(STR.feedStreak(r.name, e.count), r.color);
+        if (!isCpu(e.id)) this.game.sfx('super');
+        this.sendView(e.id, true);
+        return;
+      }
+      case 'shrink':
       case 'leave':
         return;
     }
@@ -393,6 +446,7 @@ export class Director {
         return { kind: 'count', value: Math.max(1, m.countValue) };
       case 'play':
         if (t - this.goAt < GO_MS) return { kind: 'go' };
+        if (m.stage !== 'warm' && t - m.stageAt < STAGE_MS) return { kind: 'stage', stage: m.stage };
         if (t - this.warnAt < WARN_MS) return { kind: 'warning' };
         return { kind: 'none' };
       case 'over':
@@ -425,6 +479,7 @@ export class Director {
       rows: this.rows(t),
       overlay: this.overlay(t),
       hint: this.hint(t),
+      level: m.difficulty,
     };
   }
 
