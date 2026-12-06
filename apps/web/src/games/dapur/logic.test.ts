@@ -522,7 +522,7 @@ describe('plates cycle and orders', () => {
 
   it('a paket needs both the burger and the soda', () => {
     const { m } = setup();
-    const k = { id: 99, dish: 'paket' as const, t0: m.now, waitMs: 90_000, got: [] };
+    const k = { id: 99, dish: 'paket' as const, t0: m.now, waitMs: 90_000, got: [], vip: false };
     m.orders.tickets.splice(0, m.orders.tickets.length, k);
     const r1 = m.orders.serve('soda', m.now);
     expect(r1?.complete).toBe(false);

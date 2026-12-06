@@ -81,6 +81,8 @@ export interface TicketInfo {
   got: readonly Part[];
   /** 0..1 patience left. */
   left: number;
+  /** The special guest's ticket. */
+  vip: boolean;
 }
 
 export interface PlayInfo {
@@ -128,6 +130,7 @@ export function playPanel(p: PlayInfo): PlayState {
         left,
         urgent: left < 0.25,
         done,
+        vip: k.vip,
       };
     }),
     timer: formatClock(p.left),
@@ -201,9 +204,14 @@ export interface ResultInfo {
   delivered: number;
   missed: number;
   tips: number;
+  /** Most tickets served in a row. */
+  streak: number;
   awards: readonly AwardInfo[];
   newBest: boolean;
 }
+
+/** Within this share of the next star's score, the result says it was close. */
+export const NEAR_STAR = 0.1;
 
 /** The kitchen's result card; `cooks` gives the award winners' faces. */
 export function resultPanel(r: ResultInfo, cooks: ReadonlyMap<number, CookChip>): ResultState {
@@ -218,10 +226,15 @@ export function resultPanel(r: ResultInfo, cooks: ReadonlyMap<number, CookChip>)
     score: formatScore(r.score),
     fill: Math.min(1, r.score / th[2]),
     notch: next ? th[next.star - 1]! / th[2] : null,
-    next: next ? STR.toNextStar(next.left, next.star) : STR.allStars,
+    next: !next
+      ? STR.allStars
+      : next.left <= th[next.star - 1]! * NEAR_STAR
+        ? STR.nearStar(next.left, next.star)
+        : STR.toNextStar(next.left, next.star),
     delivered: r.delivered,
     missed: r.missed,
     tips: `+${formatScore(r.tips)}`,
+    streak: r.streak,
     awards: r.awards.map((a) => {
       const c = cooks.get(a.playerId);
       return {

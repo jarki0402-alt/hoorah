@@ -619,6 +619,7 @@ export const GAMES: Record<GameId, GameInfo> = {
       'Bagi tugas: Sisi Persiapan memotong, Sisi Masak memasak dan mengantar.',
       'Piring kotor kembali ke bak cuci. Cuci supaya rak tidak kosong.',
       'Di level Heboh, masakan gosong bisa terbakar. Padamkan dengan pemadam merah.',
+      'Pesanan beruntun memberi bonus. Satu HP dibisiki pesanan tamu spesial (poin ganda). Menjelang tutup ada jam ramai.',
     ],
   },
   obby: {

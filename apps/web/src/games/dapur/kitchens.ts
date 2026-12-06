@@ -252,6 +252,10 @@ export interface Tuning {
   missPenalty: number;
   /** Star thresholds multiplier. */
   starMul: number;
+  /** Jam Ramai (the last third): ticket gap multiplier. */
+  rushGapMul: number;
+  /** A missed special guest costs this many times the miss penalty. */
+  vipMissMul: number;
 }
 
 export const TUNING: Record<Difficulty, Tuning> = {
@@ -268,6 +272,8 @@ export const TUNING: Record<Difficulty, Tuning> = {
     movingGap: false,
     missPenalty: 10,
     starMul: 0.8,
+    rushGapMul: 0.9,
+    vipMissMul: 1,
   },
   normal: {
     roundMs: 180_000,
@@ -282,6 +288,8 @@ export const TUNING: Record<Difficulty, Tuning> = {
     movingGap: false,
     missPenalty: 30,
     starMul: 1,
+    rushGapMul: 0.75,
+    vipMissMul: 2,
   },
   heboh: {
     roundMs: 180_000,
@@ -296,6 +304,8 @@ export const TUNING: Record<Difficulty, Tuning> = {
     movingGap: true,
     missPenalty: 45,
     starMul: 1.15,
+    rushGapMul: 0.65,
+    vipMissMul: 2,
   },
 };
 

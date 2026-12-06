@@ -217,7 +217,11 @@ export type MatchEvent =
   | { type: 'go' }
   | { type: 'order'; ticket: Ticket }
   | { type: 'served'; served: Served; by: number; x: number; y: number }
-  | { type: 'missed'; ticket: Ticket; penalty: number }
+  | { type: 'missed'; ticket: Ticket; penalty: number; broke: number }
+  /** Jam Ramai: tickets come faster from here to the end. */
+  | { type: 'rush' }
+  /** One cook's phone secretly hears what the special guest will order. */
+  | { type: 'vipSoon'; id: number; dish: DishId }
   | { type: 'pickup'; id: number }
   | { type: 'putdown'; id: number }
   | { type: 'fail'; id: number; reason: FailReason }
@@ -308,6 +312,8 @@ export class DapurMatch {
   private lastSecond = -1;
   private warned = false;
   private moveWarned = false;
+  /** The cook whose phone heard about the special guest, and what it wants (until it arrives). */
+  vipTip: { id: number; dish: DishId } | null = null;
 
   constructor(o: MatchOptions) {
     this.def = KITCHEN_DEFS[o.kitchen];
@@ -338,6 +344,9 @@ export class DapurMatch {
       missPenalty: this.tuning.missPenalty,
       roundMs: this.tuning.roundMs,
       rnd: this.rnd,
+      rushGapMul: this.practicing ? 1 : this.tuning.rushGapMul,
+      vip: !this.practicing,
+      vipMissMul: this.tuning.vipMissMul,
     });
   }
 
@@ -401,6 +410,7 @@ export class DapurMatch {
       c.moving = false;
     }
     this.book = this.makeOrders(Math.max(1, this.chefs.length));
+    this.vipTip = null;
     this.phase = 'countdown';
     this.countValue = 3;
     this.startMs = t;
@@ -974,9 +984,25 @@ export class DapurMatch {
     this.updateReturns(t);
     // Practice: the one ticket stays and no new ones come.
     if (this.practicing) return;
-    const { added, missed } = this.orders.update(t, this.endAt);
-    for (const k of added) this.emit({ type: 'order', ticket: k });
-    for (const k of missed) this.emit({ type: 'missed', ticket: k, penalty: this.tuning.missPenalty });
+    const { added, missed, rush, vipSoon } = this.orders.update(t, this.endAt);
+    if (rush) this.emit({ type: 'rush' });
+    if (vipSoon) this.tellVip(vipSoon);
+    for (const k of added) {
+      if (k.vip) this.vipTip = null;
+      this.emit({ type: 'order', ticket: k });
+    }
+    for (const k of missed)
+      this.emit({ type: 'missed', ticket: k.ticket, penalty: k.penalty, broke: k.broke });
+  }
+
+  /** The special guest's heads-up goes to one cook's phone only (a person, when there is one). */
+  private tellVip(dish: DishId): void {
+    const people = this.chefs.filter((c) => !c.pilot);
+    const pool = people.length > 0 ? people : this.chefs;
+    const c = pool[Math.floor(this.rnd() * pool.length)];
+    if (!c) return;
+    this.vipTip = { id: c.id, dish };
+    this.emit({ type: 'vipSoon', id: c.id, dish });
   }
 
   private updatePhase(t: number): void {
