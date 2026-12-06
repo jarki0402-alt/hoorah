@@ -1,6 +1,7 @@
 import { lookAt, type PlayerInfo } from '@hoorah/protocol';
 import type { HoorahGame } from '@hoorah/sdk';
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import { boardString } from './chess';
 import { CaturMatch, INTRO_MS } from './logic';
 import { applyMirror, type CaturMirror, toMirror } from './mirror';
@@ -19,8 +20,9 @@ const info = (id: number): PlayerInfo => ({
   isHost: id === 1,
 });
 
-function match(n: number) {
+function match(n: number, level?: Level) {
   const m = new CaturMatch({
+    ...(level ? { level } : {}),
     seed: 7,
     now: T0,
     minutes: 3,
@@ -73,6 +75,20 @@ describe('catur mirror', () => {
     expect(v.isConnected(1)).toBe(true);
   });
 
+  it('carries the level, the clock rule and the vote length', () => {
+    for (const level of ['santai', 'seru', 'gila'] as const) {
+      const { m, t } = match(4, level);
+      const v = applyMirror(wire(publish(m)))!.match;
+      expect(v.level).toBe(level);
+      expect(v.timed).toBe(m.timed);
+      expect(v.voteMs).toBe(m.voteMs);
+      expect(v.increment).toBe(m.increment);
+      // Santai clocks never run, on either screen.
+      expect(v.timeLeft(m.turn, t + 50_000)).toBe(m.timeLeft(m.turn, t + 50_000));
+    }
+    expect(match(2, 'santai').m.timed).toBe(false);
+  });
+
   it('held clocks stop on the mirror too', () => {
     const { m, t } = match(2);
     const now = play(m, t, ['e2e4']);
@@ -113,7 +129,10 @@ describe('catur mirror', () => {
       'x',
       [],
       {},
-      { ...good, v: 2 },
+      { ...good, v: 1 },
+      { ...good, lv: 'sedang' },
+      { ...good, tm: 2 },
+      { ...good, vm: 0 },
       { ...good, board: 'rnb' },
       { ...good, board: `${good.board.slice(0, 63)}X` },
       { ...good, phase: 'dance' },

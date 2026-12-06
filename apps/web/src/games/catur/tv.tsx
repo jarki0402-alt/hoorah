@@ -9,8 +9,9 @@ import type { ReadonlySignal } from '@preact/signals';
 import type { JSX } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { Avatar } from '../../shared/ui';
+import type { Level } from '../common/level';
 import { type Color, opposite } from './chess';
-import { LOW_TIME_S, type Mode, type Outcome, type Phase, VOTE_MS } from './logic';
+import { LOW_TIME_S, type Mode, type Outcome, type Phase } from './logic';
 import { BOARD, pieceUrl } from './pieces';
 import { index64, type Sprite } from './sprites';
 import { formatClock, STR } from './strings';
@@ -56,6 +57,11 @@ export interface MatchView {
   readonly minutes: number;
   /** Ms added per move. */
   readonly increment: number;
+  readonly level: Level;
+  /** Clocks run (Seru, Gila); Santai plays without. */
+  readonly timed: boolean;
+  /** Catur Rame: ms a team has to vote. */
+  readonly voteMs: number;
   readonly phase: Phase;
   readonly sides: { readonly w: number[]; readonly b: number[] };
   readonly outcome: Outcome | null;
@@ -171,7 +177,8 @@ function Header({ match }: { match: MatchView }) {
     <div class="ct-head">
       <div class="ct-logo">{STR.logo}</div>
       <div class="ct-chip">{match.mode === 'team' ? STR.modeTeam : STR.modeDuel}</div>
-      <div class="ct-chip is-soft">{STR.timeControl(match.minutes, inc)}</div>
+      <div class={`ct-chip is-level is-${match.level}`}>{STR.level[match.level]}</div>
+      <div class="ct-chip is-soft">{match.timed ? STR.timeControl(match.minutes, inc) : STR.untimed}</div>
     </div>
   );
 }
@@ -404,6 +411,7 @@ function SideCard({ model, color }: { model: TvModel; color: Color }) {
   const voted = team && onMove ? new Set(match.tally().flatMap((t) => t.voters)) : undefined;
   const won = match.outcome && match.outcome.winner === color;
   const clock = useLiveText(model.frame, (now) => {
+    if (!match.timed) return { text: '' };
     const left = match.timeLeft(color, now);
     const running = match.running && match.turn === color;
     return { text: formatClock(left), cls: running ? (left < LOW_TIME_S * 1000 ? 'low' : 'run') : '' };
@@ -424,7 +432,7 @@ function SideCard({ model, color }: { model: TvModel; color: Color }) {
           </div>
         </div>
         {!team && ids[0] !== undefined && <Faces model={model} ids={ids} size={58} />}
-        <div class="ct-clock" ref={clock} />
+        <div class={`ct-clock ${match.timed ? '' : 'is-off'}`} ref={clock} />
       </div>
       <div class="ct-taken">
         {taken.map((p, i) => (
@@ -443,6 +451,7 @@ function Middle({ model }: { model: TvModel }) {
   const voting = match.mode === 'team' && match.phase === 'play';
   return (
     <div class="ct-mid">
+      {model.notice && <div class="ct-callout">{model.notice}</div>}
       {voting && <VotePanel model={model} />}
       <MoveList history={match.history} rows={voting ? 3 : 7} />
     </div>
@@ -461,7 +470,7 @@ function VotePanel({ model }: { model: TvModel }) {
       model.frame.subscribe((now) => {
         const el = bar.current;
         if (!el) return;
-        const left = match.held ? 1 : Math.max(0, Math.min(1, (match.voteUntil - now) / VOTE_MS));
+        const left = match.held ? 1 : Math.max(0, Math.min(1, (match.voteUntil - now) / match.voteMs));
         el.style.transform = `scaleX(${left.toFixed(3)})`;
       }),
     [model.frame, match],
@@ -480,9 +489,7 @@ function VotePanel({ model }: { model: TvModel }) {
       <div class="ct-vote-track">
         <div class="ct-vote-bar" ref={bar} />
       </div>
-      {model.notice ? (
-        <div class="ct-vote-note">{model.notice}</div>
-      ) : tally.length === 0 ? (
+      {tally.length === 0 ? (
         <div class="ct-vote-note is-soft">{STR.voteHint}</div>
       ) : (
         <div class="ct-vote-list">

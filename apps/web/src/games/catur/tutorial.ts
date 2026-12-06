@@ -76,7 +76,7 @@ const SIDE_X = 510;
 
 export const TUTORIAL: Tutorial = {
   origin:
-    'Terinspirasi dari catur klasik. Bedanya: papannya ada di HP-mu, ada jam catur, dan Catur Rame untuk dua tim yang voting.',
+    'Terinspirasi dari catur klasik. Bedanya: papan di HP-mu, ide langkah di Santai, jam catur di Seru dan Gila, dan Catur Rame.',
   steps: [
     {
       text: 'Ketuk bidak di papan HP, langkah yang sah langsung ditandai.',
@@ -103,7 +103,7 @@ export const TUTORIAL: Tutorial = {
           BG,
           `${board()}${square(7, 0, CHECK)}${king('b', 7, 0)}${rook('w', 1, 1)}${king('w', 4, 7)}${slide(rook('w', 0, 4), 0, -4 * C, 2.6)}${appear(label('Skak mat!', SIDE_X, 120, { size: 36, color: ACCENT }), 1.6, 2.6)}${fruit('semangka', SIDE_X, 220, 96)}`,
         ),
-      phone: { kind: 'look', text: 'Waktu habis berarti kalah' },
+      phone: { kind: 'look', text: 'Seru dan Gila: waktu habis, kalah' },
     },
     {
       text: 'Lebih dari dua pemain? Catur Rame: tim voting setiap langkah.',

@@ -55,7 +55,7 @@ export const TUTORIAL: Tutorial = {
     'Terinspirasi dari congklak, permainan papan tradisional. Bedanya: bisa main beregu sampai 8 orang, biji disebar otomatis di layar.',
   steps: [
     {
-      text: 'Saat giliranmu, pilih satu lubang di sisimu dari HP.',
+      text: 'Saat giliranmu, pilih satu lubang di sisimu dari HP. Lumbung terpenuh menang!',
       scene: () => {
         const p = at(10);
         return scene(
@@ -90,15 +90,17 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'look', text: 'Jalan lagi! Pilih lubang' },
     },
     {
-      text: 'Isi lumbungmu sebanyak mungkin. Biji terbanyak menang!',
+      text: 'Seru dan Gila: hitung bijimu. Langsung berhenti di lubang kosong lawan? Hangus!',
       scene: () => {
-        const s = at(15);
+        const a = at(5);
+        const end = at(9);
+        const opp = at(15);
         return scene(
           BG,
-          `${board()}${pulse(`${box(s.x - 26, s.y - 92, 52, 30, GOLD, 10)}${label('42', s.x, s.y - 69, { size: 22, color: '#111214' })}`, s.x, s.y - 77, 1)}${fruit('nanas', 320, 50, 56, 'sad')}${hop(fruit('semangka', 320, 326, 56), 20, 1)}${label('Menang!', 400, 334, { size: 26, color: '#5A3016', anchor: 'start' })}`,
+          `${board([5, 9])}${appear(pile(9, 1), 0.9, 2.6)}${arrow(a.x, a.y - 40, end.x, end.y + 40, { bend: -30 })}${appear(slide(seed(end.x, end.y), opp.x - end.x, opp.y - end.y, 1.2), 1.4, 2.6)}${appear(label('Hangus!', 320, 200, { size: 30, color: '#B3261E' }), 1.4, 2.6)}${players()}`,
         );
       },
-      phone: { kind: 'look', text: 'Juara!' },
+      phone: { kind: 'look', text: 'Terawang: lihat akhir sebaran' },
     },
   ],
 };

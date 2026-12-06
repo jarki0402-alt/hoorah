@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { CITY_TILES, type CityTile, TILANG_TILE, TILES } from './board';
+import type { Level } from '../common/level';
+import { CITY_TILES, type CityTile, RAZIA_TILE, REHAT_TILE, TILANG_TILE, TILES } from './board';
 import { CARD_IDS, type CardId } from './cards';
 import {
   AWAY_MS,
@@ -9,11 +10,13 @@ import {
   INTRO_MS,
   type JuraganEvent,
   JuraganLogic,
+  NEAR_MISS_RENT,
   netWorth,
   type Phase,
   RENOVATE_MS,
   type RosterEntry,
   rentAt,
+  rulesFor,
   standings,
   TAKEOVER_MS,
   takeoverPrice,
@@ -22,6 +25,7 @@ import {
   upgradeCost,
   valueAt,
 } from './logic';
+import { auditAmount, SIASAT_DECK, SIASAT_KIND, type SiasatId } from './siasat';
 
 const TWO: RosterEntry[] = [
   { id: 1, connected: true },
@@ -36,7 +40,14 @@ class Sim {
   private readonly rolls: [number, number][];
 
   constructor(
-    opts: { roster?: RosterEntry[]; rolls?: [number, number][]; deck?: CardId[]; rounds?: number } = {},
+    opts: {
+      roster?: RosterEntry[];
+      rolls?: [number, number][];
+      deck?: CardId[];
+      rounds?: number;
+      level?: Level;
+      siasat?: SiasatId[];
+    } = {},
   ) {
     this.rolls = [...(opts.rolls ?? [])];
     const L = new JuraganLogic({
@@ -46,6 +57,8 @@ class Sim {
       seed: 7,
       dice: () => this.rolls.shift() ?? [1, 2],
       deck: opts.deck,
+      level: opts.level,
+      siasatDeck: opts.siasat,
     });
     this.L = L;
     this.pull();
@@ -83,6 +96,12 @@ class Sim {
     this.pull();
   }
 
+  /** The current player uses a Kartu Siasat before rolling. */
+  play(card: SiasatId): void {
+    expect(this.L.play(this.L.player.id, card, this.now)).toBe(true);
+    this.pull();
+  }
+
   p(id: number) {
     return this.L.playerById(id)!;
   }
@@ -105,7 +124,7 @@ describe('setup', () => {
     expect(s.now).toBe(INTRO_MS);
     expect(s.L.round).toBe(1);
     expect(s.L.rounds).toBe(12);
-    expect(s.of('round')).toEqual([{ type: 'round', round: 1, last: false }]);
+    expect(s.of('round')).toEqual([{ type: 'round', round: 1, last: false, mult: 1, rise: false }]);
   });
 
   it('clamps the number of putaran', () => {
@@ -955,5 +974,272 @@ describe('putaran and results', () => {
     s.L.setRoster([{ id: 1, connected: true }], s.now);
     expect(s.L.deadline - s.now).toBe(5000);
     expect(BUY_MS).toBeGreaterThan(AWAY_MS);
+  });
+});
+
+describe('levels: Santai, Seru, Gila', () => {
+  it('plays the classic rules on Santai (and when no level is given)', () => {
+    expect(new Sim().L.level).toBe('santai');
+    const s = new Sim({ level: 'santai' });
+    expect(s.p(1).hand).toEqual([]);
+    expect(s.of('siasatGet')).toHaveLength(0);
+    expect([1, 6, 11, 12].map((r) => s.L.rentMultAt(r))).toEqual([1, 1, 1, 1]);
+    expect(s.L.fine).toBe(50);
+    expect(rulesFor('santai')).toMatchObject({ hand: 0, sellBack: 0.5, takeoverMult: 2 });
+    expect(SIASAT_DECK.santai).toHaveLength(0);
+  });
+
+  it('keeps the nasty cards for Gila and gives every card a kind', () => {
+    expect(SIASAT_DECK.seru).not.toContain('audit');
+    expect(new Set(SIASAT_DECK.gila)).toEqual(new Set(Object.keys(SIASAT_KIND)));
+    expect(rulesFor('seru').hand).toBeLessThan(rulesFor('gila').hand);
+  });
+
+  it('raises rent in the last putaran: Seru ×1,5, Gila ×1,5 then ×2 in the very last', () => {
+    const seru = new Sim({ level: 'seru' }).L;
+    expect([10, 11, 12].map((r) => seru.rentMultAt(r))).toEqual([1, 1.5, 1.5]);
+    const gila = new Sim({ level: 'gila' }).L;
+    expect([9, 10, 11, 12].map((r) => gila.rentMultAt(r))).toEqual([1, 1.5, 1.5, 2]);
+    // A short game keeps most of it calm: one season putaran in four.
+    const short = new Sim({ level: 'gila', rounds: 4 }).L;
+    expect([3, 4].map((r) => short.rentMultAt(r))).toEqual([1, 2]);
+  });
+
+  it('announces the putaran where rent rises', () => {
+    const s = new Sim({ level: 'seru', rounds: 6, siasat: ['kenalan'] });
+    s.until(() => s.L.phase === 'finale', 5000);
+    expect(s.of('round').map((e) => [e.round, e.mult, e.rise])).toEqual([
+      [1, 1, false],
+      [2, 1, false],
+      [3, 1, false],
+      [4, 1, false],
+      [5, 1.5, true],
+      [6, 1.5, false],
+    ]);
+  });
+
+  it('charges the season rent', () => {
+    const s = new Sim({ level: 'gila', rounds: 4, rolls: [[1, 2]], siasat: ['pesta'] });
+    s.L.tiles[3] = { owner: 2, level: 1 };
+    s.phase('roll', 1);
+    s.L.round = 4;
+    expect(s.L.rentOf(3)).toBe(rentAt(s.L.tiles, 3) * 2);
+    s.roll();
+    s.phase('roll', 2);
+    expect(s.of('pay').find((e) => e.reason === 'rent')?.amount).toBe(rentAt(s.L.tiles, 3) * 2);
+  });
+
+  it('deals one secret card each at the start, one more on Kabar, none past a full hand', () => {
+    const s = new Sim({
+      level: 'seru',
+      siasat: ['pesta', 'asuransi', 'kenalan', 'segel'],
+      deck: ['lomba'],
+      rolls: [
+        [1, 2],
+        [3, 4],
+        [1, 2],
+      ],
+    });
+    expect(s.p(1).hand).toEqual(['pesta']);
+    expect(s.p(2).hand).toEqual(['asuransi']);
+    s.phase('roll', 1);
+    s.p(1).pos = 12;
+    s.roll();
+    s.phase('roll', 2);
+    expect(s.p(1).hand).toEqual(['pesta', 'kenalan']);
+    expect(s.of('siasatGet').at(-1)).toEqual({
+      type: 'siasatGet',
+      player: 1,
+      card: 'kenalan',
+      from: 'kabar',
+    });
+    s.roll();
+    s.phase('roll', 1);
+    s.p(1).pos = 12;
+    s.roll();
+    s.phase('roll', 2);
+    expect(s.p(1).hand).toEqual(['pesta', 'kenalan']);
+    expect(s.of('siasatFull')).toEqual([{ type: 'siasatFull', player: 1 }]);
+  });
+
+  it('deals a card at Ngopi Dulu, and on Gila on landing exactly on Gajian', () => {
+    const seru = new Sim({ level: 'seru', siasat: ['kenalan'], rolls: [[1, 2]] });
+    seru.phase('roll', 1);
+    seru.p(1).pos = REHAT_TILE - 3;
+    seru.roll();
+    seru.phase('roll', 2);
+    expect(seru.of('siasatGet').at(-1)).toMatchObject({ player: 1, from: 'rehat' });
+    const gila = new Sim({ level: 'gila', siasat: ['kenalan'], rolls: [[1, 2]] });
+    gila.phase('roll', 1);
+    gila.p(1).pos = 21;
+    gila.roll();
+    gila.phase('roll', 2);
+    expect(gila.of('siasatGet').at(-1)).toMatchObject({ player: 1, from: 'payday' });
+  });
+
+  it('Asuransi halves a big rent once, by itself', () => {
+    const s = new Sim({ level: 'seru', siasat: ['asuransi', 'pesta'], rolls: [[1, 3]] });
+    s.L.tiles[4] = { owner: 2, level: 3 };
+    const full = rentAt(s.L.tiles, 4);
+    expect(full).toBeGreaterThanOrEqual(100);
+    s.phase('roll', 1);
+    s.roll();
+    s.until(() => s.of('siasat').length > 0);
+    const half = Math.ceil(full / 2);
+    expect(s.of('siasat')).toEqual([
+      { type: 'siasat', player: 1, card: 'asuransi', target: 2, tile: 4, amount: full - half },
+    ]);
+    expect(s.of('pay').find((e) => e.reason === 'rent')?.amount).toBe(half);
+    expect(s.p(1).hand).toEqual([]);
+  });
+
+  it('Pengacara turns a takeover down and the visitor keeps the money', () => {
+    const s = new Sim({ level: 'seru', siasat: ['pesta', 'pengacara'], rolls: [[1, 3]] });
+    s.L.tiles[4] = { owner: 2, level: 2 };
+    s.phase('roll', 1);
+    s.roll();
+    s.phase('takeover', 1);
+    const cash = s.p(1).cash;
+    const price = s.L.offerCost;
+    s.decide('takeover');
+    expect(s.L.tiles[4]).toEqual({ owner: 2, level: 2 });
+    expect(s.p(1).cash).toBe(cash);
+    expect(s.of('takeover')).toHaveLength(0);
+    expect(s.of('siasat')).toEqual([
+      { type: 'siasat', player: 2, card: 'pengacara', target: 1, tile: 4, amount: price },
+    ]);
+    expect(s.p(2).hand).toEqual([]);
+  });
+
+  it('Kenalan Polisi waves off Razia, and a third doubles still ends the turn', () => {
+    const s = new Sim({ level: 'seru', siasat: ['kenalan', 'pesta'], rolls: [[1, 2]] });
+    s.phase('roll', 1);
+    s.p(1).pos = RAZIA_TILE - 3;
+    s.roll();
+    s.phase('roll', 2);
+    expect(s.p(1)).toMatchObject({ pos: RAZIA_TILE, jailed: false, hand: [] });
+    expect(s.of('siasat').map((e) => e.card)).toEqual(['kenalan']);
+
+    const t = new Sim({
+      level: 'seru',
+      siasat: ['kenalan', 'pesta', 'asuransi'],
+      deck: ['lomba'],
+      rolls: [
+        [1, 1],
+        [2, 2],
+        [3, 3],
+      ],
+    });
+    t.phase('roll', 1);
+    t.roll();
+    t.phase('roll', 1);
+    t.roll();
+    t.phase('roll', 1);
+    t.roll();
+    t.phase('roll', 2);
+    expect(t.of('triple')).toHaveLength(1);
+    expect(t.p(1).jailed).toBe(false);
+    expect(t.p(1).pos).toBe(TILANG_TILE);
+  });
+
+  it('Pesta Rakyat doubles the owner rent until their next turn', () => {
+    const s = new Sim({ level: 'seru', siasat: ['kenalan', 'pesta'] });
+    s.L.tiles[3] = { owner: 2, level: 1 };
+    const base = rentAt(s.L.tiles, 3);
+    s.phase('roll', 1);
+    expect(s.L.playableSiasat(1)).toEqual([]);
+    s.roll();
+    s.phase('roll', 2);
+    expect(s.L.playableSiasat(2).map((p) => p.card)).toEqual(['pesta']);
+    expect(s.L.play(1, 'pesta', s.now)).toBe(false);
+    s.play('pesta');
+    expect(s.L.play(2, 'pesta', s.now)).toBe(false);
+    expect(s.L.phase).toBe('roll');
+    expect(s.L.rentOf(3)).toBe(base * 2);
+    s.roll();
+    s.phase('roll', 1);
+    s.p(1).pos = 0;
+    s.roll();
+    s.phase('roll', 2);
+    const rents = s.of('pay').filter((e) => e.reason === 'rent');
+    expect(rents.map((e) => e.amount)).toEqual([base, base * 2]);
+    expect(s.L.pesta.has(2)).toBe(false);
+    expect(s.L.rentOf(3)).toBe(base);
+  });
+
+  it('Segel stops the dearest rent of the richest rival until the player comes round', () => {
+    const s = new Sim({ level: 'seru', siasat: ['segel', 'kenalan'], rolls: [[1, 2]] });
+    s.L.tiles[1] = { owner: 2, level: 1 };
+    s.L.tiles[3] = { owner: 2, level: 2 };
+    s.phase('roll', 1);
+    const [plan] = s.L.playableSiasat(1);
+    expect(plan).toMatchObject({ card: 'segel', target: 2, tile: 3, amount: rentAt(s.L.tiles, 3) });
+    s.play('segel');
+    expect(s.L.rentOf(3)).toBe(0);
+    s.roll();
+    s.phase('roll', 2);
+    expect(s.of('pay').filter((e) => e.reason === 'rent')).toHaveLength(0);
+    s.roll();
+    s.phase('roll', 1);
+    expect(s.L.seals.size).toBe(0);
+  });
+
+  it('Audit Pajak makes the richest rival pay the bank (Gila)', () => {
+    const s = new Sim({ level: 'gila', siasat: ['audit', 'kenalan'] });
+    s.phase('roll', 1);
+    s.p(2).cash = 1000;
+    expect(s.L.playableSiasat(1)).toEqual([
+      { card: 'audit', target: 2, tile: null, amount: auditAmount(1000) },
+    ]);
+    s.play('audit');
+    expect(s.p(2).cash).toBe(1000 - auditAmount(1000));
+    expect(auditAmount(1000)).toBe(150);
+    expect(auditAmount(100)).toBe(50);
+  });
+
+  it('makes mistakes dearer: 40% forced sales on Seru, double fine and cheaper takeovers on Gila', () => {
+    const s = new Sim({ level: 'seru', siasat: ['kenalan'], rolls: [[1, 2]] });
+    s.L.tiles[7] = { owner: 1, level: 1 };
+    s.L.tiles[3] = { owner: 2, level: 4 };
+    s.phase('roll', 1);
+    s.p(1).cash = 0;
+    s.roll();
+    s.until(() => s.of('sell').length > 0);
+    expect(s.of('sell')[0]).toMatchObject({ tile: 7, what: 'property', amount: 72 });
+
+    const g = new Sim({ level: 'gila' });
+    expect(g.L.fine).toBe(100);
+    g.L.tiles[4] = { owner: 2, level: 1 };
+    expect(g.L.takeoverPriceOf(4)).toBe(250);
+    expect(takeoverPrice(g.L.tiles, 4)).toBe(280);
+  });
+
+  it('calls a near miss next to a steep rival rent, and nothing for a cheap one', () => {
+    const s = new Sim({ rolls: [[1, 2]] });
+    s.L.tiles[4] = { owner: 2, level: 4 };
+    expect(rentAt(s.L.tiles, 4)).toBeGreaterThanOrEqual(NEAR_MISS_RENT);
+    s.phase('roll', 1);
+    s.roll();
+    s.phase('roll', 2);
+    expect(s.of('nearMiss')).toEqual([{ type: 'nearMiss', player: 1, tile: 4, rent: rentAt(s.L.tiles, 4) }]);
+
+    const c = new Sim({ rolls: [[1, 2]] });
+    c.L.tiles[4] = { owner: 2, level: 1 };
+    c.phase('roll', 1);
+    c.roll();
+    c.phase('roll', 2);
+    expect(c.of('nearMiss')).toHaveLength(0);
+  });
+
+  it('counts an owner rent streak', () => {
+    const s = new Sim();
+    s.L.tiles[3] = { owner: 2, level: 1 };
+    for (let k = 0; k < 3; k++) {
+      s.phase('roll', 1);
+      s.p(1).pos = 0;
+      s.roll();
+      s.phase('roll', 2);
+    }
+    expect(s.of('rentStreak')).toEqual([{ type: 'rentStreak', player: 2, n: 3 }]);
   });
 });

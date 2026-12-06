@@ -273,6 +273,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     mood: 'otak',
     available: true,
     remote: true,
+    levels: true,
     badge: 'BARU',
     logoColor: '#FFFFFF',
     howTo: [
@@ -284,6 +285,8 @@ export const GAMES: Record<GameId, GameInfo> = {
     tips: [
       'Biji terakhir masuk lumbung sendiri? Kamu jalan lagi!',
       'Berhenti di lubang kosong milikmu bisa menembak biji lawan.',
+      'Seru dan Gila: biji terakhir langsung jatuh di lubang kosong lawan? Hangus, jadi milik lawan.',
+      'Santai: HP menunjukkan akhir tiap lubang. Seru: hanya 2 kali Terawang per babak.',
     ],
   },
   kerupuk: {
@@ -424,6 +427,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     mood: 'otak',
     available: true,
     remote: true,
+    levels: true,
     long: true,
     badge: 'BARU',
     logoColor: '#FFFFFF',
@@ -433,7 +437,11 @@ export const GAMES: Record<GameId, GameInfo> = {
       { t: 'Skak mat', d: 'Kunci raja lawan sampai tidak bisa lari.' },
     ],
     track: 'catur',
-    tips: ['Lebih dari dua pemain? Catur Rame: tim voting tiap langkah.', 'Waktu habis berarti kalah.'],
+    tips: [
+      'Lebih dari dua pemain? Catur Rame: tim voting tiap langkah.',
+      'Santai tanpa jam, HP memberi ide langkah. Seru dan Gila: waktu habis berarti kalah.',
+      'Gila: lawan komputer berpikir jauh ke depan, dan di babak akhir tambahan waktu berhenti.',
+    ],
   },
   arena: {
     id: 'arena',
@@ -561,6 +569,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     mood: 'santai',
     available: true,
     remote: true,
+    levels: true,
     long: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -577,11 +586,17 @@ export const GAMES: Record<GameId, GameInfo> = {
         t: 'Rebut kota lawan',
         d: 'Di kota lawan yang belum jadi Hotel, bayar sewa lalu rebut kotanya seharga 2 kali nilainya.',
       },
+      {
+        t: 'Siasat rahasia',
+        d: 'Seru dan Gila: kartu siasat di HP, hanya kamu yang tahu isinya. Di putaran akhir sewa naik, Gila sampai ×2.',
+      },
     ],
     track: 'juragan',
     tips: [
       'Kota yang sudah jadi Hotel aman dari rebutan.',
       'Simpan uang tunai untuk membayar sewa dan merebut kota lawan.',
+      'Musim Ramai di putaran akhir: sewa naik, siapkan uang tunai.',
+      'Pesta Rakyat paling manjur saat lawan berjalan ke arah kotamu.',
     ],
   },
   dapur: {

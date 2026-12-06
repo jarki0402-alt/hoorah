@@ -24,6 +24,8 @@ export interface HudPlayer {
   jailed: boolean;
   bankrupt: boolean;
   connected: boolean;
+  /** Kartu Siasat held (the count is public, the cards are not). */
+  secrets: number;
   /** Recent cash changes, newest last; `key` restarts the float animation. */
   deltas: { key: number; amount: number }[];
 }
@@ -68,7 +70,7 @@ export interface CardModel {
 }
 
 export interface Banner {
-  kind: 'intro' | 'last' | 'finale';
+  kind: 'intro' | 'season' | 'last' | 'finale';
   key: number;
   title: string;
   sub: string;
@@ -102,6 +104,8 @@ export interface HudModel {
   /** Running putaran (0 during the intro) of `of`. */
   round: { n: number; of: number };
   lastRound: boolean;
+  /** Rent factor now (Musim Ramai: 1,5 or 2); 1 outside the season. */
+  rentMult: number;
 }
 
 export interface FrameValues {
@@ -146,6 +150,7 @@ function PlayerCard({ p }: { p: HudPlayer }) {
         <div class="jg-player-name">
           <span class="jg-pname">{p.name}</span>
           {p.jailed && <em class="jg-badge is-jail">{STR.jailedBadge}</em>}
+          {p.secrets > 0 && !p.bankrupt && <em class="jg-badge is-secret">{STR.secretBadge(p.secrets)}</em>}
           {p.bankrupt && <em class="jg-badge is-out">{STR.bankruptBadge}</em>}
         </div>
         <div class="jg-player-cash">{p.bankrupt ? rp(0) : rp(p.cash)}</div>
@@ -379,6 +384,7 @@ export function Hud({ store }: { store: HudStore }) {
           <div class={`jg-timer ${m.lastRound ? 'is-late' : ''}`}>
             <Icon name="restart" size={18} />
             <small>{STR.roundLabel}</small>
+            {m.rentMult > 1 && <em class="jg-rent-chip">{STR.rentChip(m.rentMult)}</em>}
             <span class="jg-time" key={m.round.n}>
               {STR.roundOf(Math.max(1, m.round.n), m.round.of)}
             </span>

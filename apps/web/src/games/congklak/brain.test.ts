@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { chooseHole, depthFor, moveValue, rankHoles } from './brain';
-import { CongklakMatch, holeNumber, INTRO_MS, newBoard, type Side, sow, storeOf, validHoles } from './logic';
+import { chooseHole, choosePlanned, depthFor, moveValue, planFor, rankHoles, search } from './brain';
+import {
+  CongklakMatch,
+  holeNumber,
+  INTRO_MS,
+  newBoard,
+  rulesFor,
+  type Side,
+  sow,
+  storeOf,
+  validHoles,
+} from './logic';
 
 /** Board from two rows as players see them (hole 1 … 7) plus the stores. */
 function board(side0: number[], side1: number[], store0 = 0, store1 = 0): number[] {
@@ -129,3 +139,98 @@ describe('congklak brain', () => {
     expect(holeNumber(picks[0]!)).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe('congklak brain on Seru and Gila', () => {
+  const noClock = () => 0;
+
+  it('plans deeper on harder levels and with more skill', () => {
+    expect(planFor('santai', 0.5, null).classic).toBe(true);
+    const low = planFor('seru', 0.05, rulesFor('seru').burn);
+    const high = planFor('seru', 0.95, rulesFor('seru').burn);
+    const gila = planFor('gila', 0.05, rulesFor('gila').burn);
+    expect(low.depth).toBeLessThan(high.depth);
+    expect(gila.depth).toBeGreaterThan(high.depth);
+    expect(gila.nodes).toBeGreaterThan(high.nodes);
+    expect(gila.skill).toBeGreaterThan(0.05);
+  });
+
+  it('stays inside the node budget and keeps the deepest finished ranking', () => {
+    const { b, side } = midgame(6, 4);
+    const res = search(b, side, { depth: 12, nodes: 2_000, ms: 1e9, burn: null }, noClock);
+    // The search may overrun by at most one batch of children.
+    expect(res.nodes).toBeLessThanOrEqual(2_000 + 7);
+    expect(res.depth).toBeGreaterThanOrEqual(1);
+    expect(res.depth).toBeLessThan(12);
+    expect(res.ranked.map((r) => r.pos).sort((x, y) => x - y)).toEqual(validHoles(b, side));
+  });
+
+  it('stops on the time budget and still answers', () => {
+    const { b, side } = midgame(3, 8);
+    let t = 0;
+    const clock = () => {
+      t += 5;
+      return t;
+    };
+    const res = search(b, side, { depth: 20, nodes: 1e9, ms: 50, burn: null }, clock);
+    expect(res.depth).toBeLessThan(20);
+    expect(res.ranked.length).toBe(validHoles(b, side).length);
+  });
+
+  it('a deeper search sees a capture two moves away that one ply misses', () => {
+    // Side 0: hole 7 (1 seed) goes to the store for another move, then hole 1 (1 seed) lands in
+    // the empty hole 2 and captures the 9 seeds across.
+    const b = board([1, 0, 0, 0, 0, 0, 1], [1, 1, 1, 1, 1, 9, 1]);
+    expect(rankHoles(b, 0, 1)[0]!.pos).toBe(0);
+    const res = search(b, 0, { depth: 3, nodes: 1e6, ms: 1e9, burn: null }, noClock);
+    expect(res.ranked[0]!.pos).toBe(6);
+  });
+
+  it('always returns a legal hole on every level', () => {
+    const r = rng(77);
+    for (const level of ['santai', 'seru', 'gila'] as const) {
+      const plan = { ...planFor(level, r(), rulesFor(level).burn), nodes: 2_000 };
+      for (let k = 0; k < 30; k++) {
+        const { b, side } = midgame(Math.floor(r() * 40), k + 300);
+        if (validHoles(b, side).length === 0) continue;
+        expect(validHoles(b, side)).toContain(choosePlanned(b, side, plan, r, noClock));
+      }
+    }
+  });
+
+  it('the Gila brain beats the old sharpest brain most of the time', () => {
+    const burn = rulesFor('gila').burn;
+    // A smaller budget than in play keeps the test quick; it still has to win clearly.
+    const gila = { ...planFor('gila', 0.95, burn), nodes: 6_000 };
+    const old = planFor('santai', 0.95, burn);
+    let wins = 0;
+    const games = 20;
+    for (let g = 0; g < games; g++) {
+      const r = rng(g + 1);
+      const gilaSide: Side = g % 2 === 0 ? 0 : 1;
+      let b = newBoard();
+      let side: Side = g % 4 < 2 ? 0 : 1;
+      for (let i = 0; i < 400; i++) {
+        if (validHoles(b, side).length === 0) break;
+        const plan = side === gilaSide ? gila : old;
+        // A random first move gives every game its own opening.
+        const holes = validHoles(b, side);
+        const pit =
+          i === 0 ? holes[Math.floor(r() * holes.length)]! : choosePlanned(b, side, plan, r, noClock);
+        const t = sow(b, side, pit, burn);
+        b = t.after;
+        if (t.outcome !== 'store') side = side === 0 ? 1 : 0;
+      }
+      const oppSide: Side = gilaSide === 0 ? 1 : 0;
+      const own = b[storeOf(gilaSide)]! + seedsOf(b, gilaSide);
+      const opp = b[storeOf(oppSide)]! + seedsOf(b, oppSide);
+      if (own > opp) wins++;
+    }
+    expect(wins).toBeGreaterThanOrEqual(14);
+  }, 30_000);
+});
+
+function seedsOf(b: readonly number[], side: Side): number {
+  let n = 0;
+  for (let i = 0; i < 7; i++) n += b[side * 8 + i]!;
+  return n;
+}

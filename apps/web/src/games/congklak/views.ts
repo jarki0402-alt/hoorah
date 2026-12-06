@@ -1,6 +1,6 @@
 /** Phone controller views for Congklak. Pure builders; the driver decides who gets what. */
 import type { ControllerView, ViewAction, ViewStat } from '@hoorah/protocol';
-import { holeNumber } from './logic';
+import { type HoleHint, holeNumber } from './logic';
 import { STR } from './strings';
 
 const REACTIONS: ViewAction[] = [
@@ -13,6 +13,27 @@ const REMATCH: ViewAction[] = [{ id: 'rematch', label: STR.phoneRematch, style: 
 /** Hole buttons are light wood; the controller theme turns their number disc into a carved hole. */
 const HOLE_COLOR = '#F2C98E';
 const HOLE_DARK = '#9C5F2A';
+/** Terawang is dark wood with a lighter edge, apart from the holes. */
+const PEEK_COLOR = '#C98A4B';
+const PEEK_DARK = '#6E3F17';
+
+/** The phone option that spends a Terawang (its disc shows the id). */
+export const PEEK_ID = '?';
+
+/** Where a hole ends, in a few words. */
+export function hintText(h: Pick<HoleHint, 'outcome' | 'gain' | 'burned'>): string {
+  if (h.burned > 0) return STR.hintBurn(h.burned);
+  switch (h.outcome) {
+    case 'store':
+      return STR.hintExtra;
+    case 'capture':
+      return STR.hintCapture(h.gain);
+    case 'empty-own':
+      return STR.hintOwn;
+    default:
+      return STR.hintOpp;
+  }
+}
 
 /** Store counts of both sides, the viewer's own side first when known. */
 export interface ScoreLine {
@@ -27,25 +48,36 @@ function scoreStats(s: ScoreLine, mySide: 0 | 1 | null): ViewStat[] {
 
 /**
  * Your turn: one button per hole you may pick (empty holes are left out), hole 1 … 7.
- * The action is `answer` with the hole number as value.
+ * The action is `answer` with the hole number as value. Holes that come with a hint (Santai, or
+ * after a Terawang) say where they end; only this phone sees it. With Terawang uses left, the
+ * last button spends one (`answer` with `PEEK_ID`).
  */
 export function turnView(
-  holes: { pos: number; seeds: number }[],
+  holes: (Pick<HoleHint, 'pos' | 'seeds'> & Partial<HoleHint>)[],
   deadline: number,
   extra: boolean,
   team: string | null,
+  peeks: number,
 ): ControllerView {
+  const hinted = holes.some((h) => h.outcome !== undefined);
+  const options = holes.map((h) => ({
+    id: String(holeNumber(h.pos)),
+    label:
+      h.outcome !== undefined
+        ? STR.seedsHint(h.seeds, hintText({ outcome: h.outcome, gain: h.gain ?? 0, burned: h.burned ?? 0 }))
+        : STR.seeds(h.seeds),
+    color: HOLE_COLOR,
+    dark: HOLE_DARK,
+  }));
+  if (!hinted && peeks > 0) {
+    options.push({ id: PEEK_ID, label: STR.phonePeek(peeks), color: PEEK_COLOR, dark: PEEK_DARK });
+  }
   return {
     kind: 'choice',
     title: extra ? STR.phoneExtraTitle : STR.phoneTurnTitle,
-    prompt: STR.phoneTurnPrompt(team),
+    prompt: hinted ? STR.phoneHintPrompt(team) : STR.phoneTurnPrompt(team),
     deadline: Math.round(deadline),
-    options: holes.map((h) => ({
-      id: String(holeNumber(h.pos)),
-      label: STR.seeds(h.seeds),
-      color: HOLE_COLOR,
-      dark: HOLE_DARK,
-    })),
+    options,
   };
 }
 
@@ -143,6 +175,7 @@ export interface OwnStats {
   captured: number;
   extras: number;
   longest: number;
+  burns: number;
 }
 
 export function finalView(
@@ -150,6 +183,7 @@ export function finalView(
   mine: number,
   opp: number,
   s: OwnStats | null,
+  burnRule = false,
 ): ControllerView {
   return {
     kind: 'result',
@@ -164,6 +198,7 @@ export function finalView(
             { label: STR.phoneStatCaptures, value: STR.seeds(s.captured) },
             { label: STR.phoneStatExtras, value: `${s.extras}x` },
             { label: STR.phoneStatLongest, value: STR.seeds(s.longest) },
+            ...(burnRule ? [{ label: STR.phoneStatBurns, value: `${s.burns}x` }] : []),
           ],
         }
       : {}),

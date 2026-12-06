@@ -5,10 +5,10 @@
  * replayed board, not streamed. Times cross as server ms. Pure.
  */
 import { type Fruit, isFruit, type Look, parseLook } from '@hoorah/protocol';
-import { type Side, type Step, storeOf } from './logic';
+import { other, type Side, type Step, storeOf } from './logic';
 import type { Banner, Bubble, HudModel, PanelModel, PlayerCard, Toast } from './tv';
 
-export const MIRROR_VERSION = 1;
+export const MIRROR_VERSION = 2;
 const PITS = 16;
 
 /** The move the far screen replays. `n` numbers moves so each one is replayed once. */
@@ -44,8 +44,8 @@ export interface CongklakMirror {
   fk: number;
   toasts: Toast[];
   bubbles: [Bubble[], Bubble[]];
-  /** Turn timer: side and deadline (server ms). */
-  timer: [side: Side, deadline: number] | null;
+  /** Turn timer: side, deadline (server ms) and the turn's length (ms, it shrinks on Seru and Gila). */
+  timer: [side: Side, deadline: number, ms: number] | null;
   frozen: number | null;
 }
 
@@ -62,16 +62,30 @@ export interface MirrorSource {
   flashKey: number;
   toasts: readonly Toast[];
   bubbles: readonly [readonly Bubble[], readonly Bubble[]];
-  timer: { side: Side; deadline: number } | null;
+  timer: { side: Side; deadline: number; ms: number } | null;
   frozenAt: number | null;
   toServer(t: number): number;
 }
 
 /* ------------------------------------------------------------------ steps on the wire */
 
-/** drop = pos, take = 16 + pos, capture = 32 + pos (counts and the hole across follow). */
+/** Most seeds a hangus takes from the own store (fits the encoding below). */
+const MAX_BURN_STORE = 2;
+
+/**
+ * drop = pos, take = 16 + pos, capture = 32 + pos (counts and the hole across follow),
+ * hangus = 48 + 16 * seeds taken from the own store + pos.
+ */
 export function encodeSteps(steps: readonly Step[]): number[] {
-  return steps.map((s) => (s.t === 'drop' ? s.pos : s.t === 'take' ? PITS + s.pos : 2 * PITS + s.pos));
+  return steps.map((s) =>
+    s.t === 'drop'
+      ? s.pos
+      : s.t === 'take'
+        ? PITS + s.pos
+        : s.t === 'capture'
+          ? 2 * PITS + s.pos
+          : 3 * PITS + PITS * Math.min(s.store, MAX_BURN_STORE) + s.pos,
+  );
 }
 
 /** Rebuilds the steps by sowing them on a copy of `before`; throws on an impossible move. */
@@ -79,7 +93,7 @@ export function decodeSteps(codes: readonly number[], before: readonly number[],
   const b = before.slice();
   let hand = 0;
   return codes.map((c): Step => {
-    if (!Number.isInteger(c) || c < 0 || c >= 3 * PITS) throw new Error('step');
+    if (!Number.isInteger(c) || c < 0 || c >= (4 + MAX_BURN_STORE) * PITS) throw new Error('step');
     const pos = c % PITS;
     if (c < PITS) {
       if (hand <= 0) throw new Error('step');
@@ -93,8 +107,21 @@ export function decodeSteps(codes: readonly number[], before: readonly number[],
       b[pos] = 0;
       return { t: 'take', pos, n };
     }
-    const opp = 14 - pos;
     if (pos === 7 || pos === 15) throw new Error('step');
+    if (c >= 3 * PITS) {
+      // Hangus: the last seed (on the opponent's side) and seeds of the own store move across.
+      const store = Math.floor((c - 3 * PITS) / PITS);
+      const own = storeOf(side);
+      const opp = storeOf(other(side));
+      // The last seed lies on the opponent's side (pos 0–6 belong to side 0, 8–14 to side 1).
+      const onOwnSide = (pos < 8 ? 0 : 1) === side;
+      if (onOwnSide || b[pos]! < 1 || b[own]! < store || pos === opp) throw new Error('step');
+      b[pos] = b[pos]! - 1;
+      b[own] = b[own]! - store;
+      b[opp] = b[opp]! + 1 + store;
+      return { t: 'burn', pos, store };
+    }
+    const opp = 14 - pos;
     const n = b[pos]! + b[opp]!;
     const st = storeOf(side);
     b[st] = b[st]! + n;
@@ -134,7 +161,7 @@ export function toMirror(src: MirrorSource): CongklakMirror {
       src.bubbles[0].map((x) => ({ ...x, until: t(x.until) })),
       src.bubbles[1].map((x) => ({ ...x, until: t(x.until) })),
     ],
-    timer: src.timer ? [src.timer.side, t(src.timer.deadline)] : null,
+    timer: src.timer ? [src.timer.side, t(src.timer.deadline), Math.round(src.timer.ms)] : null,
     frozen: src.frozenAt === null ? null : t(src.frozenAt),
   };
 }
@@ -245,7 +272,7 @@ export interface CongklakShown {
   flashKey: number;
   toasts: Toast[];
   bubbles: [Bubble[], Bubble[]];
-  timer: { side: Side; deadline: number } | null;
+  timer: { side: Side; deadline: number; ms: number } | null;
   frozen: number | null;
 }
 
@@ -300,10 +327,11 @@ function parse(raw: unknown): CongklakShown {
   const timerRaw = r.timer;
   let timer: CongklakShown['timer'] = null;
   if (timerRaw !== null) {
-    if (!Array.isArray(timerRaw) || timerRaw.length !== 2) fail();
-    const [side, deadline] = timerRaw as unknown[];
+    if (!Array.isArray(timerRaw) || timerRaw.length !== 3) fail();
+    const [side, deadline, ms] = timerRaw as unknown[];
+    if (!isNum(ms) || ms <= 0) fail();
     if (!isSide(side) || !isNum(deadline)) fail();
-    timer = { side, deadline };
+    timer = { side, deadline, ms };
   }
   const frozen = r.frozen;
   if (frozen !== null && !isNum(frozen)) fail();

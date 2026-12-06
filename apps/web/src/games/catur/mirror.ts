@@ -5,11 +5,12 @@
  * Pure.
  */
 import { type Fruit, isFruit, type Look, type PlayerInfo, parseLook } from '@hoorah/protocol';
+import { isLevel, type Level } from '../common/level';
 import { type Color, opposite } from './chess';
 import type { EndReason, Mode, Outcome, Phase } from './logic';
 import type { MatchView, ShownMove, ShownVote } from './tv';
 
-export const MIRROR_VERSION = 1;
+export const MIRROR_VERSION = 2;
 
 /** One player as the view draws them (avatar, ring colour, name, dimmed when offline). */
 export type MirrorPerson = [id: number, name: string, fruit: Fruit, look: Look, color: string, on: 0 | 1];
@@ -21,8 +22,13 @@ export interface CaturMirror {
   v: typeof MIRROR_VERSION;
   mode: Mode;
   min: number;
-  /** Increment per move, ms. */
+  /** Increment per move, ms (0 after a Gila sudden-death stage begins). */
   inc: number;
+  lv: Level;
+  /** Clocks run: 1 (Seru, Gila) or 0 (Santai). */
+  tm: 0 | 1;
+  /** Team vote length, ms. */
+  vm: number;
   phase: Phase;
   w: number[];
   b: number[];
@@ -79,6 +85,9 @@ export function toMirror(
     mode: match.mode,
     min: match.minutes,
     inc: match.increment,
+    lv: match.level,
+    tm: match.timed ? 1 : 0,
+    vm: match.voteMs,
     phase: match.phase,
     w: [...match.sides.w],
     b: [...match.sides.b],
@@ -180,6 +189,7 @@ function parse(raw: unknown): CaturShown | null {
   if (!oneOf(MODES, r.mode) || !oneOf(PHASES, r.phase) || !isColor(r.turn) || !isColor(r.c0)) return null;
   if (!isNum(r.min) || !isNum(r.inc) || !isNum(r.pu) || !isNum(r.vu) || typeof r.held !== 'boolean')
     return null;
+  if (!isLevel(r.lv) || (r.tm !== 0 && r.tm !== 1) || !isNum(r.vm) || r.vm <= 0) return null;
   if (!isNum(r.mat) || typeof r.board !== 'string' || !BOARD_RE.test(r.board)) return null;
   const w = ids(r.w);
   const b = ids(r.b);
@@ -234,6 +244,9 @@ function parse(raw: unknown): CaturShown | null {
     mode: r.mode,
     minutes: r.min,
     increment: r.inc,
+    level: r.lv,
+    timed: r.tm === 1,
+    voteMs: r.vm,
     phase,
     sides: { w, b },
     outcome,
@@ -248,7 +261,7 @@ function parse(raw: unknown): CaturShown | null {
     tally: () => tally.map(({ move, count, voters }) => ({ move, count, voters })),
     captures: () => ({ w: capW.split(''), b: capB.split('') }),
     material: () => r.mat as number,
-    timeLeft: (c, now) => Math.max(0, running && turn === c ? clock[c] - (now - at) : clock[c]),
+    timeLeft: (c, now) => Math.max(0, running && r.tm === 1 && turn === c ? clock[c] - (now - at) : clock[c]),
     isConnected: (id) => on.has(id),
     sanOf: (move) => sanOf.get(move) ?? move,
   };
