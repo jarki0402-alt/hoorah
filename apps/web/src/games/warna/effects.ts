@@ -12,7 +12,19 @@ import { TUNE, type World, type WorldEvent } from './world';
 export type FxEvent =
   | Extract<
       WorldEvent,
-      { type: 'jump' | 'land' | 'die' | 'respawn' | 'gem' | 'checkpoint' | 'bounce' | 'assist' | 'clear' }
+      {
+        type:
+          | 'jump'
+          | 'land'
+          | 'die'
+          | 'respawn'
+          | 'gem'
+          | 'reveal'
+          | 'checkpoint'
+          | 'bounce'
+          | 'assist'
+          | 'clear';
+      }
     >
   | { type: 'ping'; key: number }
   | { type: 'restart' }
@@ -24,6 +36,7 @@ const FX_TYPES: ReadonlySet<string> = new Set([
   'die',
   'respawn',
   'gem',
+  'reveal',
   'checkpoint',
   'bounce',
   'assist',
@@ -37,7 +50,8 @@ export function isFx(e: WorldEvent): e is Extract<FxEvent, WorldEvent> {
 const YELLOW = '#FFE27A';
 const WHITE = '#FFFFFF';
 
-export function showEffect(scene: WarnaScene, hud: Hud, w: World | null, e: FxEvent): void {
+/** `penaltyS`: seconds a fall adds at this difficulty (0 on Santai), shown with the fall. */
+export function showEffect(scene: WarnaScene, hud: Hud, w: World | null, e: FxEvent, penaltyS = 0): void {
   switch (e.type) {
     case 'jump':
       scene.onJump(e.key);
@@ -49,7 +63,14 @@ export function showEffect(scene: WarnaScene, hud: Hud, w: World | null, e: FxEv
       scene.onDie(e.key, e.x, e.y);
       if (!w?.chars[e.key]) return;
       const p = scene.toStage(e.x, e.y);
-      hud.float(STR.backFloat, p.x, p.y - 30, WHITE);
+      hud.float(penaltyS > 0 ? STR.penaltyFloat(penaltyS) : STR.backFloat, p.x, p.y - 30, WHITE);
+      return;
+    }
+    case 'reveal': {
+      const g = w?.gems[e.gem];
+      if (!g) return;
+      const p = scene.toStage(g.x + 0.5, g.y);
+      hud.float(STR.revealFloat, p.x, p.y - 8, YELLOW);
       return;
     }
     case 'respawn':

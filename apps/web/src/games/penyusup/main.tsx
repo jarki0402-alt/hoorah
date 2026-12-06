@@ -8,6 +8,7 @@ import { connect, type HoorahGame, type MusicIntensity } from '@hoorah/sdk';
 import { effect, signal } from '@preact/signals';
 import { render } from 'preact';
 import { celebrate, confetti } from '../../shared/confetti';
+import { levelFrom } from '../common/level';
 import { fontsReady, mountStage } from '../common/stage';
 import { loadJson, saveJson } from '../common/store';
 import { type PenyusupEvent, PenyusupMatch, type Phase } from './logic';
@@ -165,6 +166,10 @@ class PenyusupDriver implements ScreenModel {
           this.game.sfx(e.correct ? 'super' : 'wrong');
           if (e.correct) this.later(celebrate, 200);
           break;
+        case 'card':
+          // Secret: only the player's own phone reacts, the main screen stays silent.
+          this.game.vibrate(e.id, [20, 30, 20, 30, 60]);
+          break;
       }
     }
     this.setMusic();
@@ -272,6 +277,9 @@ class PenyusupDriver implements ScreenModel {
       case 'lock':
         events = m.lock(from, now);
         break;
+      case 'card':
+        events = m.useCard(from, now);
+        break;
       case 'word':
         if (typeof a.value !== 'string' || a.value.length > 40) break;
         if (m.phase === 'guess') events = m.guess(from, a.value, now);
@@ -376,6 +384,7 @@ async function boot(): Promise<void> {
     now: game.now(),
     players: presence(game),
     recent: new Set(recent),
+    level: levelFrom(game.settings),
   });
   const driver = new PenyusupDriver(game, match);
   // Remember played pairs when each ronde is dealt, so the next session draws fresh ones.

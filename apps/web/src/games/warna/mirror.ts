@@ -16,6 +16,7 @@
  * the stage clock at server time (what the Host shows, not the delayed stage).
  */
 import { type Look, parseLook } from '@hoorah/protocol';
+import type { Level as Difficulty } from '../common/level';
 import type { FxEvent } from './effects';
 import type { ScoreLine } from './hudstate';
 import { BIOME_IDS, type BiomeId, Cell, COLS, type HintTarget, LEVELS, type Level, ROWS } from './levels';
@@ -65,6 +66,12 @@ const F_ALL = 63;
 const S_GEMS = 1;
 const S_TIME = 2;
 const S_SKIP = 4;
+const S_HINT = 8;
+const S_NEAR = 16;
+const S_ALL = 31;
+const DIFFICULTIES: readonly Difficulty[] = ['santai', 'seru', 'gila'];
+/** Most stages a session can string together (3-star streak). */
+const STREAK_MAX = 999;
 
 /* ------------------------------------------------------------------ packet */
 
@@ -75,8 +82,15 @@ export type CharRow = [x: number, y: number, vx: number, flags: number];
 /** An effect: number, kind letter, then its fields. */
 export type EventRow = (number | string)[];
 export type HintRow = [target: HintTarget, kind: HintInfo['kind'], x: number, y: number, level: number];
-/** Last stage: time (ms), gems, gem total, flags. */
-export type ScoreRow = [time: number, gems: number, gemTotal: number, flags: number];
+/** Last stage: time (ms, with fall seconds), gems, gem total, flags, fall seconds (ms), time-star par (s). */
+export type ScoreRow = [
+  time: number,
+  gems: number,
+  gemTotal: number,
+  flags: number,
+  penalty: number,
+  par: number,
+];
 
 /** The stage being drawn (the Host's current World). */
 export interface StageRow {
@@ -93,8 +107,9 @@ export interface StageRow {
   bx: number[];
   /** Lift tops. */
   lf: number[];
-  /** Gems taken, plates down, levers on, checkpoints lit: one '0'/'1' each. */
+  /** Gems taken, gems still hidden (permata gaib), plates down, levers on, checkpoints lit: one '0'/'1' each. */
   gm: string;
+  gh: string;
   pl: string;
   lv: string;
   cp: string;
@@ -128,6 +143,10 @@ export interface WarnaMirror {
   /** Stage clock and the wait before the next level starts by itself (ms). */
   pt: number;
   nl: number;
+  /** Difficulty, fall seconds of this stage (ms) and the session's 3-star streak. */
+  dl: Difficulty;
+  pn: number;
+  sk: number;
   tip: boolean;
   hi: HintRow | null;
   /** Restart vote: votes, needed. */
@@ -209,6 +228,7 @@ function stageRow(w: World, src: MirrorSource): StageRow {
     bx,
     lf: w.lifts.map((l) => q(l.y)),
     gm: bits(w.gems.map((g) => g.taken)),
+    gh: bits(w.gems.map((g) => g.hidden)),
     pl: bits(w.plateOn),
     lv: bits(w.leverOn),
     cp: bits(w.checkpointLit),
@@ -243,6 +263,9 @@ export function toMirror(src: MirrorSource, ev: EventRow[], en: number, epoch: n
     // Clocks show whole seconds rounded down (the wait: up), so ms are cut the same way.
     pt: Math.floor(m.playT * 1000),
     nl: Math.ceil(m.nextLeft() * 1000),
+    dl: m.difficulty,
+    pn: Math.round(m.penalty * 1000),
+    sk: m.streak(),
     tip: src.tip,
     hi: h ? [h.target, h.kind, q(h.x), q(h.y), h.level] : null,
     vo: m.phase === 'play' && m.voteLeft > 0 ? [m.votes.size, m.voteNeed()] : null,
@@ -251,7 +274,13 @@ export function toMirror(src: MirrorSource, ev: EventRow[], en: number, epoch: n
           Math.floor(s.time * 1000),
           s.gems,
           s.gemTotal,
-          (s.starGems ? S_GEMS : 0) | (s.starTime ? S_TIME : 0) | (s.skipped ? S_SKIP : 0),
+          (s.starGems ? S_GEMS : 0) |
+            (s.starTime ? S_TIME : 0) |
+            (s.skipped ? S_SKIP : 0) |
+            (s.hinted ? S_HINT : 0) |
+            (s.near ? S_NEAR : 0),
+          Math.round(s.penalty * 1000),
+          s.par,
         ]
       : null,
     sg: m.sim ? stageRow(m.sim, { ...src, color }) : null,
@@ -272,6 +301,8 @@ function eventRow(e: FxEvent, n: number): EventRow {
       return [n, 'r', e.key];
     case 'gem':
       return [n, 'g', e.key, e.gem];
+    case 'reveal':
+      return [n, 'v', e.key, e.gem];
     case 'checkpoint':
       return [n, 'k', e.key, e.x, e.y];
     case 'bounce':
@@ -352,6 +383,7 @@ export interface MirrorStage {
   boxes: { x: number; y: number; pushers: number }[];
   lifts: number[];
   gems: boolean[];
+  hidden: boolean[];
   plates: boolean[];
   levers: boolean[];
   checkpoints: boolean[];
@@ -391,6 +423,10 @@ export interface MirrorState {
   /** Seconds. */
   playT: number;
   nextLeft: number;
+  difficulty: Difficulty;
+  /** Fall seconds of this stage. */
+  penalty: number;
+  streak: number;
   tip: boolean;
   hint: MirrorHint | null;
   vote: { count: number; need: number } | null;
@@ -447,11 +483,12 @@ function parseHint(v: unknown): MirrorHint | null {
 }
 
 function parseScore(v: unknown): ScoreLine | null {
-  if (!Array.isArray(v) || v.length !== 4) return null;
-  const [time, gems, total, flags] = v as unknown[];
+  if (!Array.isArray(v) || v.length !== 6) return null;
+  const [time, gems, total, flags, penalty, par] = v as unknown[];
   if (!isNat(time) || time > PLAY_MAX_MS || !isNat(gems) || !isNat(total) || gems > total || total > 999)
     return null;
-  if (!isNat(flags) || flags > 7) return null;
+  if (!isNat(flags) || flags > S_ALL || !isNat(penalty) || penalty > time || !isNat(par) || par > 3600)
+    return null;
   return {
     time: time / 1000,
     gems,
@@ -459,6 +496,10 @@ function parseScore(v: unknown): ScoreLine | null {
     starGems: (flags & S_GEMS) !== 0,
     starTime: (flags & S_TIME) !== 0,
     skipped: (flags & S_SKIP) !== 0,
+    hinted: (flags & S_HINT) !== 0,
+    near: (flags & S_NEAR) !== 0,
+    penalty: penalty / 1000,
+    par,
   };
 }
 
@@ -510,10 +551,11 @@ function parseStage(v: unknown): MirrorStage | null {
   const lifts = parseList(v.lf, level.lifts.length, (x) => (inY(x) ? x / Q : null));
   if (!lifts || lifts.length !== level.lifts.length) return null;
   const gems = parseBits(v.gm, level.gems.length);
+  const hidden = parseBits(v.gh, level.gems.length);
   const plates = parseBits(v.pl, level.plates.length);
   const levers = parseBits(v.lv, level.levers.length);
   const checkpoints = parseBits(v.cp, level.checkpoints.length);
-  if (!gems || !plates || !levers || !checkpoints) return null;
+  if (!gems || !hidden || !plates || !levers || !checkpoints) return null;
   if (!isNat(v.ac) || v.ac > 15) return null;
   const channels = doorChannels(level);
   const doors = parseList(v.dr, channels.length, (x) => (isNat(x) && x <= DQ ? x / DQ : null));
@@ -529,6 +571,7 @@ function parseStage(v: unknown): MirrorStage | null {
     boxes,
     lifts,
     gems,
+    hidden,
     plates,
     levers,
     checkpoints,
@@ -561,6 +604,9 @@ function parseEvent(v: unknown): MirrorEvent | null {
       break;
     case 'g':
       if (len(4) && key(a) && isNat(b) && b < 999) e = { type: 'gem', key: a, gem: b };
+      break;
+    case 'v':
+      if (len(4) && key(a) && isNat(b) && b < 999) e = { type: 'reveal', key: a, gem: b };
       break;
     case 'k':
       if (len(5) && key(a) && isNat(b) && b < COLS && isNat(c) && c < ROWS)
@@ -606,6 +652,8 @@ export function applyMirror(json: unknown): MirrorState | null {
   if (!progress || !isBool(s.lim) || !isText(s.hn, NAME_MAX) || !isBool(s.hold) || !isBool(s.tip))
     return null;
   if (!isNat(s.pt) || s.pt > PLAY_MAX_MS || !isNat(s.nl) || s.nl > NEXT_MAX_MS) return null;
+  if (!oneOf(DIFFICULTIES, s.dl) || !isNat(s.pn) || s.pn > PLAY_MAX_MS || !isNat(s.sk) || s.sk > STREAK_MAX)
+    return null;
   const hint = s.hi === null ? null : parseHint(s.hi);
   if (s.hi !== null && !hint) return null;
   let vote: MirrorState['vote'] = null;
@@ -635,6 +683,9 @@ export function applyMirror(json: unknown): MirrorState | null {
     hold: s.hold,
     playT: s.pt / 1000,
     nextLeft: s.nl / 1000,
+    difficulty: s.dl,
+    penalty: s.pn / 1000,
+    streak: s.sk,
     tip: s.tip,
     hint,
     vote,
@@ -766,6 +817,7 @@ export function poseWorld(w: World, a: MirrorStage, b: MirrorStage | null, k: nu
   });
   w.gems.forEach((g, i) => {
     g.taken = a.gems[i] ?? g.taken;
+    g.hidden = a.hidden[i] ?? g.hidden;
   });
   a.plates.forEach((on, i) => {
     w.plateOn[i] = on;

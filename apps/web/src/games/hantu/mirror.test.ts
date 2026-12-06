@@ -212,6 +212,13 @@ describe('hantu mirror: packing', () => {
       { ...good, w: { ...stage, gh: [100] } },
       { ...good, w: { ...stage, pg: [100, 100, 99_999] } },
       { ...good, w: { ...stage, rs: undefined } },
+      { ...good, w: { ...stage, tr: 'boards' } },
+      { ...good, w: { ...stage, tr: [[99, 1]] } },
+      { ...good, w: { ...stage, tr: [[1]] } },
+      { ...good, w: { ...stage, tr: Array.from({ length: 17 }, () => [1, 1]) } },
+      { ...good, w: { ...stage, nz: [100, 100] } },
+      { ...good, w: { ...stage, nz: [100, 100, 99_999] } },
+      { ...good, w: { ...stage, nz: [-5, 100, 0] } },
     ];
     for (const b of bad) expect(applyMirror(b), JSON.stringify(b)?.slice(0, 80)).toBeNull();
     // Random corruption never throws.
@@ -232,6 +239,18 @@ describe('hantu mirror: packing', () => {
 });
 
 describe('hantu mirror: secrecy', () => {
+  it('round-trips the creaky boards and the creak ring, never who stepped on it', () => {
+    const { m, w } = hunt(4);
+    expect(w.traps.length).toBeGreaterThan(0);
+    const t = w.traps[0]!;
+    w.noise = { x: t.x + 0.5, y: t.y + 0.5, age: 0.4, by: 2 };
+    const s = decode(m);
+    expect(s.stage!.traps).toEqual(w.traps.map((b) => ({ x: b.x, y: b.y })));
+    expect(s.stage!.noise).toEqual({ x: t.x + 0.5, y: t.y + 0.5, age: 0.4, by: -1 });
+    w.noise = null;
+    expect(decode(m).stage!.noise).toBeNull();
+  });
+
   it('sends nothing of a ghost no light touches: packets do not depend on where it hides', () => {
     const { m, w } = hunt(8);
     dark(w);

@@ -7,9 +7,9 @@
  * the stage reveals them (a mid-round score would give away who voted for an impostor).
  */
 import { type PlayerInfo, parseLook } from '@hoorah/protocol';
+import { isLevel, type Level } from '../common/level';
 import {
   CLUE_MAX,
-  clockLength,
   MAX_VOTES,
   type Mode,
   type PenyusupMatch,
@@ -17,6 +17,7 @@ import {
   type Phase,
   type Role,
   type RoundOutcome,
+  type Rumour,
   rankStandings,
   type SceneSeat,
   type Settings,
@@ -51,6 +52,8 @@ const MAX_ROUNDS = 10;
 const WALL_MAX = 8;
 /** Words, guesses and names: generous caps, the stage clips anything longer anyway. */
 const TEXT_MAX = 40;
+/** Longest clock any phase can run (ms). */
+const CLOCK_MAX = 60_000;
 
 /** Seat flags, packed into one number per seat. */
 const F_PRESENT = 1;
@@ -69,8 +72,17 @@ export interface PenyusupMirror {
   /** Ronde index (-1 before the first deal) and rondes in the session. */
   r: number;
   n: number;
-  /** Vote cycles already held this ronde. */
+  /** Vote cycles already held this ronde, and the most this ronde may hold. */
   vo: number;
+  mx: number;
+  /** Difficulty level (Santai/Seru/Gila). */
+  lv: Level;
+  /** Full length of the current clock (ms), for the ring. */
+  cl: number;
+  /** Kabar burung: named id and truth (-1 = still secret, 0 = lie, 1 = true). */
+  ru: [number, number] | null;
+  /** Rondes won in a row, players on a streak of 2+ (ronde end only). */
+  sk: [number, number][];
   /** Host's player id (the setup poster names them). */
   h: number | null;
   /** Server ms the clock reaches zero (0 when none runs or while held). */
@@ -95,12 +107,12 @@ export interface PenyusupMirror {
   /** Clue just shown and the typed clue wall (clue phase only). */
   lc: [number, string] | null;
   cw: [number, string][];
-  /** Vote count: per target id, votes, voters; out; tie (tally, reveal, guess). */
-  ta: { c: [number, number, number[]][]; o: number | null; t: boolean } | null;
+  /** Vote count: per target id, votes, voters; out; tie; doubled voters; shielded (tally, reveal, guess). */
+  ta: { c: [number, number, number[]][]; o: number | null; t: boolean; d: number[]; s: number[] } | null;
   /** Si Kosong's guess: text, correct (guess phase only). */
   gu: [string, boolean] | null;
-  /** Ronde result: side, reason, warga word, other word (ronde end only). */
-  oc: [Side, RoundOutcome['reason'], string, string] | null;
+  /** Ronde result: side, reason, warga word, other word, near miss (ronde end only). */
+  oc: [Side, RoundOutcome['reason'], string, string, boolean] | null;
   pl: SeatInfo[];
 }
 
@@ -138,6 +150,11 @@ export function toMirror(match: PenyusupMatch, extras: MirrorExtras): PenyusupMi
     r: m.round,
     n: m.rounds,
     vo: m.votes,
+    mx: m.maxVotes,
+    lv: m.level,
+    cl: m.phaseLength(),
+    ru: m.rumour ? [m.rumour.id, m.rumour.truth === null ? -1 : m.rumour.truth ? 1 : 0] : null,
+    sk: ph === 'roundEnd' ? m.table.filter((s) => s.streak >= 2).map((s) => [s.id, s.streak]) : [],
     h: extras.hostId,
     end: m.held ? 0 : m.clockEnd(),
     left: m.held ? Math.round(m.msLeft()) : 0,
@@ -153,10 +170,16 @@ export function toMirror(match: PenyusupMatch, extras: MirrorExtras): PenyusupMi
     lc: clue && m.lastClue ? [m.lastClue.id, m.lastClue.text] : null,
     cw: clue && m.settings.mode === 'ketik' ? m.clueWall.slice(-WALL_MAX).map((c) => [c.id, c.text]) : [],
     ta: tally
-      ? { c: tally.counts.map((c) => [c.id, c.votes, [...c.from]]), o: tally.out, t: tally.tie }
+      ? {
+          c: tally.counts.map((c) => [c.id, c.votes, [...c.from]]),
+          o: tally.out,
+          t: tally.tie,
+          d: [...tally.doubled],
+          s: [...tally.shielded],
+        }
       : null,
     gu: ph === 'guess' && m.guessed ? [m.guessed.text, m.guessed.correct] : null,
-    oc: o ? [o.side, o.reason, o.wargaWord, o.bedaWord] : null,
+    oc: o ? [o.side, o.reason, o.wargaWord, o.bedaWord, o.near] : null,
     pl: extras.players
       .filter((p) => ids.has(p.id))
       .map((p) => ({ id: p.id, name: p.name, color: p.color, look: p.look })),
@@ -217,14 +240,24 @@ function parseTally(v: unknown): PenyusupMirror['ta'] | undefined {
   if (v === null) return null;
   if (!isObj(v) || !isBool(v.t) || (v.o !== null && !isNat(v.o))) return undefined;
   const c = parseList(v.c, parseTallyRow);
-  return c ? { c, o: v.o, t: v.t } : undefined;
+  const d = parseList(v.d, natOrNull);
+  const s = parseList(v.s, natOrNull);
+  return c && d && s ? { c, o: v.o, t: v.t, d, s } : undefined;
 }
 
 function parseOutcome(v: unknown): PenyusupMirror['oc'] | undefined {
   if (v === null) return null;
-  if (!isTuple(v, 4) || !oneOf(SIDES, v[0]) || !oneOf(REASONS, v[1])) return undefined;
-  if (!isText(v[2], TEXT_MAX) || !isText(v[3], TEXT_MAX)) return undefined;
-  return [v[0], v[1], v[2], v[3]];
+  if (!isTuple(v, 5) || !oneOf(SIDES, v[0]) || !oneOf(REASONS, v[1])) return undefined;
+  if (!isText(v[2], TEXT_MAX) || !isText(v[3], TEXT_MAX) || !isBool(v[4])) return undefined;
+  return [v[0], v[1], v[2], v[3], v[4]];
+}
+
+function parseRumour(v: unknown): [number, number] | null {
+  return isTuple(v, 2) && isNat(v[0]) && isInt(v[1]) && v[1] >= -1 && v[1] <= 1 ? [v[0], v[1]] : null;
+}
+
+function parseStreak(v: unknown): [number, number] | null {
+  return isTuple(v, 2) && isNat(v[0]) && isNat(v[1]) && v[1] <= MAX_ROUNDS ? [v[0], v[1]] : null;
 }
 
 function parseGuess(v: unknown): [string, boolean] | null {
@@ -254,6 +287,8 @@ export function applyMirror(json: unknown): PenyusupMirror | null {
   if (!oneOf(PHASES, j.ph) || !oneOf(STEPS, j.st)) return null;
   if (!isInt(j.n) || j.n < 1 || j.n > MAX_ROUNDS || !isInt(j.r) || j.r < -1 || j.r >= j.n) return null;
   if (!isNat(j.vo) || j.vo > MAX_VOTES || (j.h !== null && !isNat(j.h))) return null;
+  if (!isInt(j.mx) || j.mx < 1 || j.mx > MAX_VOTES || !isLevel(j.lv)) return null;
+  if (!isNat(j.cl) || j.cl > CLOCK_MAX) return null;
   if (!isNum(j.end) || !isNum(j.left) || j.left < 0 || !isBool(j.held)) return null;
   if (!isNat(j.tu) || !isTuple(j.ci, 2) || !isNat(j.ci[0]) || !isNat(j.ci[1])) return null;
   const se = parseSettings(j.se);
@@ -269,8 +304,10 @@ export function applyMirror(json: unknown): PenyusupMirror | null {
   const gu = parseOptional(j.gu, parseGuess);
   const oc = parseOutcome(j.oc);
   const pl = parseList(j.pl, parsePlayer);
+  const ru = parseOptional(j.ru, parseRumour);
+  const sk = parseList(j.sk, parseStreak);
   if (!se || !ro || !rl || wd === undefined || !sc || !ga || !ord || lc === undefined || !cw) return null;
-  if (ta === undefined || gu === undefined || oc === undefined || !pl) return null;
+  if (ta === undefined || gu === undefined || oc === undefined || !pl || ru === undefined || !sk) return null;
   return {
     v: 1,
     ph: j.ph,
@@ -279,6 +316,11 @@ export function applyMirror(json: unknown): PenyusupMirror | null {
     r: j.r,
     n: j.n,
     vo: j.vo,
+    mx: j.mx,
+    lv: j.lv,
+    cl: j.cl,
+    ru,
+    sk,
     h: j.h,
     end: j.end,
     left: j.left,
@@ -306,6 +348,7 @@ function seatsOf(state: PenyusupMirror): SceneSeat[] {
   const roles = new Map(state.rl);
   const scores = new Map(state.sc);
   const gains = new Map(state.ga);
+  const streaks = new Map(state.sk);
   return state.ro.map(([id, f], joinIndex) => ({
     id,
     joinIndex,
@@ -318,6 +361,7 @@ function seatsOf(state: PenyusupMirror): SceneSeat[] {
     word: state.wd && state.wd[0] === id ? state.wd[1] : null,
     score: scores.get(id) ?? 0,
     gained: gains.get(id) ?? 0,
+    streak: streaks.get(id) ?? 0,
   }));
 }
 
@@ -384,6 +428,16 @@ export class MirrorScene implements PenyusupScene {
   get votes(): number {
     return this.state.vo;
   }
+  get maxVotes(): number {
+    return this.state.mx;
+  }
+  get level(): Level {
+    return this.state.lv;
+  }
+  get rumour(): Rumour | null {
+    const r = this.state.ru;
+    return r ? { id: r[0], truth: r[1] < 0 ? null : r[1] === 1 } : null;
+  }
   get roster(): readonly SceneSeat[] {
     return this.seats;
   }
@@ -421,7 +475,13 @@ export class MirrorScene implements PenyusupScene {
   get tally(): Tally | null {
     const t = this.state.ta;
     if (!t) return null;
-    return { counts: t.c.map(([id, votes, from]) => ({ id, votes, from })), out: t.o, tie: t.t };
+    return {
+      counts: t.c.map(([id, votes, from]) => ({ id, votes, from })),
+      out: t.o,
+      tie: t.t,
+      doubled: t.d,
+      shielded: t.s,
+    };
   }
   get guessed(): { text: string; correct: boolean } | null {
     const g = this.state.gu;
@@ -429,7 +489,7 @@ export class MirrorScene implements PenyusupScene {
   }
   get outcome(): Omit<RoundOutcome, 'kosongId'> | null {
     const o = this.state.oc;
-    return o ? { side: o[0], reason: o[1], wargaWord: o[2], bedaWord: o[3] } : null;
+    return o ? { side: o[0], reason: o[1], wargaWord: o[2], bedaWord: o[3], near: o[4] } : null;
   }
 
   seat(id: number): SceneSeat | undefined {
@@ -445,7 +505,7 @@ export class MirrorScene implements PenyusupScene {
   }
 
   phaseLength(): number {
-    return clockLength(this.state.ph);
+    return this.state.cl;
   }
 
   hostId(): number | null {

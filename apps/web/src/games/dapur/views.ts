@@ -213,6 +213,9 @@ function alertFor(
     };
   }
   if (t - c.hitAt < HIT_ALERT_MS) return { title: STR.alertHit, body: STR.alertHitBody, tone: 'red' };
+  // The secret heads-up: only this cook's phone knows what the special guest will order.
+  if (m.vipTip?.id === c.id)
+    return { title: STR.alertVip, body: STR.alertVipBody(STR.dishes[m.vipTip.dish]), tone: 'yellow' };
   return undefined;
 }
 
@@ -278,16 +281,18 @@ function guidePad(m: DapurMatch, c: Chef, t: number, g: Guide): ControllerView {
 
 export function padView(m: DapurMatch, c: Chef, t: number, guide: Guide | null = null): ControllerView {
   if (guide && m.practice) return guidePad(m, c, t, guide);
+  const stats = [
+    { label: STR.statTime, value: formatClock(m.timeLeft(t)) },
+    { label: STR.statScore, value: formatScore(m.score) },
+  ];
+  if (m.orders.streak >= 2) stats.push({ label: STR.statStreak, value: `${m.orders.streak}×` });
   const view: ControllerView = {
     kind: 'pad',
     mode: 'stick',
     color: c.color,
-    eyebrow: sideTag(m, c),
+    eyebrow: m.orders.rush ? STR.rushEyebrow(sideTag(m, c)) : sideTag(m, c),
     title: hintFor(m, c, t),
-    stats: [
-      { label: STR.statTime, value: formatClock(m.timeLeft(t)) },
-      { label: STR.statScore, value: formatScore(m.score) },
-    ],
+    stats,
     buttons: PAD_BUTTONS,
   };
   if (c.held) view.carry = { label: itemLabel(c.held), color: itemColor(c.held) };
@@ -319,6 +324,8 @@ export interface RoundSummary {
   delivered: number;
   missed: number;
   tips: number;
+  /** Most tickets served in a row without a miss. */
+  streak: number;
   /** Award titles per cook. */
   awards: ReadonlyMap<number, string[]>;
 }

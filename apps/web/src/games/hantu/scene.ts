@@ -23,7 +23,7 @@ import {
 } from './light';
 import { COLS, type HauntMap, ROWS } from './maps';
 import { drawMap, GLOW, GRAIN, HeadBank, KEY, makeSprites, RENDER_SCALE, skinKey, TILE } from './textures';
-import { type GhostPing, PING_S, type Skin, TUNE } from './world';
+import { type GhostPing, NOISE_S, type Noise, PING_S, type Skin, TUNE } from './world';
 
 const MAP_W = COLS * TILE;
 const MAP_H = ROWS * TILE;
@@ -60,6 +60,9 @@ export interface StageModel {
   /** Null: nothing of the ghost is drawn (a far-away screen only learns where it is while it shows). */
   readonly ghost: StageGhost | null;
   readonly ping: GhostPing | null;
+  /** Creaky boards (tiles) and the creak ringing right now. */
+  readonly traps: readonly { readonly x: number; readonly y: number }[];
+  readonly noise: Noise | null;
   readonly exitOpen: boolean;
   readonly fuse: number;
   readonly fuseOn: boolean;
@@ -325,12 +328,33 @@ export class HantuScene extends Phaser.Scene {
       img.setVisible(!k.taken);
       img.y = k.y * TILE + 20 + Math.sin(now * 3 + i) * 2;
     });
+    // Creaky boards: a loose plank with a crack, under the dark (seen in light, like the keys).
+    for (const tr of w.traps) {
+      const x = tr.x * TILE;
+      const y = tr.y * TILE;
+      g.fillStyle(0x6b4a2b, 1);
+      g.fillRect(x + 5, y + 13, TILE - 10, 14);
+      g.lineStyle(2, 0x2a1a0e, 1);
+      g.lineBetween(x + 10, y + 16, x + 20, y + 24);
+      g.lineBetween(x + 20, y + 24, x + 30, y + 17);
+    }
   }
 
   /** Three red blinks with a growing ring where the ghost was when the ping fired. */
   private drawPing(w: StageModel): void {
     const g = this.pingG;
     g.clear();
+    // A creak: two orange rings spreading from the board, over the dark so everyone sees it.
+    const n = w.noise;
+    if (n) {
+      const k = Math.min(1, n.age / NOISE_S);
+      const nx = n.x * TILE;
+      const ny = n.y * TILE;
+      g.lineStyle(4, 0xff8a1f, 0.9 * (1 - k));
+      g.strokeCircle(nx, ny, 14 + k * 46);
+      g.lineStyle(3, 0xffc928, 0.7 * (1 - k));
+      g.strokeCircle(nx, ny, 8 + k * 26);
+    }
     const p = w.ping;
     if (!p) return;
     const phase = ((p.age / PING_S) * 3) % 1;

@@ -126,6 +126,9 @@ function hostHud(m: WarnaMatch, tip: boolean): HudState {
     limited: m.limited,
     host: 'Pemain Ke 01',
     playT: m.playT,
+    difficulty: m.difficulty,
+    penalty: m.penalty,
+    streak: m.streak(),
     nextLeft: m.nextLeft(),
     tip,
     hint: m.currentHint(),
@@ -149,6 +152,9 @@ function farHud(s: MirrorState, w: World | null): HudState {
     limited: s.limited,
     host: s.host,
     playT: s.playT,
+    difficulty: s.difficulty,
+    penalty: s.penalty,
+    streak: s.streak,
     nextLeft: s.nextLeft,
     tip: s.tip,
     hint: s.hint && w ? hintAt(s.hint, w) : null,
@@ -301,6 +307,45 @@ describe('warna mirror', () => {
     expect(s.stage?.serial).toBe(1);
   });
 
+  it('mirrors Seru: hidden gems, fall seconds, the time-star alarm and the clear notes', () => {
+    const lv = LEVELS.find(
+      (l) => l.biome === 'hutan' && l.gems.some((g) => g.slot === 0) && l.gems.some((g) => g.slot === 1),
+    )!;
+    const m = new WarnaMatch(ALL_DONE, false, 'seru');
+    m.setPeople(people(2));
+    m.pickWorld(lv.biome);
+    m.toLevels();
+    m.pickLevel(lv.id);
+    m.start();
+    play(m, INTRO_S + 0.05);
+    const feed = new MirrorFeed(9);
+    let s = sameHud(m, feed, 1, 100);
+    expect(s.difficulty).toBe('seru');
+    expect(s.stage?.hidden).toEqual(m.sim!.gems.map((g) => g.hidden));
+    expect(s.stage?.hidden.some(Boolean)).toBe(true);
+    expect(farWorld(s)!.gems.map((g) => g.hidden)).toEqual(m.sim!.gems.map((g) => g.hidden));
+    // Fall seconds and the alarm close to the time star.
+    m.penalty = 6;
+    m.playT = m.par - m.penalty - 10;
+    s = sameHud(m, feed, 1, 200);
+    expect(s.penalty).toBe(6);
+    expect(hostHud(m, true).tip).toContain('detik lagi');
+    m.hint(1);
+    const w = m.sim!;
+    for (const c of w.chars) {
+      const door = w.level.exits.find((e) => e.slot % w.colors === c.slot)!;
+      c.x = door.x + (1 - TUNE.charW) / 2;
+      c.y = door.y + 1 - TUNE.charH;
+    }
+    play(m, 1);
+    expect(m.phase).toBe('clear');
+    s = sameHud(m, feed, 1, 300);
+    expect(s.score?.penalty).toBe(6);
+    expect(s.score?.hinted).toBe(true);
+    const card = farHud(s, farWorld(s)).overlay;
+    expect(card.kind === 'clear' && card.notes.length > 0).toBe(true);
+  });
+
   it('mirrors a lone player steering two characters', () => {
     const m = stageOf(LEVELS[0]!, 1);
     m.swap(1);
@@ -347,7 +392,15 @@ describe('warna mirror', () => {
       { ...good, hi: ['door', 'plate', 0, 0, 1] },
       { ...good, vo: [1] },
       { ...good, sc: [1000, 5, 2, 0] },
-      { ...good, sc: [1000, 1, 2, 8] },
+      { ...good, sc: [1000, 1, 2, 64, 0, 60] },
+      { ...good, sc: [1000, 1, 2, 0, 2000, 60] },
+      { ...good, dl: 'edan' },
+      { ...good, pn: -1 },
+      { ...good, sk: 1.5 },
+      { ...good, ev: [[1, 'v', 0]] },
+      bad((_, sg) => {
+        sg.gh = `${sg.gh as string}1`;
+      }),
       { ...good, ev: 'x' },
       { ...good, ev: [[1, 'j', 99]] },
       { ...good, ev: [[1, 'z', 0]] },

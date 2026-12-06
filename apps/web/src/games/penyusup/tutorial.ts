@@ -68,7 +68,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'type', text: 'Hangat' },
     },
     {
-      text: 'Pilih siapa yang beda. Suara dibuka bersamaan di layar.',
+      text: 'Pilih siapa yang beda. Seru dan Gila: ada kartu rahasia sekali pakai di HP.',
       scene: () =>
         scene(
           BG,

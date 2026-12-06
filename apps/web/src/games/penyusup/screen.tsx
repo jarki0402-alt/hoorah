@@ -11,7 +11,7 @@ import { THUMBS } from '../../controller/thumbs/penyusup';
 import type { Face } from '../../shared/art/fruits';
 import { svgUrl } from '../../shared/art/svg';
 import { Avatar } from '../../shared/ui';
-import { MAX_VOTES, type PenyusupScene, type SceneSeat } from './logic';
+import { clueMsFor, type PenyusupScene, type SceneSeat } from './logic';
 import { LANG_NAME, MODE_NAME, ROLE_NAME, STR } from './strings';
 
 /** Per-frame callbacks, driven by the driver's loop. */
@@ -148,9 +148,13 @@ function Header({ model }: { model: ScreenModel }) {
           {STR.modeChip} <b>{MODE_NAME[m.settings.mode].toUpperCase()}</b>
         </div>
       )}
-      {(m.phase === 'clue' || m.phase === 'vote' || m.phase === 'tally') && m.votes > 0 && (
-        <div class="ps-chip is-ghost">{STR.voteNo(m.votes + (m.phase === 'tally' ? 0 : 1), MAX_VOTES)}</div>
-      )}
+      {m.phase !== 'setup' && <div class="ps-chip is-ghost">{STR.levelChip[m.level]}</div>}
+      {(m.phase === 'clue' || m.phase === 'vote' || m.phase === 'tally') &&
+        (m.votes > 0 || m.maxVotes < 3) && (
+          <div class="ps-chip is-ghost">
+            {STR.voteNo(m.votes + (m.phase === 'tally' ? 0 : 1), m.maxVotes)}
+          </div>
+        )}
       <div class="ps-foot">{STR.footer(n, LANG_NAME[m.settings.lang].replace('Bahasa ', ''))}</div>
     </div>
   );
@@ -221,7 +225,30 @@ function Deal({ model }: { model: ScreenModel }) {
         <div class="ps-eyebrow">{STR.dealEyebrow}</div>
         <div class="ps-big">{STR.dealTitle}</div>
         <div class="ps-lead">{STR.dealBody}</div>
+        {m.isFinal && m.level !== 'santai' && <div class="ps-alert">{STR.dealFinal(m.maxVotes)}</div>}
+        {m.level !== 'santai' && <div class="ps-note">{STR.dealPace(Math.round(cluePace(m) / 1000))}</div>}
         <div class="ps-count">{STR.dealReady(seen, m.table.length)}</div>
+      </div>
+    </div>
+  );
+}
+
+/** The clue clock of this ronde as the deal announces it (same formula as the match). */
+function cluePace(m: PenyusupScene): number {
+  return m.phase === 'clue' ? m.phaseLength() : clueMsFor(m.level, m.round);
+}
+
+function Rumour({ model }: { model: ScreenModel }) {
+  const r = model.match.rumour;
+  const info = r ? model.info(r.id) : undefined;
+  if (!r || !info) return null;
+  return (
+    <div class="ps-rumour">
+      <Avatar look={info.look} ring={info.color} size={44} face="wow" />
+      <div>
+        <div class="ps-rumour-k">{STR.rumourTitle}</div>
+        <div class="ps-rumour-v">{STR.rumourBody(info.name)}</div>
+        <div class="ps-rumour-n">{STR.rumourNote}</div>
       </div>
     </div>
   );
@@ -307,7 +334,9 @@ function Vote({ model }: { model: ScreenModel }) {
         <div class="ps-big">{STR.voteTitleA}</div>
         <div class="ps-big is-yellow">{STR.voteTitleB}</div>
         <div class="ps-lead">{STR.voteBody}</div>
+        {m.level !== 'santai' && m.votes + 1 >= m.maxVotes && <div class="ps-alert">{STR.voteLast}</div>}
         <div class="ps-count">{STR.voteLocked(done, m.voters.length)}</div>
+        <Rumour model={model} />
       </div>
       <Clock model={model} big />
     </div>
@@ -351,6 +380,8 @@ function TallyView({ model }: { model: ScreenModel }) {
         })}
       </div>
       <div class={`ps-verdict ${t.out !== null ? 'is-out' : ''}`}>{head}</div>
+      {t.doubled.length > 0 && <div class="ps-note">{STR.tallyDouble(names(model, t.doubled))}</div>}
+      {t.shielded.length > 0 && <div class="ps-note">{STR.tallyShield(names(model, t.shielded))}</div>}
     </div>
   );
 }
@@ -422,10 +453,16 @@ function RoundEnd({ model }: { model: ScreenModel }) {
   );
   if (!o) return null;
   const rows = m.table.slice().sort((a, b) => b.gained - a.gained || a.joinIndex - b.joinIndex);
+  const rumour = m.rumour;
+  const rumourName = rumour ? (model.info(rumour.id)?.name ?? '') : '';
   return (
     <div class="ps-center ps-end">
       <div class={`ps-side is-${o.side}`}>{STR.sideTitle[o.side]}</div>
       <div class="ps-lead">{STR.reasonText[o.reason]}</div>
+      {o.near && <div class="ps-alert">{STR.nearMiss}</div>}
+      {rumour && rumour.truth !== null && (
+        <div class="ps-note">{rumour.truth ? STR.rumourTrue(rumourName) : STR.rumourLie(rumourName)}</div>
+      )}
       <div class="ps-words">
         <div class="ps-word-card">
           <span>{STR.wordWarga}</span>
@@ -453,7 +490,8 @@ function GainRow({ seat, info }: { seat: SceneSeat; info: SeatInfo | undefined }
       <Avatar look={info.look} ring={info.color} size={34} />
       <span class="ps-gain-name">{info.name}</span>
       <span class="ps-gain-role">{ROLE_NAME[seat.role]}</span>
-      <span class="ps-gain-pts">{STR.gained(seat.gained)}</span>
+      {seat.streak >= 2 && <span class="ps-gain-streak">{STR.streakChip(seat.streak)}</span>}
+      <span class={`ps-gain-pts ${seat.gained < 0 ? 'is-minus' : ''}`}>{STR.gained(seat.gained)}</span>
     </div>
   );
 }

@@ -434,6 +434,24 @@ export class Driver {
         this.sfx('back');
         this.hud.pushFeed(STR.feedBattery(this.nameOf(e.id)), t);
         return;
+      case 'creak':
+        this.sfx('tock', 400);
+        this.hud.pushFeed(STR.feedCreak(this.nameOf(e.id)), t);
+        this.buzz(e.id, [30, 30, 30]);
+        this.buzz(w.ghost.id, 30);
+        this.sendViews();
+        return;
+      case 'ramp':
+        if (e.stage === 'naik') {
+          this.sfx('tension');
+          this.say(STR.rampRise);
+        } else if (e.stage === 'puncak') {
+          this.sfx('gong');
+          this.say(STR.rampMidnight);
+          for (const r of w.residents) if (r.state === 'in') this.buzz(r.id, [60, 40, 60, 40, 60]);
+        }
+        this.sendViews();
+        return;
       case 'over':
         this.game.musicHurry(false);
         return;
@@ -546,7 +564,9 @@ export class Driver {
       case 'reveal':
         return {
           kind: 'reveal',
-          eyebrow: STR.revealEyebrow(m.round + 1, m.rounds),
+          eyebrow: m.isFinal
+            ? STR.revealFinalEyebrow(m.round + 1, m.rounds)
+            : STR.revealEyebrow(m.round + 1, m.rounds),
           title: m.ghostIsCpu ? STR.screenRevealSolo : STR.screenReveal,
           people: m.cast.map((id) => this.who(id)),
         };
@@ -557,13 +577,16 @@ export class Driver {
         const rows: EndRow[] = [...res.points.entries()]
           .map(([id, points]) => {
             const r = w.resident(id);
+            const lost = res.lost.get(id) ?? 0;
             const note =
               id === res.ghostId
                 ? `${SKIN_NAME[res.skin]} · ${w.ghost.catches}×`
                 : r?.state === 'out'
                   ? STR.noteEscaped
                   : r?.state === 'fly'
-                    ? STR.phoneFly
+                    ? lost > 0
+                      ? STR.noteLost(lost)
+                      : STR.phoneFly
                     : '';
             return { ...this.who(id), points, note };
           })
@@ -573,7 +596,9 @@ export class Driver {
           kind: 'end',
           eyebrow: STR.revealEyebrow(m.round + 1, m.rounds),
           title: res.winner === 'penghuni' ? STR.endResidents : STR.endGhost,
-          sub: STR.endEscaped(res.escaped, res.residents),
+          sub: res.final
+            ? STR.endEscapedFinal(res.escaped, res.residents)
+            : STR.endEscaped(res.escaped, res.residents),
           ghost: STR.endGhostWas(this.nameOf(res.ghostId), SKIN_NAME[res.skin]),
           good: res.winner === 'penghuni',
           rows,

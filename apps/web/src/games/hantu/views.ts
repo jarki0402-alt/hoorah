@@ -66,12 +66,14 @@ function revealView(m: HauntMatch, me: number): ControllerView {
   const ghost = role === 'ghost';
   return {
     kind: 'peek',
-    eyebrow: STR.revealEyebrow(m.round + 1, m.rounds),
+    eyebrow: m.isFinal
+      ? STR.revealFinalEyebrow(m.round + 1, m.rounds)
+      : STR.revealEyebrow(m.round + 1, m.rounds),
     title: STR.revealTitle,
     word: ghost ? STR.revealGhost : STR.revealResident,
     caption: ghost ? STR.revealGhostCaption : STR.revealResidentCaption,
     blank: STR.revealBlank,
-    hint: STR.revealHint,
+    hint: m.isFinal ? STR.revealFinalHint : STR.revealHint,
     deal: m.round + 1,
   };
 }
@@ -169,11 +171,12 @@ function ghostView(m: HauntMatch, w: HauntWorld, ctx: ViewContext): ControllerVi
   if (g.silau > 0) alert = { title: STR.alertSilau, tone: 'red' };
   else if (g.litBy.length)
     alert = { title: STR.alertLit(ctx.name(g.litBy[0]!)), body: STR.alertLitBody, tone: 'red' };
+  else if (w.noise) alert = { title: STR.alertNoise, body: STR.alertNoiseBody, tone: 'yellow' };
   return {
     kind: 'pad',
     mode: 'stick',
     color: GHOST_COLOR,
-    eyebrow: STR.phoneGhost,
+    eyebrow: w.stage === 'puncak' ? STR.phoneMidnight : STR.phoneGhost,
     title: STR.phoneCatches(g.catches, w.residents.length),
     stats: [{ label: STR.statTime, value: formatClock(w.timeLeft) }],
     buttons,
@@ -238,6 +241,7 @@ function residentView(m: HauntMatch, w: HauntWorld, r: Resident): ControllerView
   const heart = quant(r.heart, 0.1);
   let alert: Extract<ControllerView, { kind: 'pad' }>['alert'];
   if (heart >= 0.8) alert = { title: STR.alertNear, body: STR.alertNearBody, tone: 'red' };
+  else if (w.noise?.by === r.id) alert = { title: STR.alertCreak, body: STR.alertCreakBody, tone: 'red' };
   else if (w.exitOpen) alert = { title: STR.alertExit, body: STR.alertExitBody, tone: 'yellow' };
   else if (r.battery <= 0.02 && !r.light)
     alert = { title: STR.alertBattery, body: STR.alertBatteryBody, tone: 'yellow' };
@@ -245,7 +249,8 @@ function residentView(m: HauntMatch, w: HauntWorld, r: Resident): ControllerView
     kind: 'pad',
     mode: 'stick',
     color: RESIDENT_COLOR,
-    eyebrow: STR.phoneResident,
+    eyebrow: w.stage === 'puncak' ? STR.phoneMidnight : STR.phoneResident,
+    ...(w.traps.length && !alert ? { hint: w.ramp.walkCreaks ? STR.hintCreakWalk : STR.hintCreak } : {}),
     title: STR.phoneKeys(w.keysFound, w.keys.length),
     stats: [
       { label: STR.statFuse, value: fuse },
@@ -268,11 +273,15 @@ function endView(m: HauntMatch, me: number): ControllerView {
   const role = res?.ghostId === me ? 'hantu' : 'penghuni';
   const won = res?.winner === role;
   const pts = res?.points.get(me);
+  const lost = res?.lost.get(me) ?? 0;
   return {
     kind: 'message',
-    eyebrow: STR.revealEyebrow(m.round + 1, m.rounds),
+    eyebrow: res?.final
+      ? STR.revealFinalEyebrow(m.round + 1, m.rounds)
+      : STR.revealEyebrow(m.round + 1, m.rounds),
     title: res ? (won ? STR.endPhoneWin : STR.endPhoneLose) : STR.watchTitle,
-    subtitle: pts !== undefined ? STR.endPhonePoints(pts) : undefined,
+    subtitle:
+      pts !== undefined ? (lost > 0 ? STR.endPhoneLost(pts, lost) : STR.endPhonePoints(pts)) : undefined,
     tone: won ? 'good' : 'bad',
     avatarOf: me,
     reactions: true,

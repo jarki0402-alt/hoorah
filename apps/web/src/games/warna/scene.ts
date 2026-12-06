@@ -353,7 +353,10 @@ export class WarnaScene extends Phaser.Scene {
     );
     this.boxLayer.add(this.boxes);
     this.gems = world.gems.map((g) =>
-      this.add.image(g.x * TILE + TILE / 2, g.y * TILE + TILE / 2, gemKey(g.slot)).setScale(1 / RENDER_SCALE),
+      this.add
+        .image(g.x * TILE + TILE / 2, g.y * TILE + TILE / 2, gemKey(g.slot))
+        .setScale(1 / RENDER_SCALE)
+        .setVisible(!g.hidden && !g.taken),
     );
     this.gemLayer.add(this.gems);
     this.buildRuns(world);
@@ -625,8 +628,10 @@ export class WarnaScene extends Phaser.Scene {
       const img = this.gems[i];
       if (!img) return;
       // A far-away screen may learn of a gem from the state alone (no pickup effect seen).
-      if (img.visible === g.taken) img.setVisible(!g.taken);
-      if (g.taken) return;
+      // A permata gaib (Seru/Gila) stays unseen until a character of its colour comes close.
+      const show = !g.taken && !g.hidden;
+      if (img.visible !== show) img.setVisible(show);
+      if (!show) return;
       img.y = g.y * TILE + TILE / 2 + Math.sin(now * 3 + i) * 3;
       img.setAngle(Math.sin(now * 2 + i) * 6);
     });

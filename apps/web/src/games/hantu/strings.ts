@@ -47,6 +47,8 @@ export const STR = {
 
   // Reveal
   revealEyebrow: (i: number, n: number) => `RONDE ${i} DARI ${n}`,
+  revealFinalEyebrow: (i: number, n: number) => `RONDE ${i} DARI ${n} · MALAM TERAKHIR · POIN GANDA`,
+  revealFinalHint: 'Malam terakhir: semua poin ronde ini dihitung ganda.',
   revealTitle: 'Tahan kartu untuk melihat peranmu',
   revealGhost: 'HANTU',
   revealResident: 'PENGHUNI',
@@ -68,6 +70,9 @@ export const STR = {
   hudExitOpen: 'Pintu keluar terbuka!',
   hudGhostLit: 'Hantu tersorot!',
   hudSilau: 'Hantu silau!',
+  rampRise: 'Hantu makin berani…',
+  rampMidnight: 'TENGAH MALAM! Hantu makin cepat',
+  feedCreak: (name: string) => `Krek! Lantai berderit di dekat ${name}`,
   hudLightsOut: 'Lampu padam!',
 
   // Feed / floats
@@ -86,12 +91,15 @@ export const STR = {
   endResidents: 'Penghuni menang!',
   endGhost: 'Hantu menang!',
   endEscaped: (a: number, b: number) => `${a} dari ${b} kabur`,
+  endEscapedFinal: (a: number, b: number) => `${a} dari ${b} kabur · poin ganda`,
+  noteLost: (n: number) => `Tertangkap −${n}`,
   endGhostWas: (name: string, skin: string) => `Hantunya: ${name} sebagai ${skin}`,
   endNext: (i: number) => `Ronde ${i} sebentar lagi`,
   endLast: 'Hasil akhir sebentar lagi',
 
   // Phone
   phoneResident: 'PENGHUNI',
+  phoneMidnight: 'TENGAH MALAM',
   phoneGhost: 'KAMU HANTU',
   phoneFly: 'KUNANG-KUNANG',
   phoneKeys: (n: number, of: number) => `Kunci ${n}/${of}`,
@@ -114,6 +122,12 @@ export const STR = {
   hintGhost: 'Rahasia. Tutupi layarmu.',
   hintResident: 'Arahkan senter dengan joystick. LARI menguras stamina.',
   alertNear: 'Hantu dekat!',
+  alertCreak: 'Krek! Lantainya berderit',
+  alertCreakBody: 'Semua tahu posisimu. Cepat pindah!',
+  alertNoise: 'Ada bunyi!',
+  alertNoiseBody: 'Seseorang menginjak papan berderit. Lihat cincin oranye.',
+  hintCreak: 'Papan retak berderit kalau diinjak sambil lari.',
+  hintCreakWalk: 'Papan retak berderit kalau diinjak. Cari jalan lain.',
   alertNearBody: 'Sorot dengan senter atau lari',
   alertExit: 'Pintu keluar terbuka!',
   alertExitBody: 'Lari ke pintu depan',
@@ -128,6 +142,7 @@ export const STR = {
   endPhoneWin: 'Timmu menang!',
   endPhoneLose: 'Timmu kalah',
   endPhonePoints: (n: number) => `+${n} poin ronde ini`,
+  endPhoneLost: (n: number, lost: number) => `+${n} poin ronde ini (tertangkap −${lost})`,
   watchTitle: 'Tunggu ronde berikutnya',
   watchSub: 'Kamu ikut begitu ronde ini selesai.',
   resultWin: 'Juara!',

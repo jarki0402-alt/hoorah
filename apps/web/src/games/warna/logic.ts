@@ -13,9 +13,25 @@
  *
  * Phases: select (world → level) → intro → play → clear → next → (intro of the next level |
  * select | done).
+ *
+ * Difficulty (PRD 6.6, `WarnaConfig`): Santai is the original game. Seru adds seconds to the
+ * stage clock for every fall, costs a star for using a hint, lays the helper plank later and hides
+ * one gem per colour (permata gaib) whose place only a teammate's phone knows. Gila adds more
+ * seconds per fall, a tighter time star, no hints, no helper plank and two hidden gems per colour.
  */
 import { type Fruit, type Look, lookOfFruit } from '@hoorah/protocol';
-import { BIOMES, type BiomeId, biomeOf, type HintTarget, LEVELS, type Level, type Slot } from './levels';
+import { byLevel, type Level as Difficulty, LEVEL_DEFAULT } from '../common/level';
+import {
+  BIOMES,
+  type BiomeId,
+  biomeOf,
+  COLS,
+  type HintTarget,
+  LEVELS,
+  type Level,
+  ROWS,
+  type Slot,
+} from './levels';
 import { type CharSpec, type CharStats, TUNE, World, type WorldEvent } from './world';
 
 export const INTRO_S = 3.2;
@@ -29,8 +45,81 @@ export const VOTE_SOLO_S = 3;
 export const HINT_IDLE_S = 45;
 /** A hint stays on screen this long after a press. */
 export const HINT_SHOW_S = 12;
-/** The Host may skip a stage after this long in it. */
+/** The Host may skip a stage after this long in it (Santai and Seru; Gila waits longer). */
 export const SKIP_AFTER_S = 180;
+/** A time star missed by at most this many seconds counts as "nyaris". */
+export const NEAR_S = 3;
+/** The main screen warns this long before the time star runs out (Seru and Gila). */
+export const PAR_WARN_S = 15;
+
+/** The numbers a difficulty changes (Santai = the original game). */
+export interface WarnaConfig {
+  difficulty: Difficulty;
+  /** Seconds added to the stage clock for every fall. */
+  fallPenaltyS: number;
+  /** Share of a stage's par that earns the time star. */
+  parScale: number;
+  /** free: as before; cost: a hint takes one star of this stage; off: no hints. */
+  hints: 'free' | 'cost' | 'off';
+  /** Falls into one pool before the helper plank appears (0 = never). */
+  assistDeaths: number;
+  /** Gems per colour hidden as permata gaib. */
+  hiddenPerSlot: number;
+  skipAfterS: number;
+}
+
+export function warnaConfig(difficulty: Difficulty): WarnaConfig {
+  return byLevel<WarnaConfig>(difficulty, {
+    santai: {
+      difficulty,
+      fallPenaltyS: 0,
+      parScale: 1,
+      hints: 'free',
+      assistDeaths: TUNE.assistDeaths,
+      hiddenPerSlot: 0,
+      skipAfterS: SKIP_AFTER_S,
+    },
+    seru: {
+      difficulty,
+      fallPenaltyS: 3,
+      parScale: 1,
+      hints: 'cost',
+      assistDeaths: 6,
+      hiddenPerSlot: 1,
+      skipAfterS: SKIP_AFTER_S,
+    },
+    gila: {
+      difficulty,
+      fallPenaltyS: 5,
+      parScale: 0.85,
+      hints: 'off',
+      assistDeaths: 0,
+      hiddenPerSlot: 2,
+      skipAfterS: 240,
+    },
+  });
+}
+
+/** Seconds for the time star of `level` at a difficulty (whole seconds, as the screen shows). */
+export function parOf(level: Level, cfg: WarnaConfig): number {
+  return Math.round(level.par * cfg.parScale);
+}
+
+/** Where a tile lies on the map, in words a teammate can pass on ("kanan atas"). */
+export type Zone = { h: 'kiri' | 'tengah' | 'kanan'; v: 'atas' | 'tengah' | 'bawah' };
+
+export function zoneOf(x: number, y: number): Zone {
+  const h = x < COLS / 3 ? 'kiri' : x < (2 * COLS) / 3 ? 'tengah' : 'kanan';
+  const v = y < ROWS / 3 ? 'atas' : y < (2 * ROWS) / 3 ? 'tengah' : 'bawah';
+  return { h, v };
+}
+
+/** A hidden gem as one phone whispers it: the colour it belongs to and where it lies. */
+export interface Whisper {
+  gem: number;
+  slot: Slot;
+  zone: Zone;
+}
 
 export type Phase = 'select' | 'intro' | 'play' | 'clear' | 'next' | 'done';
 export type PickStep = 'world' | 'level';
@@ -128,7 +217,16 @@ export interface Person {
 export interface StageScore {
   level: string;
   stars: number;
+  /** Stage clock including fall seconds. */
   time: number;
+  /** Seconds added for falls (Seru/Gila). */
+  penalty: number;
+  /** Seconds for the time star. */
+  par: number;
+  /** A hint cost a star (Seru). */
+  hinted: boolean;
+  /** The time star was missed by at most NEAR_S. */
+  near: boolean;
   gems: number;
   gemTotal: number;
   starClear: boolean;
@@ -146,6 +244,7 @@ export type MatchEvent =
   | { type: 'swap'; owner: number; key: number }
   | { type: 'ping'; key: number }
   | { type: 'hint'; level: 1 | 2 }
+  | { type: 'parWarn' }
   | { type: 'skip' }
   | { type: 'world'; e: WorldEvent };
 
@@ -157,14 +256,29 @@ function emptyTally(id: number): Tally {
   return { id, jumps: 0, deaths: 0, gems: 0, pushed: 0, helped: 0, firstIn: 0 };
 }
 
-/** Stars of a finished stage. */
-export function scoreStage(level: Level, time: number, gems: number, gemTotal: number): StageScore {
+/**
+ * Stars of a finished stage. `time` already holds the fall seconds (`penalty`); a hint on Seru
+ * takes one star (never the clear star).
+ */
+export function scoreStage(
+  level: Level,
+  time: number,
+  gems: number,
+  gemTotal: number,
+  opts: { par?: number; penalty?: number; hinted?: boolean } = {},
+): StageScore {
+  const par = opts.par ?? level.par;
   const starGems = gemTotal === 0 || gems >= gemTotal;
-  const starTime = time <= level.par;
+  const starTime = time <= par;
+  const hinted = opts.hinted === true;
   return {
     level: level.id,
-    stars: 1 + (starGems ? 1 : 0) + (starTime ? 1 : 0),
+    stars: Math.max(1, 1 + (starGems ? 1 : 0) + (starTime ? 1 : 0) - (hinted ? 1 : 0)),
     time,
+    penalty: opts.penalty ?? 0,
+    par,
+    hinted,
+    near: !starTime && time - par <= NEAR_S,
     gems,
     gemTotal,
     starClear: true,
@@ -179,6 +293,10 @@ function skippedScore(level: Level, time: number, gemTotal: number): StageScore 
     level: level.id,
     stars: 0,
     time,
+    penalty: 0,
+    par: level.par,
+    hinted: false,
+    near: false,
     gems: 0,
     gemTotal,
     starClear: false,
@@ -217,6 +335,12 @@ export class WarnaMatch {
   readonly tallies = new Map<number, Tally>();
   votes = new Set<number>();
   voteLeft = 0;
+  readonly cfg: WarnaConfig;
+  /** Seconds added for falls in this stage. */
+  penalty = 0;
+  /** A hint was used in this stage (costs a star on Seru). */
+  hinted = false;
+  private parWarned = false;
   /** Hint stage shown (0 = none), when it was asked for, and the step it was for. */
   hintLevel: 0 | 1 | 2 = 0;
   private hintAt = 0;
@@ -237,7 +361,9 @@ export class WarnaMatch {
   constructor(
     progress: Progress = {},
     readonly limited = false,
+    difficulty: Difficulty = LEVEL_DEFAULT,
   ) {
+    this.cfg = warnaConfig(difficulty);
     this.progress = { ...progress };
     const first = resumeLevel('hutan', this.progress, limited);
     if (first) this.pick = first.index;
@@ -245,6 +371,50 @@ export class WarnaMatch {
 
   get level(): Level {
     return LEVELS[this.order[this.stage] ?? this.pick] ?? LEVELS[0]!;
+  }
+
+  get difficulty(): Difficulty {
+    return this.cfg.difficulty;
+  }
+
+  /** The stage clock as it counts for the time star: play time plus fall seconds. */
+  get clockT(): number {
+    return this.playT + this.penalty;
+  }
+
+  /** Seconds for the time star of the current stage. */
+  get par(): number {
+    return parOf(this.level, this.cfg);
+  }
+
+  /** 3-star stages in a row at the end of this session so far. */
+  streak(): number {
+    let n = 0;
+    for (let i = this.scores.length - 1; i >= 0 && this.scores[i]!.stars === 3; i--) n++;
+    return n;
+  }
+
+  /**
+   * Permata gaib a person's phone whispers: hidden gems of another colour, told to the teammate
+   * steering the next colour round (a lone player sees all of them).
+   */
+  whispers(owner: number): Whisper[] {
+    const w = this.sim;
+    if (!w || this.phase !== 'play') return [];
+    const out: Whisper[] = [];
+    w.gems.forEach((g, i) => {
+      if (!g.hidden || g.taken) return;
+      if (!this.solo) {
+        const teller = w.chars.find((c) => c.slot === (g.slot + 1) % w.colors) ?? w.chars[0];
+        if (teller?.owner !== owner || w.chars.some((c) => c.slot === g.slot && c.owner === owner)) return;
+      } else if (!this.inCast(owner)) return;
+      out.push({ gem: i, slot: g.slot, zone: zoneOf(g.x, g.y) });
+    });
+    return out;
+  }
+
+  private worldOpts(): { solo: boolean; assistDeaths: number; hiddenPerSlot: number } {
+    return { solo: this.solo, assistDeaths: this.cfg.assistDeaths, hiddenPerSlot: this.cfg.hiddenPerSlot };
   }
 
   setPeople(people: readonly Person[]): void {
@@ -376,7 +546,7 @@ export class WarnaMatch {
           { owner: this.cast[0]!.id, sub: 1 },
         ]
       : this.cast.map((p) => ({ owner: p.id, sub: 0 as const }));
-    this.sim = new World(this.level, specs, { solo: this.solo });
+    this.sim = new World(this.level, specs, this.worldOpts());
     this.playT = 0;
     this.resetHelp();
     this.clearVote();
@@ -470,7 +640,7 @@ export class WarnaMatch {
     const specs: CharSpec[] = this.sim
       ? this.sim.chars.map((c) => ({ owner: c.owner, sub: c.sub }))
       : this.cast.map((p) => ({ owner: p.id, sub: 0 as const }));
-    this.sim = new World(this.level, specs, { solo: this.solo });
+    this.sim = new World(this.level, specs, this.worldOpts());
     for (const c of this.sim.chars) {
       const p = this.people.find((x) => x.id === c.owner);
       this.sim.setActive(c.key, Boolean(p?.connected));
@@ -482,6 +652,9 @@ export class WarnaMatch {
   }
 
   private resetHelp(): void {
+    this.penalty = 0;
+    this.hinted = false;
+    this.parWarned = false;
     this.hintLevel = 0;
     this.hintAt = 0;
     this.hintStep = -1;
@@ -494,7 +667,8 @@ export class WarnaMatch {
 
   /** A press of the hint button: pointer first, then the path. */
   hint(owner: number): void {
-    if (this.phase !== 'play' || !this.inCast(owner)) return;
+    if (this.phase !== 'play' || !this.inCast(owner) || !this.hintsOn()) return;
+    if (this.cfg.hints === 'cost') this.hinted = true;
     const step = this.hintStepIndex();
     if (step !== this.hintStep) this.hintLevel = 0;
     this.hintStep = step;
@@ -505,11 +679,23 @@ export class WarnaMatch {
 
   /** The hint button should draw attention (nothing moved forward for a while). */
   hintPulse(): boolean {
-    return this.phase === 'play' && this.playT - this.lastProgress >= HINT_IDLE_S;
+    return this.hintsOn() && this.phase === 'play' && this.playT - this.lastProgress >= HINT_IDLE_S;
+  }
+
+  /** Hints exist at this difficulty (none on Gila). */
+  hintsOn(): boolean {
+    return this.cfg.hints !== 'off';
   }
 
   canSkip(): boolean {
-    return this.phase === 'play' && this.playT >= SKIP_AFTER_S;
+    return this.phase === 'play' && this.playT >= this.cfg.skipAfterS;
+  }
+
+  /** Seconds left for the time star while it is about to run out (Seru/Gila), else null. */
+  parLeft(): number | null {
+    if (this.phase !== 'play' || this.cfg.difficulty === 'santai') return null;
+    const left = this.par - this.clockT;
+    return left > 0 && left <= PAR_WARN_S ? left : null;
   }
 
   /** The Host gives up on this stage: no stars, but the next one opens. */
@@ -642,8 +828,13 @@ export class WarnaMatch {
         this.trackSteps();
         for (const e of w.drainEvents()) {
           this.watch(e);
+          if (e.type === 'die') this.penalty += this.cfg.fallPenaltyS;
           this.events.push({ type: 'world', e });
           if (e.type === 'clear') this.finishStage();
+        }
+        if (!this.parWarned && this.phase === 'play' && this.parLeft() !== null) {
+          this.parWarned = true;
+          this.events.push({ type: 'parWarn' });
         }
         return;
       }
@@ -686,7 +877,11 @@ export class WarnaMatch {
     const w = this.sim;
     if (!w || this.phase !== 'play') return;
     const g = w.allGems();
-    const score = scoreStage(this.level, this.playT, g.taken, g.total);
+    const score = scoreStage(this.level, this.clockT, g.taken, g.total, {
+      par: this.par,
+      penalty: this.penalty,
+      hinted: this.hinted,
+    });
     this.scores.push(score);
     this.record(this.level.id, score.stars);
     this.addTallies();

@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import {
+  CARDS,
   circuitsFor,
+  clueMsFor,
   clueProblem,
   impostorCount,
   KOSONG_MIN,
   MAX_VOTES,
   PenyusupMatch,
   POINTS,
+  penyusupConfig,
   TIMING,
 } from './logic';
 
@@ -14,10 +18,16 @@ const players = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i + 1,
 
 function setup(
   n: number,
-  opts: { mode?: 'lisan' | 'ketik'; kosong?: boolean; rounds?: number; seed?: number } = {},
+  opts: { mode?: 'lisan' | 'ketik'; kosong?: boolean; rounds?: number; seed?: number; level?: Level } = {},
 ) {
   let now = 1_000;
-  const m = new PenyusupMatch({ rounds: opts.rounds ?? 3, seed: opts.seed ?? 7, now, players: players(n) });
+  const m = new PenyusupMatch({
+    rounds: opts.rounds ?? 3,
+    seed: opts.seed ?? 7,
+    now,
+    players: players(n),
+    level: opts.level ?? 'santai',
+  });
   const step = (ms: number) => {
     now += ms;
     return m.tick(now);
@@ -249,5 +259,168 @@ describe('Penyusup rules', () => {
     expect(m.phase).toBe('ended');
     expect(m.played).toHaveLength(2);
     expect(new Set(m.played).size).toBe(2);
+  });
+});
+
+describe('Penyusup levels (PRD 6.6)', () => {
+  const roles = (m: PenyusupMatch) => {
+    const imp = m.table.find((s) => s.role === 'penyusup')!;
+    const [w1, w2, w3] = m.table.filter((s) => s.role === 'warga');
+    return { imp, w1: w1!, w2: w2!, w3: w3! };
+  };
+
+  it('keeps Santai as the original game and makes Seru and Gila tighter', () => {
+    const santai = penyusupConfig('santai');
+    expect(santai.clueMs).toBe(TIMING.clueMs);
+    expect(santai.voteMs).toBe(TIMING.voteMs);
+    expect([santai.maxVotes, santai.finalMaxVotes]).toEqual([MAX_VOTES, MAX_VOTES]);
+    expect(santai.cards).toBe(false);
+    expect(santai.rumourTruth).toBe(0);
+    expect(santai.wrongVote).toBe(0);
+    const levels: Level[] = ['santai', 'seru', 'gila'];
+    const v = levels.map((l) => penyusupConfig(l).voteMs);
+    expect(v[0]!).toBeGreaterThan(v[1]!);
+    expect(v[1]!).toBeGreaterThan(v[2]!);
+    expect(penyusupConfig('gila').wrongVote).toBeGreaterThan(penyusupConfig('seru').wrongVote);
+    // The clue clock shrinks every ronde on Seru and Gila (warm-up, rise, climax).
+    expect([0, 1, 2, 3, 4].map((r) => clueMsFor('santai', r))).toEqual(Array(5).fill(20_000));
+    expect([0, 1, 2, 3, 4].map((r) => clueMsFor('seru', r))).toEqual([
+      18_000, 16_000, 14_000, 12_000, 12_000,
+    ]);
+    expect([0, 1, 2, 3].map((r) => clueMsFor('gila', r))).toEqual([15_000, 13_000, 11_000, 9_000]);
+  });
+
+  it('deals one secret card per player on Seru, none on Santai', () => {
+    const seru = setup(4, { level: 'seru' });
+    expect(seru.m.table.every((s) => s.card !== null && CARDS.includes(s.card))).toBe(true);
+    const santai = setup(4, { level: 'santai' });
+    expect(santai.m.table.every((s) => s.card === null)).toBe(true);
+  });
+
+  it('Suara Ganda counts twice and voting out a fellow warga costs points', () => {
+    const { m, step, at } = setup(4, { level: 'seru', rounds: 3 });
+    toVote(m, step, at);
+    const { imp, w1, w2, w3 } = roles(m);
+    w1.card = 'ganda';
+    w1.score = 5;
+    m.vote(w1.id, w2.id, at());
+    expect(m.useCard(w1.id, at())).toEqual([{ type: 'card', id: w1.id, card: 'ganda' }]);
+    // Once per game.
+    expect(m.useCard(w1.id, at())).toEqual([]);
+    m.lock(w1.id, at());
+    m.vote(imp.id, w2.id, at());
+    m.lock(imp.id, at());
+    m.vote(w2.id, imp.id, at());
+    m.lock(w2.id, at());
+    m.vote(w3.id, imp.id, at());
+    m.lock(w3.id, at());
+    step(10);
+    expect(m.phase).toBe('tally');
+    expect(m.tally?.doubled).toEqual([w1.id]);
+    expect(m.tally?.counts.find((c) => c.id === w2.id)?.votes).toBe(3);
+    expect(m.tally?.out).toBe(w2.id);
+    expect(w1.score).toBe(4);
+    expect(w1.cost).toBe(1);
+    expect(w1.stats.wrongVotes).toBe(1);
+    // The impostor's vote on a warga is not a mistake for them.
+    expect(imp.cost).toBe(0);
+  });
+
+  it('Santai never charges a wrong vote', () => {
+    const { m, step, at } = setup(4, { level: 'santai' });
+    toVote(m, step, at);
+    const { imp, w1, w2, w3 } = roles(m);
+    w1.score = 5;
+    voteAll(m, (v) => (v === w2.id ? imp.id : v === w3.id ? imp.id : w2.id), at);
+    step(10);
+    expect(m.tally?.out === w2.id || m.tally?.tie).toBe(true);
+    expect(w1.score).toBe(5);
+    expect(m.useCard(w1.id, at())).toEqual([]);
+  });
+
+  it('Tameng cancels one vote and an impostor one vote short is a near miss', () => {
+    const { m, step, at } = setup(4, { level: 'seru', rounds: 1 });
+    expect(m.isFinal).toBe(true);
+    expect(m.maxVotes).toBe(2);
+    toVote(m, step, at);
+    const { imp, w1, w2, w3 } = roles(m);
+    imp.card = 'tameng';
+    m.vote(imp.id, w1.id, at());
+    expect(m.useCard(imp.id, at())).toHaveLength(1);
+    m.lock(imp.id, at());
+    m.vote(w1.id, imp.id, at());
+    m.lock(w1.id, at());
+    m.vote(w2.id, imp.id, at());
+    m.lock(w2.id, at());
+    m.vote(w3.id, w1.id, at());
+    m.lock(w3.id, at());
+    step(10);
+    expect(m.tally?.shielded).toEqual([imp.id]);
+    expect(m.tally?.counts.find((c) => c.id === imp.id)?.votes).toBe(1);
+    expect(m.tally?.out).toBe(w1.id);
+    run(step, TIMING.tallyMs + TIMING.revealMs + 400);
+    // Second and last vote of the final ronde: a tie lets the impostor slip away.
+    for (let guard = 0; m.phase === 'clue' && guard < 100; guard++) {
+      run(step, TIMING.clueMinMs + 50);
+      const id = m.speaker;
+      if (id !== null) m.done(id, at());
+    }
+    expect(m.phase).toBe('vote');
+    m.vote(imp.id, w2.id, at());
+    m.lock(imp.id, at());
+    m.vote(w2.id, w3.id, at());
+    m.lock(w2.id, at());
+    m.vote(w3.id, imp.id, at());
+    m.lock(w3.id, at());
+    step(10);
+    expect(m.tally?.tie).toBe(true);
+    run(step, TIMING.tallyMs + 300);
+    expect(m.phase).toBe('roundEnd');
+    expect(m.outcome?.side).toBe('beda');
+    expect(m.outcome?.near).toBe(true);
+  });
+
+  it('Intip tells the player privately whether a pick shares their word', () => {
+    const { m, step, at } = setup(4, { level: 'gila' });
+    toVote(m, step, at);
+    const { imp, w1, w2 } = roles(m);
+    w1.card = 'intip';
+    w2.card = 'intip';
+    // Intip needs a pick first.
+    expect(m.useCard(w1.id, at())).toEqual([]);
+    m.vote(w1.id, imp.id, at());
+    m.useCard(w1.id, at());
+    expect(w1.peek).toEqual({ target: imp.id, same: false });
+    m.vote(w2.id, w1.id, at());
+    m.useCard(w2.id, at());
+    expect(w2.peek).toEqual({ target: w1.id, same: true });
+    // The card does not lock the vote: it can still change.
+    expect(w1.locked).toBe(false);
+  });
+
+  it('spreads a rumour from the second ronde and tells the truth at the end', () => {
+    const { m, step, at } = setup(4, { level: 'seru', rounds: 3 });
+    toVote(m, step, at);
+    expect(m.rumour).toBeNull();
+    let { imp } = roles(m);
+    voteAll(m, (v) => (v === imp.id ? roles(m).w1.id : imp.id), at);
+    step(10);
+    run(step, TIMING.tallyMs + TIMING.revealMs + 400);
+    expect(m.phase).toBe('roundEnd');
+    expect(m.table.filter((s) => s.role === 'warga').every((s) => s.streak === 1)).toBe(true);
+    expect(imp.streak).toBe(0);
+    run(step, TIMING.roundEndMs + 100);
+    toVote(m, step, at);
+    expect(m.rumour).not.toBeNull();
+    expect(m.rumour?.truth).toBeNull();
+    const named = m.seat(m.rumour!.id)!;
+    imp = roles(m).imp;
+    voteAll(m, (v) => (v === imp.id ? roles(m).w1.id : imp.id), at);
+    step(10);
+    run(step, TIMING.tallyMs + TIMING.revealMs + 400);
+    expect(m.phase).toBe('roundEnd');
+    expect(m.rumour?.truth).toBe(named.role !== 'warga');
+    const twice = m.table.filter((s) => s.streak === 2);
+    for (const s of twice) expect(s.stats.bestStreak).toBe(2);
   });
 });

@@ -643,6 +643,7 @@ export const GAMES: Record<GameId, GameInfo> = {
       'Bagi tugas: Sisi Persiapan memotong, Sisi Masak memasak dan mengantar.',
       'Piring kotor kembali ke bak cuci. Cuci supaya rak tidak kosong.',
       'Di level Heboh, masakan gosong bisa terbakar. Padamkan dengan pemadam merah.',
+      'Pesanan beruntun memberi bonus. Satu HP dibisiki pesanan tamu spesial (poin ganda). Menjelang tutup ada jam ramai.',
     ],
   },
   obby: {
@@ -884,6 +885,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'kuis',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -896,6 +898,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     tips: [
       'Kamu bisa saja penyusup tanpa sadar. Dengarkan dulu petunjuk yang lain.',
       'Si Kosong yang tertangkap masih bisa menang dengan menebak kata warga.',
+      'Seru dan Gila: kartu rahasia sekali pakai (Suara Ganda, Tameng, Intip) dan kabar burung yang bisa bohong.',
       'Butuh 3 pemain atau lebih, jadi perlu Kacaw Pass.',
     ],
   },
@@ -977,6 +980,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     wave: 3,
     badge: 'BARU',
@@ -991,6 +995,7 @@ export const GAMES: Record<GameId, GameInfo> = {
       'Tiap warna punya simbol, jadi tetap jelas bagi yang buta warna.',
       'Main sendiri: kamu memegang dua karakter, tekan TUKAR untuk pindah.',
       'Macet? Tekan ULANG bersama untuk mengulang level.',
+      'Seru dan Gila: jatuh menambah detik, ada permata gaib yang letaknya hanya dibisikkan ke HP teman.',
     ],
   },
   hantu: {
@@ -1020,6 +1025,7 @@ export const GAMES: Record<GameId, GameInfo> = {
       'Disorot senter sebentar membuat hantu silau dan melambat.',
       'Titik merah berkedip di layar menunjukkan posisi hantu. Seram Ringan: sering. Seram Beneran: jarang, atau saat hantu mendekat.',
       'Yang tertangkap jadi kunang-kunang dan tetap menerangi jalan teman.',
+      'Papan retak berderit dan membuka posisimu. Tengah malam hantu makin cepat, malam terakhir poin ganda.',
       'Main sendiri: lawan hantu komputer.',
     ],
   },

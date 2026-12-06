@@ -55,6 +55,8 @@ export interface TicketView {
   urgent: boolean;
   /** Paket: parts already handed in (icons dimmed with a tick). */
   done: string[];
+  /** The special guest: double points, less patience. */
+  vip: boolean;
 }
 
 export interface PlayState {
@@ -77,6 +79,7 @@ export type Overlay =
   | { kind: 'count'; value: number }
   | { kind: 'go' }
   | { kind: 'warning' }
+  | { kind: 'rush' }
   | { kind: 'move' }
   | { kind: 'timeUp' }
   | { kind: 'guideGo' }
@@ -120,6 +123,8 @@ export interface ResultState {
   delivered: number;
   missed: number;
   tips: string;
+  /** Most tickets served in a row. */
+  streak: number;
   awards: AwardCard[];
   newBest: boolean;
 }
@@ -297,9 +302,10 @@ function PlayBar({ p, guideTicket }: { p: PlayState; guideTicket: boolean }) {
           return (
             <div
               key={k.id}
-              class={`dp-ticket${k.urgent ? ' urgent' : ''}${guideTicket && i === 0 ? ' guided' : ''}`}
+              class={`dp-ticket${k.urgent ? ' urgent' : ''}${k.vip ? ' vip' : ''}${guideTicket && i === 0 ? ' guided' : ''}`}
             >
               {guideTicket && i === 0 && <GuideArrow up />}
+              {k.vip && <span class="dp-ticket-vip">{STR.vipChip}</span>}
               <div class="dp-ticket-head">
                 <img src={icon(k.icon)} width={34} height={34} alt="" />
                 <div class="dp-ticket-title">{k.title}</div>
@@ -435,6 +441,13 @@ function OverlayView({ o }: { o: Overlay }) {
       return (
         <div class="dp-center" key="warn">
           <div class="dp-warn display outline-text">{STR.warning}</div>
+        </div>
+      );
+    case 'rush':
+      return (
+        <div class="dp-center" key="rush">
+          <div class="dp-warn display outline-text">{STR.rush}</div>
+          <div class="dp-count-label">{STR.rushSub}</div>
         </div>
       );
     case 'move':
@@ -633,6 +646,10 @@ function ResultScreen({ r }: { r: ResultState }) {
             <div>
               <b class="display tip">{r.tips}</b>
               <span>{STR.statTip}</span>
+            </div>
+            <div>
+              <b class="display">{r.streak}</b>
+              <span>{STR.resultStreak}</span>
             </div>
           </div>
         </div>

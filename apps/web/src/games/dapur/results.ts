@@ -63,6 +63,7 @@ export function summarize(m: DapurMatch, awards: readonly GameAward[]): RoundSum
     delivered: m.orders.delivered,
     missed: m.orders.missed,
     tips: m.orders.tips,
+    streak: m.orders.bestStreak,
     awards: byCook,
   };
 }

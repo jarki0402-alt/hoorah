@@ -109,6 +109,7 @@ export class Director {
   private goAt = Number.NEGATIVE_INFINITY;
   private warnAt = Number.NEGATIVE_INFINITY;
   private moveAt = Number.NEGATIVE_INFINITY;
+  private rushAt = Number.NEGATIVE_INFINITY;
   private upAt = Number.NEGATIVE_INFINITY;
   private lastHud = Number.NEGATIVE_INFINITY;
   private lastViews = Number.NEGATIVE_INFINITY;
@@ -565,8 +566,24 @@ export class Director {
         this.sendViews(true);
         return;
       case 'order':
-        if (e.ticket.id > 1) this.game.sfx('reveal');
+        if (e.ticket.vip) {
+          this.game.sfx('bell');
+          this.floatWorld(STR.vipArrived, 640, 150, '#FFC928', 34, STR.vipChip);
+          for (const id of this.online) this.buzz(id, [40, 30, 40]);
+          this.sendViews(true);
+        } else if (e.ticket.id > 1) this.game.sfx('reveal');
         this.lastHud = Number.NEGATIVE_INFINITY;
+        return;
+      case 'rush':
+        this.rushAt = t;
+        this.game.sfx('tension');
+        for (const id of this.online) this.buzz(id, [60, 40, 60]);
+        this.sendViews(true);
+        return;
+      case 'vipSoon':
+        // Only that cook's phone shows the secret; the main screen says nothing.
+        this.buzz(e.id, [30, 60, 30, 60, 30]);
+        this.sendView(e.id, true);
         return;
       case 'served': {
         if (!e.served.complete) {
@@ -583,23 +600,42 @@ export class Director {
           this.lastHud = Number.NEGATIVE_INFINITY;
           return;
         }
+        const sv = e.served;
         this.floatAt(
-          STR.served(e.served.points + e.served.tip),
+          sv.ticket.vip ? STR.vipServed : STR.served(sv.points + sv.tip + sv.bonus),
           e.x,
           e.y,
           GREEN,
           40,
-          e.served.tip > 0 ? STR.tip(e.served.tip) : undefined,
+          sv.bonus > 0
+            ? STR.streak(sv.streak, sv.bonus)
+            : sv.close
+              ? STR.close
+              : sv.tip > 0
+                ? STR.tip(sv.tip)
+                : undefined,
         );
+        if (sv.ticket.vip || sv.bonus > 0) this.cheer();
         this.buzz(e.by, [30, 40, 60]);
+        this.sendViews(false);
         this.lastHud = Number.NEGATIVE_INFINITY;
         return;
       }
-      case 'missed':
+      case 'missed': {
         this.game.sfx('wrong');
-        this.floatWorld(STR.missed, 640, 150, RED, 30, STR.penalty(e.penalty));
+        const lost = e.broke;
+        this.floatWorld(
+          e.ticket.vip ? STR.vipMissed : STR.missed,
+          640,
+          150,
+          RED,
+          30,
+          lost >= 2 ? `${STR.penalty(e.penalty)} · ${STR.streakLost(lost)}` : STR.penalty(e.penalty),
+        );
+        this.sendViews(false);
         this.lastHud = Number.NEGATIVE_INFINITY;
         return;
+      }
       case 'fail':
         if (e.reason === 'noOrder' || e.reason === 'wrong') {
           const c = m.chef(e.id);
@@ -764,6 +800,7 @@ export class Director {
       delivered: s.delivered,
       missed: s.missed,
       tips: s.tips,
+      streak: s.streak,
       awards: this.awards,
       newBest: this.newBest,
     };
@@ -833,6 +870,7 @@ export class Director {
         if (t - this.goAt < GO_MS) return { kind: 'go' };
         if (t - this.moveAt < MOVE_MS) return { kind: 'move' };
         if (t - this.warnAt < WARN_MS) return { kind: 'warning' };
+        if (t - this.rushAt < WARN_MS) return { kind: 'rush' };
         return { kind: 'none' };
       case 'over':
       case 'done':
@@ -855,6 +893,7 @@ export class Director {
         dish: k.dish,
         got: k.got,
         left: m.orders.patience(k, t),
+        vip: k.vip,
       })),
       cooks: m.chefs,
     });

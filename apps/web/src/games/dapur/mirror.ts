@@ -75,6 +75,8 @@ const POT_MAX = 2;
 const STAINS_MAX = 6;
 const AWARDS_MAX = 8;
 const TICKETS_MAX = 4;
+/** No round serves more tickets in a row than this (sanity bound). */
+const STREAK_MAX = 999;
 
 const PHASES: readonly Phase[] = ['countdown', 'play', 'over', 'done'];
 const BUSY: readonly Busy[] = [null, 'chop', 'wash', 'clean', 'fill', 'douse'];
@@ -259,8 +261,8 @@ export type FlightRow = [
   string,
 ];
 
-/** Ticket: id, dish, parts handed in, deadline (rel ms), patience ms. */
-export type TicketRow = [number, DishId, Part[], number, number];
+/** Ticket: id, dish, parts handed in, deadline (rel ms), patience ms, special guest. */
+export type TicketRow = [number, DishId, Part[], number, number, 0 | 1];
 
 /** Practice card: step, index, total, waiting, helper name, button, ticket arrow, target kind ('s', 'c', ''), target id. */
 export type GuideRow = [
@@ -278,10 +280,10 @@ export type GuideRow = [
 /** Award: player id, title, description, icon. */
 export type AwardRow = [number, string, string, GameIcon];
 
-/** Result: stars, score, delivered, missed, tips, new best, awards. */
-export type ResultRow = [0 | 1 | 2 | 3, number, number, number, number, 0 | 1, AwardRow[]];
+/** Result: stars, score, delivered, missed, tips, new best, awards, best streak. */
+export type ResultRow = [0 | 1 | 2 | 3, number, number, number, number, 0 | 1, AwardRow[], number];
 
-export type OverlayRow = ['n'] | ['c', number] | ['g'] | ['w'] | ['m'] | ['u'] | ['gg'] | ['gd'];
+export type OverlayRow = ['n'] | ['c', number] | ['g'] | ['w'] | ['r'] | ['m'] | ['u'] | ['gg'] | ['gd'];
 
 /**
  * Effects: float (text, sub, x, y, colour, size, world px or tiles), pop (x, y, colour), throw
@@ -402,6 +404,8 @@ function overlayRow(o: Overlay): OverlayRow {
       return ['g'];
     case 'warning':
       return ['w'];
+    case 'rush':
+      return ['r'];
     case 'move':
       return ['m'];
     case 'timeUp':
@@ -440,6 +444,7 @@ function resultRow(r: ResultInfo): ResultRow {
     r.tips,
     r.newBest ? 1 : 0,
     r.awards.slice(0, AWARDS_MAX).map((a) => [a.playerId, a.title, a.desc, a.icon]),
+    r.streak,
   ];
 }
 
@@ -504,7 +509,14 @@ function roundRow(src: RoundSource): RoundRow {
     ]);
   const tk: TicketRow[] = m.orders.tickets
     .slice(0, TICKETS_MAX)
-    .map((k) => [k.id, k.dish, [...k.got], Math.round(k.t0 + k.waitMs - t), Math.round(k.waitMs)]);
+    .map((k) => [
+      k.id,
+      k.dish,
+      [...k.got],
+      Math.round(k.t0 + k.waitMs - t),
+      Math.round(k.waitMs),
+      k.vip ? 1 : 0,
+    ]);
   const th = m.thresholds;
   return {
     k: m.def.id,
@@ -705,6 +717,7 @@ export interface MirrorTicket {
   /** Deadline relative to the packet's stamp (ms). */
   end: number;
   wait: number;
+  vip: boolean;
 }
 
 export type MirrorOverlay =
@@ -712,6 +725,7 @@ export type MirrorOverlay =
   | { kind: 'count'; value: number }
   | { kind: 'go' }
   | { kind: 'warning' }
+  | { kind: 'rush' }
   | { kind: 'move' }
   | { kind: 'timeUp' }
   | { kind: 'guideGo' }
@@ -927,11 +941,12 @@ function parseFlight(v: unknown): MirrorFlight | null {
 }
 
 function parseTicket(v: unknown): MirrorTicket | null {
-  if (!Array.isArray(v) || v.length !== 5) return null;
-  const [id, dish, rawGot, end, wait] = v as unknown[];
-  if (!isInt(id) || !oneOf(DISHES, dish) || !isRel(end) || !isNat(wait) || wait > TIME_MAX) return null;
+  if (!Array.isArray(v) || v.length !== 6) return null;
+  const [id, dish, rawGot, end, wait, vip] = v as unknown[];
+  if (!isInt(id) || !oneOf(DISHES, dish) || !isRel(end) || !isNat(wait) || wait > TIME_MAX || !isBit(vip))
+    return null;
   const got = parseList(rawGot, PARTS.length, (x) => (oneOf(PARTS, x) ? x : null));
-  return got ? { id, dish, got, end, wait } : null;
+  return got ? { id, dish, got, end, wait, vip: vip === 1 } : null;
 }
 
 function parseOverlay(v: unknown): MirrorOverlay | null {
@@ -946,6 +961,8 @@ function parseOverlay(v: unknown): MirrorOverlay | null {
       return { kind: 'go' };
     case 'w':
       return { kind: 'warning' };
+    case 'r':
+      return { kind: 'rush' };
     case 'm':
       return { kind: 'move' };
     case 'u':
@@ -982,10 +999,11 @@ function parseGuide(v: unknown): MirrorGuide | null {
 }
 
 function parseResult(v: unknown, kitchen: KitchenId, th: [number, number, number]): ResultInfo | null {
-  if (!Array.isArray(v) || v.length !== 7) return null;
-  const [stars, score, delivered, missed, tips, best, rawAwards] = v as unknown[];
+  if (!Array.isArray(v) || v.length !== 8) return null;
+  const [stars, score, delivered, missed, tips, best, rawAwards, streak] = v as unknown[];
   if (!isStars(stars) || !isNat(score) || !isNat(delivered) || !isNat(missed) || !isNat(tips) || !isBit(best))
     return null;
+  if (!isNat(streak) || streak > STREAK_MAX) return null;
   const awards = parseList(rawAwards, AWARDS_MAX, (x): AwardInfo | null => {
     if (!Array.isArray(x) || x.length !== 4) return null;
     const [playerId, title, desc, icon] = x as unknown[];
@@ -994,7 +1012,18 @@ function parseResult(v: unknown, kitchen: KitchenId, th: [number, number, number
     return { playerId, title, desc, icon };
   });
   if (!awards) return null;
-  return { kitchen, thresholds: th, stars, score, delivered, missed, tips, awards, newBest: best === 1 };
+  return {
+    kitchen,
+    thresholds: th,
+    stars,
+    score,
+    delivered,
+    missed,
+    tips,
+    streak,
+    awards,
+    newBest: best === 1,
+  };
 }
 
 function parseRound(v: unknown): MirrorRound | null {
@@ -1529,6 +1558,7 @@ export function mirrorHud(
       dish: k.dish,
       got: k.got,
       left: k.wait > 0 ? (k.end - run) / k.wait : 0,
+      vip: k.vip,
     })),
     cooks: r.chefs,
   });

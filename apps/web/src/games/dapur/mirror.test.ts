@@ -232,6 +232,7 @@ describe('packing', () => {
             delivered: 5,
             missed: 1,
             tips: 40,
+            streak: 4,
             awards: [{ playerId: 1, title: 'Juru Masak', desc: '5 pesanan', icon: 'zap' }],
             newBest: true,
           },
@@ -388,6 +389,21 @@ describe('validation', () => {
       (p) => {
         round(p).res = [4, 0, 0, 0, 0, 0, []];
       },
+      (p) => {
+        round(p).res = [1, 0, 0, 0, 0, 0, [], -1];
+      },
+      (p) => {
+        round(p).res = [1, 0, 0, 0, 0, 0, []];
+      },
+      (p) => {
+        round(p).tk = [[1, 'burger', [], 1000, 1000, 2]];
+      },
+      (p) => {
+        round(p).tk = [[1, 'burger', [], 1000, 1000]];
+      },
+      (p) => {
+        round(p).ov = ['rr'];
+      },
     ];
     for (const mutate of [...bad, ...roundBad]) {
       const p = wire(sample()) as Record<string, unknown>;
@@ -395,6 +411,21 @@ describe('validation', () => {
       expect(applyMirror(p)).toBeNull();
     }
     for (const junk of [null, undefined, 42, 'x', [], {}, { v: 1 }]) expect(applyMirror(junk)).toBeNull();
+  });
+
+  it('carries the special guest ticket, the Jam Ramai banner and the best streak (wave 2)', () => {
+    const sim = newSim('warung', [0, 1]);
+    sim.run(COUNTDOWN_MS + 2_000);
+    const k = sim.m.orders.tickets[0]!;
+    k.vip = true;
+    const s = decode(new MirrorFeed(2).pack(source(sim, { overlay: { kind: 'rush' } })));
+    const r = s.round!;
+    expect(r.overlay).toEqual({ kind: 'rush' });
+    expect(r.tickets.find((x) => x.id === k.id)!.vip).toBe(true);
+    expect(r.tickets.filter((x) => x.id !== k.id).every((x) => !x.vip)).toBe(true);
+    const hud = mirrorHud(s, s.t, mirrorClocks(s, s.t), () => null);
+    expect(hud.play!.tickets.find((x) => x.id === k.id)!.vip).toBe(true);
+    expect(hud.overlay).toEqual({ kind: 'rush' });
   });
 
   it('never throws on random damage', () => {
@@ -724,6 +755,7 @@ describe('size', () => {
         dish: 'paket',
         t0: t - 2000,
         waitMs: 91_000,
+        vip: i === 0,
         got: ['burger', 'soda'],
       });
     }
@@ -761,6 +793,7 @@ describe('size', () => {
           delivered: 40,
           missed: 3,
           tips: 900,
+          streak: 12,
           awards: [1, 2, 3, 4].map((id) => ({
             playerId: id,
             title: STR.awards.deliveries.title,

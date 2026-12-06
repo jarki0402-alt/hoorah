@@ -57,7 +57,7 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'stick', dir: 'right', button: 'LOMPAT' },
     },
     {
-      text: 'Ambil permata, lalu semua masuk pintu warnanya bersamaan.',
+      text: 'Ambil permata (yang gaib dibisikkan ke HP teman), lalu masuk pintu bersamaan.',
       scene: () =>
         scene(
           BG,
