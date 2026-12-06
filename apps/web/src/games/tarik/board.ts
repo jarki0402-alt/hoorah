@@ -3,9 +3,11 @@
  * main screen rebuilds them from published state. `hudFrom` turns either into the same HudState,
  * so both screens draw the broadcast HUD with one set of rules.
  */
+
+import { SURPRISE } from '../common/surprise-strings';
 import type { HudMember, HudState, Overlay, TeamHud } from './hud';
 import { type Member, otherTeam, type Phase, type RoundReason, type TarikMatch, type Team } from './logic';
-import type { Act, SlickPhase } from './rules';
+import type { Act, SlickPhase, TarikSurprise } from './rules';
 import { formatClock, formatRate, STR } from './strings';
 import { FULL_RATE } from './views';
 
@@ -44,6 +46,8 @@ export interface BoardFacts {
   /** Licin moment of the current pull, and how much it multiplies every tap. */
   slick: SlickPhase;
   slickMul: number;
+  /** Surprise announced now: the coming round's on the scoreboard, else the current round's. */
+  surprise: TarikSurprise | null;
 }
 
 const asHud = (m: Member, connected: boolean): HudMember => ({
@@ -85,8 +89,20 @@ export function factsOf(match: TarikMatch, t: number, shown: (m: Member) => bool
     act: match.act,
     slick: match.phase === 'pull' ? match.slick : 'none',
     slickMul: match.rules.slick?.gainMul ?? 1,
+    surprise: shownSurprise(match),
   };
 }
+
+function shownSurprise(match: TarikMatch): TarikSurprise | null {
+  if (match.phase === 'scoreboard') {
+    if (match.matchWinner) return null;
+    return match.surpriseOf(match.lastReason === 'draw' ? match.round : match.round + 1);
+  }
+  return match.phase === 'countdown' || match.phase === 'pull' ? match.surprise : null;
+}
+
+const surpriseLine = (s: TarikSurprise | null): string | null =>
+  s ? `${SURPRISE.eyebrow} ${STR.surpriseTitle[s]}` : null;
 
 function teamHud(f: BoardFacts, team: Team): TeamHud {
   const rate = f.rate[team];
@@ -107,6 +123,7 @@ function leadText(p: number): string {
 
 /** Under the countdown: what gets harder this round (one-round matches just get ready). */
 function countNote(f: BoardFacts): string {
+  if (f.surprise) return STR.surpriseText[f.surprise];
   if (f.act === 1 || f.totalRounds === 1) return STR.getReady;
   return f.act === 3 ? STR.noteFinal : STR.noteFaster;
 }
@@ -121,6 +138,7 @@ function overlay(f: BoardFacts): Overlay {
         value: f.countValue,
         round: STR.roundOf(f.round, f.totalRounds),
         note: countNote(f),
+        surprise: surpriseLine(f.surprise),
       };
     case 'pull':
       return f.sincePull < GO_OVERLAY_MS ? { kind: 'go' } : { kind: 'none' };
@@ -135,7 +153,8 @@ function overlay(f: BoardFacts): Overlay {
         kind: 'scoreboard',
         round: f.round,
         history: [...f.history],
-        next: f.decider ? STR.boardFinal : STR.boardNext(next),
+        next: f.surprise ? STR.surpriseText[f.surprise] : f.decider ? STR.boardFinal : STR.boardNext(next),
+        surprise: surpriseLine(f.surprise),
       };
     }
     case 'matchEnd':

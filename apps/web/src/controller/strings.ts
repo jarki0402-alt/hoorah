@@ -226,3 +226,9 @@ export const AVATAR = {
   save: 'Simpan',
   cancel: 'Batal',
 } as const;
+
+/** The player's own title at the end of a match (PRD 6.6 "Gelar pemain"). */
+export const TITLE = {
+  eyebrow: 'GELARMU',
+  close: 'Mantap!',
+} as const;

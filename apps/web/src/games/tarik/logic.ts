@@ -6,9 +6,21 @@
  *   - `server` synced server time in ms, only used for the super-pull ring that phones also draw.
  */
 import { type Fruit, type Look, type PlayerInfo, sameLook, u16Delta } from '@hoorah/protocol';
-import type { GameAward, GameResult } from '@hoorah/sdk';
+import type { GameAward, GameResult, PlayerStats } from '@hoorah/sdk';
 import { LEVEL_DEFAULT, type Level } from '../common/level';
-import { type Act, actOf, type LevelRules, perAct, rulesFor, type SlickPhase, slickAt } from './rules';
+import { planSurprises, surpriseAt } from '../common/surprise';
+import {
+  type Act,
+  actOf,
+  type LevelRules,
+  perAct,
+  rulesFor,
+  type SlickPhase,
+  slickAt,
+  surpriseMod,
+  TARIK_SURPRISES,
+  type TarikSurprise,
+} from './rules';
 import { formatRate, STR } from './strings';
 
 export type Team = 'red' | 'blue';
@@ -167,6 +179,10 @@ export interface Member {
   roundWinded: number;
   /** Server time of the latest near-miss super, -Infinity when none. */
   nearAt: number;
+  /** Own team was behind on round wins at some point (1 = never, 2 = it was). */
+  worstRank: number;
+  /** Surprise rounds this player's team won. */
+  surpriseWins: number;
 }
 
 export type MatchEvent =
@@ -236,6 +252,8 @@ export class TarikMatch {
   lastWinner: Team | null = null;
   lastReason: RoundReason = 'line';
   matchWinner: Team | null = null;
+  /** Surprise of every round (index = round - 1), drawn once from the seed. */
+  readonly surprises: readonly (TarikSurprise | null)[];
 
   private t = 0;
   private server = 0;
@@ -260,13 +278,29 @@ export class TarikMatch {
   };
 
   constructor(
-    opts: { rounds?: number; level?: Level; rules?: Partial<LevelRules>; tuning?: Partial<Tuning> } = {},
+    opts: {
+      rounds?: number;
+      level?: Level;
+      rules?: Partial<LevelRules>;
+      tuning?: Partial<Tuning>;
+      /** Seed of the surprise rounds; without one the match plays none. */
+      seed?: number;
+    } = {},
   ) {
     this.tuning = { ...DEFAULT_TUNING, ...opts.tuning };
     this.level = opts.level ?? LEVEL_DEFAULT;
     this.rules = { ...rulesFor(this.level), ...opts.rules };
     this.totalRounds = parseRounds(opts.rounds ?? 3);
     this.winsNeeded = Math.floor(this.totalRounds / 2) + 1;
+    this.surprises =
+      opts.seed === undefined
+        ? []
+        : planSurprises({
+            seed: opts.seed,
+            rounds: this.totalRounds,
+            level: this.level,
+            pool: TARIK_SURPRISES,
+          });
     const w = () => new RateWindow(this.tuning.bucketMs, this.tuning.windowBuckets);
     this.force = { red: w(), blue: w() };
     this.real = { red: w(), blue: w() };
@@ -345,6 +379,8 @@ export class TarikMatch {
       windedCount: 0,
       roundWinded: 0,
       nearAt: Number.NEGATIVE_INFINITY,
+      worstRank: 1,
+      surpriseWins: 0,
     };
   }
 
@@ -599,6 +635,12 @@ export class TarikMatch {
       this.wins[winner]++;
       if (this.wins[winner] >= this.winsNeeded) this.matchWinner = winner;
     }
+    const surprise = this.surprise;
+    for (const m of this.members.values()) {
+      if (!m.team) continue;
+      if (this.wins[m.team] < this.wins[otherTeam(m.team)]) m.worstRank = 2;
+      if (surprise && winner === m.team) m.surpriseWins++;
+    }
     this.emit({ type: 'roundEnd', round: this.round, winner, reason });
   }
 
@@ -706,7 +748,8 @@ export class TarikMatch {
 
   /** Impulse of a super at this combo: the base plus one per extra combo step, capped per level. */
   superBonus(combo: number): number {
-    return this.rules.superBonusTaps + Math.min(this.rules.comboBonusMax, Math.max(0, combo - 1));
+    const extra = surpriseMod(this.surprise).superAdd;
+    return this.rules.superBonusTaps + extra + Math.min(this.rules.comboBonusMax, Math.max(0, combo - 1));
   }
 
   /**
@@ -733,7 +776,17 @@ export class TarikMatch {
 
   /** Ring cycle length this round. */
   get ringPeriod(): number {
-    return perAct(this.rules.ringPeriodMs, this.act);
+    return Math.round(perAct(this.rules.ringPeriodMs, this.act) * surpriseMod(this.surprise).ringMul);
+  }
+
+  /** Surprise of round `round` (1-based); a replayed draw keeps its round's surprise. */
+  surpriseOf(round: number): TarikSurprise | null {
+    return surpriseAt(this.surprises, round - 1);
+  }
+
+  /** Surprise of the current round. */
+  get surprise(): TarikSurprise | null {
+    return this.surpriseOf(this.round);
   }
 
   get superWindow(): number {
@@ -742,7 +795,7 @@ export class TarikMatch {
 
   /** Rope gain right now (doubled or more during a Licin moment). */
   get pullGain(): number {
-    const base = perAct(this.rules.pullGain, this.act);
+    const base = perAct(this.rules.pullGain, this.act) * surpriseMod(this.surprise).gainMul;
     return this.slick === 'on' && this.rules.slick ? base * this.rules.slick.gainMul : base;
   }
 
@@ -942,5 +995,22 @@ export function buildResult(match: TarikMatch): GameResult {
     subtitle: STR.winScore(match.wins[winner], match.wins[loser]),
     ranking,
     awards: pickAwards(match, winner),
+    stats: playerStats(match),
   };
+}
+
+/**
+ * Facts for the platform's player titles: the team was behind on round wins (comeback), the best
+ * run of supers in a row, surprise rounds won. CPU teammates are reported like anyone else.
+ */
+export function playerStats(match: TarikMatch): PlayerStats[] {
+  return match
+    .allMembers()
+    .filter((m) => m.team !== null)
+    .map((m) => ({
+      playerId: m.id,
+      worstRank: m.worstRank,
+      bestStreak: m.maxCombo,
+      surpriseWins: m.surpriseWins,
+    }));
 }

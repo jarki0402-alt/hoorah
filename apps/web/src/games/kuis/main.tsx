@@ -152,7 +152,7 @@ class KuisDriver implements TvModel {
         case 'phase':
           if (e.phase === 'intro') {
             const banner = this.match.banner;
-            this.sfx(banner === 'final' ? 'gong' : banner ? 'round' : 'reveal');
+            this.sfx(banner === 'final' ? 'gong' : banner || this.match.surprise ? 'round' : 'reveal');
           } else if (e.phase === 'bet') this.sfx('tension');
           else if (e.phase === 'question') this.sfx('tick');
           else if (e.phase === 'final') {

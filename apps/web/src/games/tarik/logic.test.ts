@@ -16,7 +16,7 @@ import {
   type Team,
   type Tuning,
 } from './logic';
-import { actOf, type LevelRules, rulesFor, sustainRate } from './rules';
+import { actOf, type LevelRules, rulesFor, SURPRISE_MODS, sustainRate, type TarikSurprise } from './rules';
 import { formatClock, formatRate } from './strings';
 import { betweenView, tapView, viewFor } from './views';
 
@@ -1166,5 +1166,83 @@ describe('napas on the phone', () => {
     if (view.kind !== 'message') throw new Error('expected message view');
     expect(view.subtitle).toContain('lemas');
     expect(view.stats?.map((st) => st.label)).toEqual(['Ketukan', 'Super', 'Lemas']);
+  });
+});
+
+/* ------------------------------------------------------------------ surprise rounds */
+
+describe('surprise rounds', () => {
+  function seedFor(level: Level, round: number, kind: TarikSurprise): number {
+    for (let seed = 1; seed < 1000; seed++) {
+      if (new TarikMatch({ rounds: 3, level, seed }).surpriseOf(round) === kind) return seed;
+    }
+    throw new Error(`no ${kind}`);
+  }
+
+  it('never on the first round or Santai, none without a seed', () => {
+    for (let seed = 0; seed < 200; seed++) {
+      expect(new TarikMatch({ rounds: 3, level: 'gila', seed }).surpriseOf(1)).toBeNull();
+      expect(new TarikMatch({ rounds: 3, level: 'santai', seed }).surprises.every((x) => x === null)).toBe(
+        true,
+      );
+    }
+    expect(new TarikMatch({ rounds: 3, level: 'gila' }).surpriseOf(2)).toBeNull();
+  });
+
+  it('Tali Berat slows the rope; Cincin Kilat spins the ring faster and strengthens supers', () => {
+    const berat = new TarikMatch({ rounds: 3, level: 'gila', seed: seedFor('gila', 2, 'berat') });
+    const plain = new TarikMatch({ rounds: 3, level: 'gila' });
+    for (const m of [berat, plain]) {
+      m.round = 2;
+      m.act = 2;
+    }
+    expect(berat.pullGain).toBeCloseTo(plain.pullGain * SURPRISE_MODS.berat.gainMul, 6);
+    expect(berat.ringPeriod).toBe(plain.ringPeriod);
+    const cincin = new TarikMatch({ rounds: 3, level: 'gila', seed: seedFor('gila', 2, 'cincin') });
+    cincin.round = 2;
+    cincin.act = 2;
+    expect(cincin.ringPeriod).toBe(Math.round(plain.ringPeriod * SURPRISE_MODS.cincin.ringMul));
+    expect(cincin.superBonus(1)).toBe(plain.superBonus(1) + SURPRISE_MODS.cincin.superAdd);
+    expect(cincin.pullGain).toBeCloseTo(plain.pullGain, 6);
+  });
+
+  it('announces the next round surprise on the scoreboard and the countdown', () => {
+    const m = new TarikMatch({ rounds: 3, level: 'gila', seed: seedFor('gila', 2, 'berat') });
+    m.setPlayers(players(2));
+    const run: Run = { m, t: 0, counters: new Map(), events: [...m.drainEvents()] };
+    runUntil(run, (x) => x.phase === 'pull');
+    mash(run, [{ id: 1, rate: 6 }], 45_000);
+    runUntil(run, (x) => x.phase === 'scoreboard');
+    const board = hudFrom(factsOf(m, run.t, () => true)).overlay;
+    expect(board).toMatchObject({ kind: 'scoreboard', surprise: 'KEJUTAN! TALI BERAT' });
+    runUntil(run, (x) => x.phase === 'countdown');
+    const count = hudFrom(factsOf(m, run.t, () => true)).overlay;
+    expect(count).toMatchObject({ kind: 'count', surprise: 'KEJUTAN! TALI BERAT' });
+  });
+
+  it('reports a comeback, the best combo and surprise wins for player titles', () => {
+    const m = new TarikMatch({ rounds: 3, level: 'santai' });
+    m.setPlayers(players(2));
+    const run: Run = { m, t: 0, counters: new Map(), events: [...m.drainEvents()] };
+    for (const winner of [2, 1, 1]) {
+      runUntil(run, (x) => x.phase === 'pull');
+      mash(run, [{ id: winner, rate: 12 }], 45_000);
+    }
+    expect(m.matchWinner).toBe('red');
+    const stats = buildResult(m).stats ?? [];
+    expect(stats.find((s) => s.playerId === 1)).toMatchObject({ worstRank: 2, surpriseWins: 0 });
+    // Blue led 1-0, then fell behind for good.
+    expect(stats.find((s) => s.playerId === 2)).toMatchObject({ worstRank: 2 });
+  });
+
+  it('a team that was never behind reports no comeback', () => {
+    const m = new TarikMatch({ rounds: 3, level: 'santai' });
+    m.setPlayers(players(2));
+    const run: Run = { m, t: 0, counters: new Map(), events: [...m.drainEvents()] };
+    for (const winner of [1, 1]) {
+      runUntil(run, (x) => x.phase === 'pull');
+      mash(run, [{ id: winner, rate: 12 }], 45_000);
+    }
+    expect(buildResult(m).stats?.find((s) => s.playerId === 1)).toMatchObject({ worstRank: 1 });
   });
 });

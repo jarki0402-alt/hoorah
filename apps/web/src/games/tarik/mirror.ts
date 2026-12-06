@@ -8,12 +8,13 @@
  * `TapPacer` spreads tap bursts back out over time.
  */
 import { type Look, parseLook } from '@hoorah/protocol';
+import { parseSurprise } from '../common/surprise';
 import type { BoardFacts } from './board';
 import type { TickerLine } from './commentary';
 import type { HudMember } from './hud';
 import type { Phase, RoundReason, Team } from './logic';
 import { PlayoutClock, sinceStamp } from './playout';
-import type { Act, SlickPhase } from './rules';
+import { type Act, type SlickPhase, TARIK_SURPRISES, type TarikSurprise } from './rules';
 
 const PHASES: readonly Phase[] = [
   'waiting',
@@ -125,6 +126,8 @@ export interface TarikMirror {
   ac: Act;
   sl: SlickPhase;
   sm: number;
+  /** Surprise announced now (missing from older Hosts: none). */
+  ks?: TarikSurprise | null;
 }
 
 const roundTo = (v: number, digits: number): number => {
@@ -185,6 +188,7 @@ export function toMirror(src: MirrorSource): TarikMirror {
     ac: f.act,
     sl: f.slick,
     sm: roundTo(f.slickMul, 2),
+    ks: f.surprise,
   };
 }
 
@@ -319,6 +323,7 @@ export function applyMirror(json: unknown): TarikMirror | null {
     ac,
     sl,
     sm,
+    ks: parseSurprise(j.ks, TARIK_SURPRISES),
   };
 }
 
@@ -400,6 +405,7 @@ export function mirrorFacts(s: TarikMirror, live: Sampled, clocks: Clocks): Boar
     act: s.ac,
     slick: clocks.phase === 'pull' ? s.sl : 'none',
     slickMul: s.sm,
+    surprise: s.ks ?? null,
   };
 }
 

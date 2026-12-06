@@ -19,6 +19,7 @@ import {
   PERSON_IDS,
   type PlatformPage,
   type PlayerInfo,
+  type PlayerTitleInfo,
   PROTOCOL_VERSION,
   packStick,
   parseLook,
@@ -67,6 +68,23 @@ export interface PlatformState {
   tutorial?: { ready: number[] };
   /** A far-away main screen watches (long-distance play): only games marked for it start. */
   remote?: boolean;
+  /** Results page: player titles earned in the match (each phone shows its own). */
+  titles?: PlayerTitleInfo[];
+}
+
+/** Titles from the main screen, checked: a player id, short texts, a handful at most. */
+export function parseTitles(v: unknown): PlayerTitleInfo[] {
+  if (!Array.isArray(v)) return [];
+  const out: PlayerTitleInfo[] = [];
+  for (const x of v.slice(0, 16)) {
+    if (typeof x !== 'object' || x === null) continue;
+    const t = x as Record<string, unknown>;
+    if (typeof t.id !== 'number' || !Number.isInteger(t.id)) continue;
+    if (typeof t.title !== 'string' || typeof t.desc !== 'string') continue;
+    if (t.title.length > 40 || t.desc.length > 120) continue;
+    out.push({ id: t.id, title: t.title, desc: t.desc });
+  }
+  return out;
 }
 export const platform = signal<PlatformState>({
   page: 'join',
@@ -552,6 +570,7 @@ function onPlatform(data: unknown): void {
           ? { tutorial: { ready: p.tutorial.ready.filter((x): x is number => typeof x === 'number') } }
           : {}),
         ...(p.remote === true ? { remote: true } : {}),
+        ...(Array.isArray(p.titles) && p.page === 'results' ? { titles: parseTitles(p.titles) } : {}),
       };
       if (leavingGame || enteringGame) view.value = null;
     });

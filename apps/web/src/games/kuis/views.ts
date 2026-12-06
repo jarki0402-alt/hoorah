@@ -4,6 +4,7 @@
  */
 
 import type { ControllerView } from '@hoorah/protocol';
+import { SURPRISE } from '../common/surprise-strings';
 import { BETS, type Bet, computeAwards, isBet, type KuisMatch, SCORING, type SoloRecord } from './logic';
 import { formatNumber, formatSeconds, LETTERS, STR } from './strings';
 
@@ -101,12 +102,17 @@ export function viewFor(
 
     case 'intro': {
       const banner = match.banner;
+      const surprise = match.surprise;
       return {
         kind: 'message',
-        eyebrow: title,
-        title: banner ? STR.bannerTitle[banner] : q.category,
-        subtitle: banner ? STR.bannerText[banner] : STR.phoneIntroText,
-        tone: banner ? 'warn' : 'neutral',
+        eyebrow: surprise ? `${SURPRISE.eyebrow} · ${title}` : title,
+        title: banner ? STR.bannerTitle[banner] : surprise ? STR.surpriseTitle[surprise] : q.category,
+        subtitle: banner
+          ? STR.bannerText[banner]
+          : surprise
+            ? STR.surpriseText[surprise]
+            : STR.phoneIntroText,
+        tone: banner || surprise ? 'warn' : 'neutral',
       };
     }
 
@@ -197,8 +203,21 @@ export function viewFor(
         { label: STR.statStreak, value: STR.statStreakValue(rec.streak) },
       ];
       const s = outcome.score;
+      if (s.correct && match.surprise === 'rebutan' && s.total === 0) {
+        // Rebutan: right, but someone was quicker. The streak still counts.
+        return {
+          kind: 'result',
+          tone: 'neutral',
+          title: STR.resultCorrect,
+          big: '+0',
+          chips: [STR.surpriseLost],
+          stats,
+          streak: streakMeter(rec.streak),
+        };
+      }
       if (s.correct) {
         const chips = [STR.chipBase(s.base), STR.chipSpeed(s.speed)];
+        if (match.surprise) chips.push(STR.surpriseTitle[match.surprise]);
         if (s.streakBonus > 0) chips.push(STR.chipStreak(s.streakBonus));
         if (s.bet > 1) chips.push(STR.chipBet(s.bet));
         // Near miss, honestly measured: how far behind the fastest correct answer this one was.

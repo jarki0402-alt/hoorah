@@ -8,8 +8,9 @@
  *              happened on the phone, never by when it arrived over a slow relay.
  */
 import { type Fruit, type Look, type PlayerInfo, sameLook, u16Delta } from '@hoorah/protocol';
-import type { GameAward, GameResult } from '@hoorah/sdk';
+import type { GameAward, GameResult, PlayerStats } from '@hoorah/sdk';
 import { LEVEL_DEFAULT, type Level } from '../common/level';
+import { planSurprises, surpriseAt } from '../common/surprise';
 import { type Act, actOf, type LevelRules, perAct, type RaceRules, rulesFor, SONG_BPM } from './rules';
 import { STR } from './strings';
 import { TempoMap } from './tempo';
@@ -165,7 +166,19 @@ export interface Racer {
   maxStreak: number;
   leaps: number;
   falls: number;
+  /** Lowest standings place after any race (1 = top). */
+  worstRank: number;
+  /** Surprise races (the double final) won. */
+  surpriseWins: number;
 }
+
+/**
+ * Kejutan per ronde (PRD 6.6): Balap Karung has one, the final-race twist "Balapan final: poin
+ * dobel" (sometimes on Seru, always on Gila, never on Santai). Every place in that race scores
+ * double, so the standings can still turn in the last race.
+ */
+export type KarungSurprise = 'dobel';
+export const KARUNG_SURPRISES: readonly KarungSurprise[] = ['dobel'];
 
 export type MatchEvent =
   | { type: 'roster' }
@@ -250,6 +263,8 @@ export class KarungMatch {
   /** Ids of the last finished race in finishing order. */
   lastOrder: number[] = [];
   lastPhoto = false;
+  /** Surprise of every race (index = race - 1), drawn once from the seed. */
+  readonly surprises: readonly (KarungSurprise | null)[];
 
   private t = 0;
   private server = 0;
@@ -275,12 +290,29 @@ export class KarungMatch {
   };
 
   constructor(
-    opts: { rounds?: number; level?: Level; rules?: Partial<LevelRules>; tuning?: Partial<Tuning> } = {},
+    opts: {
+      rounds?: number;
+      level?: Level;
+      rules?: Partial<LevelRules>;
+      tuning?: Partial<Tuning>;
+      /** Seed of the surprise races; without one the match plays none. */
+      seed?: number;
+    } = {},
   ) {
     this.tuning = { ...DEFAULT_TUNING, ...opts.tuning };
     this.level = opts.level ?? LEVEL_DEFAULT;
     this.rules = { ...rulesFor(this.level), ...opts.rules };
     this.totalRaces = parseRounds(opts.rounds ?? 3);
+    this.surprises =
+      opts.seed === undefined
+        ? []
+        : planSurprises<KarungSurprise>({
+            seed: opts.seed,
+            rounds: this.totalRaces,
+            level: this.level,
+            pool: [],
+            final: 'dobel',
+          });
     this.tempo = this.makeTempo(0, this.raceRules);
   }
 
@@ -391,6 +423,8 @@ export class KarungMatch {
       maxStreak: 0,
       leaps: 0,
       falls: 0,
+      worstRank: 1,
+      surpriseWins: 0,
     };
   }
 
@@ -627,11 +661,20 @@ export class KarungMatch {
       const tied = prev !== null && prev.finishAt === null && r.finishAt === null && prev.dist === r.dist;
       if (!tied) place = i + 1;
       r.place = place;
-      r.racePoints = pointsFor(place, r.dist > 0 || r.finishAt !== null, tu.points);
+      r.racePoints = pointsFor(place, r.dist > 0 || r.finishAt !== null, tu.points) * this.pointsMul;
       r.points += r.racePoints;
-      if (place === 1 && r.racePoints > 0) r.wins++;
+      if (place === 1 && r.racePoints > 0) {
+        r.wins++;
+        if (this.surprise) r.surpriseWins++;
+      }
       prev = r;
     });
+    const table = this.standings();
+    if (table.length > 1) {
+      table.forEach((r, i) => {
+        r.worstRank = Math.max(r.worstRank, i + 1);
+      });
+    }
     this.lastOrder = list.map((r) => r.id);
     const a = list[0];
     const b = list[1];
@@ -914,6 +957,21 @@ export class KarungMatch {
     return this.race >= this.totalRaces;
   }
 
+  /** Surprise of race `race` (1-based), or null. */
+  surpriseOf(race: number): KarungSurprise | null {
+    return surpriseAt(this.surprises, race - 1);
+  }
+
+  /** Surprise of the current race. */
+  get surprise(): KarungSurprise | null {
+    return this.surpriseOf(this.race);
+  }
+
+  /** Race points multiplier of the current race (the double final). */
+  get pointsMul(): number {
+    return this.surprise === 'dobel' ? 2 : 1;
+  }
+
   /** Overall standings: points, then race wins, then join order. */
   standings(): Racer[] {
     return this.all()
@@ -1003,5 +1061,17 @@ export function buildResult(match: KarungMatch): GameResult {
     ...(top ? { subtitle: STR.resultSubtitleTop(top.points) } : {}),
     ranking,
     awards: pickAwards(match),
+    stats: playerStats(match),
   };
+}
+
+/** Facts for the platform's player titles: lowest place held, best on-beat run, surprise wins. */
+export function playerStats(match: KarungMatch): PlayerStats[] {
+  const list = match.standings();
+  return list.map((r) => ({
+    playerId: r.id,
+    ...(list.length > 1 ? { worstRank: r.worstRank } : {}),
+    bestStreak: r.maxStreak,
+    surpriseWins: r.surpriseWins,
+  }));
 }

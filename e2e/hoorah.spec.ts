@@ -627,8 +627,8 @@ test('same Wi-Fi: direct WebRTC link with relay fallback (laptop screen, Android
   // working), then the link comes back. The Android phone keeps its own link all along.
   await rina.evaluate(() => (window as unknown as { __hoorahRtc: { close(): void } }).__hoorahRtc.close());
   await expect(rina.locator('html')).toHaveAttribute('data-link', 'relay');
-  // Home opens on the Mode Pesta card; past the Acak card sits the first game, OK opens its detail.
-  await pad(rina, 'Kanan', 2);
+  // Home opens on the Mode Pesta card; past the Acak and daily challenge cards sits the first game, OK opens its detail.
+  await pad(rina, 'Kanan', 3);
   await pad(rina, 'OK');
   await expect(tv.locator('.side-panel')).toBeVisible();
   await expect(rina.locator('html')).toHaveAttribute('data-link', 'direct', { timeout: 15_000 });

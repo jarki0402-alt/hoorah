@@ -6,12 +6,15 @@
 
 import { type PlayerInfo, parseLook } from '@hoorah/protocol';
 import { isLevel, type Level } from '../common/level';
+import { parseSurprise } from '../common/surprise';
 import {
   BANNERS,
   type Banner,
   type Bet,
   isBet,
+  KUIS_SURPRISES,
   type KuisScene,
+  type KuisSurprise,
   type Phase,
   type RankEntry,
   rankScores,
@@ -54,6 +57,8 @@ export interface KuisMirror {
   lim: number;
   bf: number;
   bn: Banner | null;
+  /** Surprise of this round (missing in states from before the surprise rounds: none). */
+  ks?: KuisSurprise | null;
   /** Outcomes: player, option, time, correct, points (negative = lost), bet. */
   oc: { p: number; o: number | null; t: number | null; c: boolean; s: number; b: Bet }[];
   fc: number | null;
@@ -110,6 +115,7 @@ export function toMirror(scene: KuisScene, now: number, held: boolean, extras: M
     lim: scene.limit,
     bf: scene.betFrom,
     bn: scene.banner,
+    ks: scene.surprise,
     oc:
       scene.phase === 'reveal'
         ? scene.outcomes.map((o) => ({
@@ -240,6 +246,7 @@ export function applyMirror(json: unknown): KuisMirror | null {
     lim: json.lim,
     bf: json.bf,
     bn: bn as Banner | null,
+    ks: parseSurprise(json.ks, KUIS_SURPRISES),
     oc,
     fc: json.fc,
     ro,
@@ -378,6 +385,10 @@ export class MirrorScene implements KuisScene {
 
   get banner(): Banner | null {
     return this.state.bn;
+  }
+
+  get surprise(): KuisSurprise | null {
+    return this.state.ks ?? null;
   }
 
   timeLeft(now: number): number {

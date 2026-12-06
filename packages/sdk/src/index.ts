@@ -16,7 +16,15 @@ import {
   type ShellToGame,
 } from './bridge';
 
-export type { GameAward, GameIcon, GameInit, GameResult, MusicIntensity, SfxName } from './bridge';
+export type {
+  GameAward,
+  GameIcon,
+  GameInit,
+  GameResult,
+  MusicIntensity,
+  PlayerStats,
+  SfxName,
+} from './bridge';
 
 type Handlers = {
   players: (players: PlayerInfo[]) => void;

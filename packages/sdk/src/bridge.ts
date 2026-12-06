@@ -163,6 +163,26 @@ export interface GameAward {
   icon: GameIcon;
 }
 
+/**
+ * Measured facts about one player's match, for the platform's player titles (PRD 6.6 "Gelar
+ * pemain"). Every field is optional: a game reports only what it really measured, and the platform
+ * never awards a title from a missing number.
+ */
+export interface PlayerStats {
+  playerId: number;
+  /** Lowest place (1 = top) held at any standings check after the first round. */
+  worstRank?: number;
+  /** Quickest correct reaction of the match, in ms. */
+  fastestMs?: number;
+  /** Longest run of correct or clean actions in a row. */
+  bestStreak?: number;
+  /** Risky choices taken (a high bet, a gamble) and how many of them paid off. */
+  risks?: number;
+  risksWon?: number;
+  /** Surprise rounds (PRD 6.6 "Kejutan per ronde") this player topped. */
+  surpriseWins?: number;
+}
+
 export interface GameResult {
   /** Headline, e.g. "Tim Merah juara!" */
   title: string;
@@ -175,6 +195,8 @@ export interface GameResult {
    * show their name and fruit like any player.
    */
   cpuPlayers?: PlayerInfo[];
+  /** Optional per-player facts for the platform's player titles. Older games leave it out. */
+  stats?: PlayerStats[];
 }
 
 export interface GameInit {

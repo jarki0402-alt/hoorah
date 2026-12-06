@@ -10,6 +10,7 @@ import type { JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import type { Face } from '../../shared/art/fruits';
 import { Avatar, Icon } from '../../shared/ui';
+import { SURPRISE } from '../common/surprise-strings';
 import { backdropUrl } from './backdrop';
 import {
   BETS,
@@ -298,6 +299,16 @@ function Board({ match, recordBefore }: { match: KuisScene; recordBefore: number
               {solo.score > recordBefore ? STR.recordAhead : STR.recordChase(recordBefore - solo.score + 1)}
             </div>
           )}
+        </div>
+      ) : match.surprise ? (
+        <div key={`surprise-${match.round}`} class="kz-board-in">
+          <div class="kz-cat">
+            {SURPRISE.eyebrow} · {STR.introEyebrow(match.round + 1, match.total)}
+          </div>
+          <div class="display outline-text kz-big is-banner is-surprise">
+            {STR.surpriseTitle[match.surprise]}
+          </div>
+          <div class="kz-sub">{STR.surpriseText[match.surprise]}</div>
         </div>
       ) : (
         <div key={`intro-${match.round}`} class="kz-board-in">

@@ -839,3 +839,44 @@ describe('near miss and feedback', () => {
     expect(view.stats?.map((st) => st.label)).toContain('Lubang lolos');
   });
 });
+
+describe('surprise races', () => {
+  it('never doubles on Santai or without a seed; Gila always doubles the final race only', () => {
+    for (let seed = 0; seed < 100; seed++) {
+      expect(new KarungMatch({ rounds: 3, level: 'santai', seed }).surprises.every((x) => x === null)).toBe(
+        true,
+      );
+      const gila = new KarungMatch({ rounds: 3, level: 'gila', seed });
+      expect([gila.surpriseOf(1), gila.surpriseOf(2), gila.surpriseOf(3)]).toEqual([null, null, 'dobel']);
+    }
+    expect(new KarungMatch({ rounds: 3, level: 'gila' }).surpriseOf(3)).toBeNull();
+  });
+
+  it('scores the double final twice and reports the comeback for player titles', () => {
+    // Gila plans the twist; Santai's track keeps the race simple to drive.
+    const m = new KarungMatch({
+      rounds: 2,
+      level: 'gila',
+      seed: 9,
+      rules: rulesFor('santai'),
+      tuning: { trackLength: 3 },
+    });
+    m.setPlayers(players(2));
+    const run: Run = { m, t: 0, counters: new Map(), events: [...m.drainEvents()] };
+    for (const first of [2, 1]) {
+      startRace(run);
+      const b = goBeat(run);
+      hopToFinish(run, first, b + 1, 0);
+      hopToFinish(run, first === 1 ? 2 : 1, b + 1, 300);
+      runUntil(run, (x) => x.phase === 'raceEnd');
+      if (first === 2) expect(m.racer(2)!.racePoints).toBe(10);
+      else expect(m.racer(1)!.racePoints).toBe(20);
+    }
+    expect(m.racer(1)!.points).toBe(28);
+    expect(m.racer(2)!.points).toBe(26);
+    const result = buildResult(m);
+    expect(result.ranking[0]).toMatchObject({ playerId: 1, rank: 1 });
+    expect(result.stats?.find((x) => x.playerId === 1)).toMatchObject({ worstRank: 2, surpriseWins: 1 });
+    expect(result.stats?.find((x) => x.playerId === 2)).toMatchObject({ worstRank: 2, surpriseWins: 0 });
+  });
+});

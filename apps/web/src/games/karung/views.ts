@@ -49,9 +49,11 @@ export function countdownView(match: KarungMatch, r: Racer): ControllerView {
       ? holes > 0
         ? `${STR.countdownFirst} ${STR.countdownHoles(holes)}`
         : STR.countdownFirst
-      : match.isFinalRace()
-        ? STR.countdownFinal
-        : STR.countdownNext(match.race);
+      : match.surprise === 'dobel'
+        ? STR.countdownDouble
+        : match.isFinalRace()
+          ? STR.countdownFinal
+          : STR.countdownNext(match.race);
   return {
     kind: 'countdown',
     value: String(Math.max(1, match.countValue)),

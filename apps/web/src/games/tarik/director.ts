@@ -93,7 +93,11 @@ export class Director {
     private readonly phaser: Phaser.Game,
   ) {
     this.level = levelFrom(game.settings);
-    this.match = new TarikMatch({ rounds: parseRounds(game.settings.rounds), level: this.level });
+    this.match = new TarikMatch({
+      rounds: parseRounds(game.settings.rounds),
+      level: this.level,
+      seed: Math.floor(Math.random() * 2 ** 31),
+    });
     this.fx = new StageEffects(scene, hud);
     this.cpus = soloOpponents(game.players, 1);
     const skill = cpuSkill(game.gameId);

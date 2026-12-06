@@ -36,10 +36,19 @@ import { DEFAULT_SECTION, type HomeSection, isHomeSection } from '../shared/home
 import { Net, type NetStatus } from '../shared/net';
 import { adPlanner, adReel } from './ads';
 import { type BridgeInit, GameBridge } from './bridge';
+import {
+  completeDaily,
+  type DailyChallenge,
+  type DailyStatus,
+  dailyChallenge,
+  dailyStatus,
+  goalMet,
+  jakartaDate,
+} from './daily';
 import { FarLink, FarLinks } from './farlink';
 import { canFullscreen, enterFullscreen, toggleFullscreen } from './fullscreen';
 import { cardGame, focusSection } from './homeFocus';
-import { getLevel, type LevelPick, markFinished, levelPick as readPick, setLevel } from './levels';
+import { getLevel, gilaOpen, type LevelPick, markFinished, levelPick as readPick, setLevel } from './levels';
 import {
   type AdBreakSnap,
   changedKeys,
@@ -64,7 +73,8 @@ import { MIRROR } from './mode';
 import { focused, followFocus, followOnly, press } from './nav';
 import { moveTo, newParty, type Party, partyStep, pickLineup, scoreGame } from './party';
 import { ScreenRtc } from './rtc';
-import { LEVEL, OFFER, REMOTE, STR } from './strings';
+import { DAILY, LEVEL, OFFER, REMOTE, STR } from './strings';
+import { pickTitles } from './titles';
 
 /** `party`: Mode Pesta between games (the lineup slots, the table, the champion). */
 export type Page = 'join' | 'home' | 'detail' | 'game' | 'results' | 'party';
@@ -190,6 +200,37 @@ export const runSettings = signal<RunSettings | null>(null);
 
 /** Bumped when a remembered level or a Gila unlock changes, so `levelPick` reads storage again. */
 const levelRev = signal(0);
+/** Bumped when today's daily challenge is completed, so the home card reads storage again. */
+const dailyRev = signal(0);
+
+/** Today's daily challenge (WIB date) and where this main screen stands with it. */
+export interface DailyNow {
+  challenge: DailyChallenge;
+  status: DailyStatus;
+  /** The challenge is on Gila and Gila is still locked for that game on this screen. */
+  gilaLocked: boolean;
+}
+
+/**
+ * Read in a component it re-renders on completion; the date is read on each call, so the card
+ * turns over at midnight WIB the next time home draws. A far-away screen shows the Host's.
+ */
+export function dailyNow(): DailyNow {
+  const far = isMirror ? homeView.value?.daily : undefined;
+  if (far) {
+    const challenge = dailyChallenge(far.date);
+    return { challenge, status: { done: far.done, streak: far.streak }, gilaLocked: false };
+  }
+  void dailyRev.value;
+  void levelRev.value;
+  const date = jakartaDate(Date.now());
+  const challenge = dailyChallenge(date);
+  return {
+    challenge,
+    status: dailyStatus(prefs, date),
+    gilaLocked: challenge.level === 'gila' && !gilaOpen(prefs, challenge.game),
+  };
+}
 /** Far-away main screen: the Host's Tingkat picker as last sent. */
 const followedPick = signal<LevelPick | null>(null);
 /** The detail page's Tingkat picker for the selected game, or null for a game without levels. */
@@ -686,6 +727,12 @@ export function sendPage(to: number | 'all' = 'all'): void {
   if (remoteOn.value) data.remote = true;
   const tu = tutorial.value;
   if (tu?.mode === 'intro' && page.value === 'game') data.tutorial = { ready: tu.ready };
+  const res = page.value === 'results' ? lastResult.value : null;
+  if (res) {
+    const titles = pickTitles(res.result);
+    if (titles.length > 0)
+      data.titles = titles.map((t) => ({ id: t.playerId, title: t.title, desc: t.desc }));
+  }
   if (gameId) {
     data.gameId = gameId;
     data.gameTitle = GAMES[gameId].title;
@@ -1046,6 +1093,18 @@ export function pickLevel(level: Level): void {
   sfx('select');
 }
 
+/**
+ * The daily challenge card: its game's detail page with the challenge's level picked. A locked Gila
+ * stays locked (the detail page and the card say how to open it).
+ */
+export function openDaily(): void {
+  if (isMirror) return;
+  const { challenge } = dailyNow();
+  if (GAMES[challenge.game].levels && setLevel(prefs, challenge.game, challenge.level)) levelRev.value++;
+  else if (challenge.level === 'gila') toast(DAILY.gilaLocked);
+  openDetail(challenge.game);
+}
+
 /** "Coba Gila" on the results page: the game just finished starts again on Gila. */
 export function tryGila(): void {
   if (isMirror) return;
@@ -1185,6 +1244,14 @@ export function attachGame(frame: HTMLIFrameElement, g: ActiveGame): void {
     end: (result) => {
       adPlanner.gameFinished();
       const done: ResultSnap = { gameId: g.id, result };
+      // Today's challenge (judged before the level unlock, on the level this run was played on).
+      const today = jakartaDate(Date.now());
+      const challenge = dailyChallenge(today);
+      const humans = new Set(players.peek().map((p) => p.id));
+      if (!dailyStatus(prefs, today).done && goalMet(challenge, g.id, level ?? undefined, result, humans)) {
+        done.daily = { streak: completeDaily(prefs, today) };
+        dailyRev.value++;
+      }
       if (level) {
         done.level = level;
         if (markFinished(prefs, g.id, level)) {

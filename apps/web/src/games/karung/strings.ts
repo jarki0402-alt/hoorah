@@ -67,6 +67,10 @@ export const STR = {
     race >= total ? 'KLASEMEN AKHIR' : `KLASEMEN SETELAH BALAPAN ${race}`,
   boardNext: (race: number) => `Balapan ${race} sebentar lagi…`,
   boardLast: 'Hasil akhir sebentar lagi…',
+  countDouble: (race: number, total: number, bpm: number) =>
+    `KEJUTAN! BALAPAN FINAL ${race} / ${Math.max(race, total)} · POIN DOBEL · TEMPO ${bpm}`,
+  boardDouble: 'Kejutan! Balapan final, poin dobel. Klasemen masih bisa berbalik!',
+  countdownDouble: 'Balapan final, poin dobel! Semua masih bisa berbalik.',
   boardPoints: (n: number) => `${n} poin`,
   boardPlus: (n: number) => `+${n}`,
   boardPlace: (place: number) => `#${place}`,

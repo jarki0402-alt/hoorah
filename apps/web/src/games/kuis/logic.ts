@@ -9,9 +9,10 @@
  * game time too, so a pause in the middle of a question never eats a player's answer time.
  */
 
-import type { GameAward, GameResult } from '@hoorah/sdk';
+import type { GameAward, GameResult, PlayerStats } from '@hoorah/sdk';
 import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import type { RecordResult } from '../common/records';
+import { planSurprises, surpriseAt } from '../common/surprise';
 import { type PreparedQuestion, prepareQuestions, type Question, type Slot } from './questions';
 import { formatSeconds, STR } from './strings';
 
@@ -120,6 +121,37 @@ export function bannerFor(rules: KuisRules, round: number, total: number): Banne
   return null;
 }
 
+/* ------------------------------------------------------------------ Surprise rounds */
+
+/**
+ * Kejutan per ronde (PRD 6.6), drawn by the shared planner and announced on the intro card:
+ * - kilat:   "Soal Kilat", half the answer window (at least 5 s) and a double speed bonus.
+ * - rebutan: "Rebutan", only the fastest correct answer scores, and scores double; other correct
+ *            answers keep their streak but score nothing (needs rivals: not offered solo).
+ * Only between the warm-up and the bet rounds, never on a round that already has a banner.
+ */
+export const KUIS_SURPRISES = ['kilat', 'rebutan'] as const;
+export type KuisSurprise = (typeof KUIS_SURPRISES)[number];
+
+export const KILAT = { windowMul: 0.5, minWindowMs: 5000, speedMul: 2 } as const;
+
+export function surprisePlan(
+  rules: KuisRules,
+  total: number,
+  seed: number,
+  rivals: boolean,
+): (KuisSurprise | null)[] {
+  const warm = warmUpCount(total);
+  const betFrom = betFromFor(total);
+  return planSurprises<KuisSurprise>({
+    seed,
+    rounds: total,
+    level: rules.level,
+    pool: rivals ? KUIS_SURPRISES : ['kilat'],
+    eligible: (r) => r >= warm && r < betFrom && bannerFor(rules, r, total) === null,
+  });
+}
+
 /** Which pool each question slot draws from (bank/hard.ts): the climax gets the hard ones. */
 export function slotPlan(rules: KuisRules, total: number): Slot[] {
   const warm = warmUpCount(total);
@@ -162,6 +194,7 @@ export function scoreAnswer(
   limitMs: number = TIMING.questionMs,
   bet: Bet = 1,
   loss: readonly number[] = NO_LOSS,
+  speedMax: number = SCORING.speedMax,
 ): ScoreBreakdown {
   if (!correct || timeMs === null) {
     const missed = timeMs === null;
@@ -179,7 +212,7 @@ export function scoreAnswer(
   }
   const t = clamp(timeMs, 0, limitMs);
   const base = SCORING.base;
-  const speed = Math.round((SCORING.speedMax * (limitMs - t)) / limitMs);
+  const speed = Math.round((speedMax * (limitMs - t)) / limitMs);
   const streakAfter = streakBefore + 1;
   const streakBonus = Math.min(SCORING.streakCap, SCORING.streakStep * (streakAfter - 1));
   const total = (base + speed + streakBonus) * bet;
@@ -266,6 +299,12 @@ export interface PlayerRecord {
   /** Bets of ×2 or ×3 won and lost. */
   betsWon: number;
   betsLost: number;
+  /** Quickest correct answer (ms), null before the first one. */
+  fastestMs: number | null;
+  /** Lowest place held after any reveal but the first (1 = top). */
+  worstRank: number;
+  /** Surprise rounds this player scored the most in. */
+  surpriseWins: number;
 }
 
 export interface Answer {
@@ -371,6 +410,8 @@ export interface KuisScene {
   readonly banner: Banner | null;
   /** Players who locked a bet in the current bet phase (the bet itself stays secret). */
   readonly betLocked: { has(id: number): boolean };
+  /** Surprise of the current round, announced on its intro card. */
+  readonly surprise: KuisSurprise | null;
   timeLeft(now: number): number;
   isParticipant(id: number): boolean;
   ranking(): RankEntry[];
@@ -381,6 +422,8 @@ export class KuisMatch implements KuisScene {
   readonly clock: PauseClock;
   readonly rules: KuisRules;
   readonly betFrom: number;
+  /** Surprise of every round, drawn once from the match seed. */
+  readonly surprises: readonly (KuisSurprise | null)[];
   phase: Phase = 'start';
   /** 0-based index of the current question. */
   round = 0;
@@ -417,19 +460,26 @@ export class KuisMatch implements KuisScene {
     this.betFrom = betFromFor(this.questions.length);
     this.clock = new PauseClock(opts.now);
     this.syncPlayers(opts.players, opts.now);
+    this.surprises = surprisePlan(this.rules, this.questions.length, opts.seed, this.records.size > 1);
   }
 
   get level(): Level {
     return this.rules.level;
   }
 
-  /** Answer window of the current round. */
+  /** Answer window of the current round (a Soal Kilat halves it). */
   get limit(): number {
-    return answerWindowMs(this.rules, this.round, this.total);
+    const ms = answerWindowMs(this.rules, this.round, this.total);
+    if (this.surprise !== 'kilat') return ms;
+    return Math.max(KILAT.minWindowMs, Math.round((ms * KILAT.windowMul) / 500) * 500);
   }
 
   get banner(): Banner | null {
     return bannerFor(this.rules, this.round, this.total);
+  }
+
+  get surprise(): KuisSurprise | null {
+    return surpriseAt(this.surprises, this.round);
   }
 
   /** The current round is a bet round (the last third). */
@@ -689,7 +739,7 @@ export class KuisMatch implements KuisScene {
   private beginIntro(t: number, events: KuisEvent[]): void {
     this.phase = 'intro';
     this.phaseStart = t;
-    this.phaseEnd = t + (this.banner ? TIMING.bannerIntroMs : TIMING.introMs);
+    this.phaseEnd = t + (this.banner || this.surprise ? TIMING.bannerIntroMs : TIMING.introMs);
     this.answers.clear();
     this.bets.clear();
     this.allBetAt = null;
@@ -727,7 +777,21 @@ export class KuisMatch implements KuisScene {
     this.phaseStart = t;
     this.phaseEnd = t + (this.betRound ? TIMING.betRevealMs : TIMING.revealMs);
     const q = this.question;
+    const surprise = this.surprise;
     for (const r of this.records.values()) r.prevScore = r.score;
+    const speedMax = surprise === 'kilat' ? SCORING.speedMax * KILAT.speedMul : SCORING.speedMax;
+    // Rebutan: only the quickest correct answer scores (join order breaks an exact tie).
+    let grab: number | null = null;
+    if (surprise === 'rebutan') {
+      let best = Number.POSITIVE_INFINITY;
+      for (const id of this.participants) {
+        const a = this.answers.get(id);
+        if (a && a.option === q.answer && a.timeMs < best) {
+          best = a.timeMs;
+          grab = id;
+        }
+      }
+    }
     const outcomes: RoundOutcome[] = [];
     for (const id of this.participants) {
       const rec = this.records.get(id);
@@ -735,7 +799,21 @@ export class KuisMatch implements KuisScene {
       const a = this.answers.get(id);
       const correct = a !== undefined && a.option === q.answer;
       const bet = this.betOf(id);
-      const rule = scoreAnswer(correct, a?.timeMs ?? null, rec.streak, this.limit, bet, this.rules.loss);
+      let rule = scoreAnswer(
+        correct,
+        a?.timeMs ?? null,
+        rec.streak,
+        this.limit,
+        bet,
+        this.rules.loss,
+        speedMax,
+      );
+      if (grab !== null && correct) {
+        rule =
+          id === grab
+            ? { ...rule, total: rule.total * 2 }
+            : { ...rule, base: 0, speed: 0, streakBonus: 0, total: 0 };
+      }
       // The running total never drops below zero; the outcome shows what really changed.
       const next = Math.max(0, rec.score + rule.total);
       const score: ScoreBreakdown = { ...rule, total: next - rec.score };
@@ -749,6 +827,7 @@ export class KuisMatch implements KuisScene {
       if (correct && a) {
         rec.correct++;
         rec.correctTimeMs += a.timeMs;
+        rec.fastestMs = rec.fastestMs === null ? a.timeMs : Math.min(rec.fastestMs, a.timeMs);
       }
       outcomes.push({ playerId: id, option: a?.option ?? null, timeMs: a?.timeMs ?? null, score });
     }
@@ -760,8 +839,26 @@ export class KuisMatch implements KuisScene {
     }
     this.outcomes = outcomes;
     this.fastestCorrect = fastest?.playerId ?? null;
+    this.noteRound(outcomes, surprise !== null);
     events.push({ type: 'phase', phase: 'reveal', round: this.round });
     events.push({ type: 'reveal', outcomes, fastestCorrect: this.fastestCorrect });
+  }
+
+  /** Title stats after a reveal: lowest place held (from the second round), surprise-round tops. */
+  private noteRound(outcomes: readonly RoundOutcome[], surprise: boolean): void {
+    if (this.round > 0 && this.records.size > 1) {
+      for (const r of this.ranking()) {
+        const rec = this.records.get(r.playerId);
+        if (rec) rec.worstRank = Math.max(rec.worstRank, r.rank);
+      }
+    }
+    if (!surprise) return;
+    const top = Math.max(0, ...outcomes.map((o) => o.score.total));
+    if (top <= 0) return;
+    for (const o of outcomes) {
+      const rec = this.records.get(o.playerId);
+      if (rec && o.score.total === top) rec.surpriseWins++;
+    }
   }
 
   private beginFinal(t: number, events: KuisEvent[]): void {
@@ -789,7 +886,23 @@ function newRecord(id: number, joinedRound: number): PlayerRecord {
     correctTimeMs: 0,
     betsWon: 0,
     betsLost: 0,
+    fastestMs: null,
+    worstRank: 1,
+    surpriseWins: 0,
   };
+}
+
+/** What the platform turns into player titles (PRD 6.6 "Gelar pemain"): only what was measured. */
+export function playerStats(match: KuisMatch): PlayerStats[] {
+  return match.roster.map((r) => ({
+    playerId: r.id,
+    bestStreak: r.bestStreak,
+    ...(r.fastestMs !== null ? { fastestMs: r.fastestMs } : {}),
+    risks: r.betsWon + r.betsLost,
+    risksWon: r.betsWon,
+    ...(match.records.size > 1 ? { worstRank: r.worstRank } : {}),
+    surpriseWins: r.surpriseWins,
+  }));
 }
 
 /* ------------------------------------------------------------------ Awards and result */
@@ -913,6 +1026,7 @@ export function buildResult(
         { playerId: solo.id, score: solo.score, rank: 1, label: STR.rankingLabel(solo.correct, solo.asked) },
       ],
       awards: computeAwards(match.awardStats()),
+      stats: playerStats(match),
     };
   }
   const ranking = match.ranking();
@@ -938,5 +1052,6 @@ export function buildResult(
       };
     }),
     awards: computeAwards(match.awardStats()),
+    stats: playerStats(match),
   };
 }

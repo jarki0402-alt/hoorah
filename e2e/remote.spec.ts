@@ -107,7 +107,7 @@ test('long-distance play: a far-away main screen follows the Host screen, its ph
 
   // The Host walks the home grid: the far-away screen shows the same card in focus.
   await pad(rina, 'Bawah', 2);
-  await pad(rina, 'Kanan', 2);
+  await pad(rina, 'Kanan', 3);
   const focusedTitle = (await a.locator('.card.focused .card-title').textContent())!.trim();
   await expect(b.locator('.card.focused .card-title')).toHaveText(focusedTitle);
   await expect(b.locator('.home-hero-title')).toHaveText(focusedTitle);

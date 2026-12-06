@@ -246,6 +246,13 @@ export function parseRtcSignal(v: unknown): RtcSignal | null {
 export const PLATFORM_PAGES = ['join', 'home', 'detail', 'loading', 'game', 'results'] as const;
 export type PlatformPage = (typeof PLATFORM_PAGES)[number];
 
+/** One earned player title on the results page ("Gelar pemain"). */
+export interface PlayerTitleInfo {
+  id: number;
+  title: string;
+  desc: string;
+}
+
 export type PlatformToController =
   | {
       k: 'page';
@@ -271,6 +278,8 @@ export type PlatformToController =
        * the Host's picker marks the others.
        */
       remote?: boolean;
+      /** Results page: the player titles earned (PRD 6.6), each phone shows its own. */
+      titles?: PlayerTitleInfo[];
     }
   | { k: 'reaction'; from: number; r: Reaction }
   | { k: 'vibrate'; pattern: number | number[] };

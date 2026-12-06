@@ -4169,3 +4169,21 @@ html.fit-compact .ig-brick {
 .host-id .host-name {
   max-width: 100%;
 }
+
+/* The player's own title at the end of a match: centred, the star in a filled yellow disc. */
+.sheet-card.title-card {
+  align-items: center;
+  text-align: center;
+}
+
+.title-card-eyebrow {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--yellow);
+}
+
+.round-icon.title-card-icon {
+  color: var(--ink);
+  background: var(--yellow);
+}
