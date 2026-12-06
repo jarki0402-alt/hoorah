@@ -6,14 +6,20 @@
  * completes or the island it breaks is worth the double price. Gentler ones buy, upgrade and take
  * over on impulse. Every choice goes through `pickWithSlips` so the computer sometimes slips like a
  * person, but never into a choice that leaves it unable to pay the rent waiting ahead.
+ *
+ * On Seru and Gila (`hunt`) it plays sneakier: it saves for the Musim Ramai rents still to come
+ * (`rentMult`), goes after the leader's islands (blocking and taking over the leader's cities is
+ * worth more) and uses its own Kartu Siasat at the right moment (`chooseSiasat`).
  */
 import type { PlayerInfo } from '@hoorah/protocol';
 import { bySkill, pickWithSlips, soloOpponents, thinkMs } from '../common/cpu';
 import { GROUP_TILES, isOwnable, MAX_LEVEL, TILANG_FINE, TILES } from './board';
 import {
+  netWorth,
   ownsGroup,
   type PlayerState,
   rentAt,
+  type SiasatPlay,
   type TileState,
   takeoverPrice,
   upgradeCost,
@@ -33,6 +39,35 @@ export interface BoardView {
   tiles: readonly TileState[];
   /** Putaran still to play (fractions allowed). Unknown: plans for a mid-game board. */
   roundsLeft?: number;
+  /** The steepest rent factor still to come (Musim Ramai); 1 when left out. */
+  rentMult?: number;
+  /** Takeover price as a multiple of the value; 2 when left out. */
+  takeoverMult?: number;
+  /** Seru and Gila: play against the leader. */
+  hunt?: boolean;
+  /** The Tilang fine; the board's default when left out. */
+  fine?: number;
+}
+
+/** The player ahead on net worth (cash + property value), or null on an empty board. */
+export function leaderOf(view: BoardView): PlayerState | null {
+  let best: PlayerState | null = null;
+  let bestWorth = Number.NEGATIVE_INFINITY;
+  for (const p of view.players) {
+    if (p.bankrupt) continue;
+    const w = netWorth(p, view.tiles);
+    if (w > bestWorth) {
+      best = p;
+      bestWorth = w;
+    }
+  }
+  return best;
+}
+
+/** `id` is a rival who leads the board (the one to hunt on Seru and Gila). */
+function isLeadingRival(view: BoardView, me: PlayerState, id: number | null): boolean {
+  if (!view.hunt || id === null || id === me.id) return false;
+  return leaderOf(view)?.id === id;
 }
 
 /** Rolls per turn on average (doubles roll again). */
@@ -56,7 +91,7 @@ export function dangerAhead(view: BoardView, me: PlayerState): number {
     if (s.owner === null || s.owner === me.id) continue;
     worst = Math.max(worst, rentAt(view.tiles, i));
   }
-  return worst;
+  return Math.round(worst * Math.max(1, view.rentMult ?? 1));
 }
 
 /** Cash the computer wants to keep in hand after spending. */
@@ -89,10 +124,21 @@ export function shouldBuy(
   const left = me.cash - t.price;
   const effect = groupEffect(view, me, tile);
   const reserve = reserveFor(view, me, skill);
-  // Completing an island is worth dipping into the reserve; blocking a rival nearly so.
-  const need = effect === 'complete' ? reserve * 0.35 : effect === 'block' ? reserve * 0.6 : reserve;
+  // Completing an island is worth dipping into the reserve; blocking a rival nearly so, and on
+  // Seru and Gila blocking the leader as much as completing one's own.
+  const blockLeader = effect === 'block' && isLeadingRival(view, me, rivalOwner(view, tile));
+  const need =
+    effect === 'complete' || blockLeader ? reserve * 0.35 : effect === 'block' ? reserve * 0.6 : reserve;
   const good = left >= need;
   return pickWithSlips(good ? ['buy', 'skip'] : ['skip', 'buy'], skill, rnd) === 'buy';
+}
+
+/** The rival who owns the rest of `tile`'s island (the one a purchase there would block). */
+function rivalOwner(view: BoardView, tile: number): number | null {
+  const t = TILES[tile]!;
+  if (t.kind !== 'city') return null;
+  const other = GROUP_TILES[t.group].find((i) => i !== tile);
+  return other === undefined ? null : (view.tiles[other]?.owner ?? null);
 }
 
 /** Cash below which no choice (not even a slip) may go: half the steepest rent within one roll. */
@@ -127,9 +173,11 @@ export function shouldUpgrade(
  */
 export function takeoverScore(view: BoardView, me: PlayerState, tile: number, skill: number): number {
   const t = TILES[tile]!;
-  const price = takeoverPrice(view.tiles, tile);
+  const mult = view.takeoverMult ?? 2;
+  const price = takeoverPrice(view.tiles, tile, mult);
   if (t.kind !== 'city' || price === null) return Number.NEGATIVE_INFINITY;
-  const value = price / 2;
+  const value = price / mult;
+  const handed = price - value;
   const visits = visitsAhead(view, me);
   const after = view.tiles.map((s, i) => (i === tile ? { owner: me.id, level: s.level } : s));
   const group = GROUP_TILES[t.group];
@@ -145,8 +193,11 @@ export function takeoverScore(view: BoardView, me: PlayerState, tile: number, sk
   }
   // A whole island also makes every later upgrade there pay double.
   const bonus = completes ? value * bySkill(skill, 0.9, 0.6) : 0;
-  // Sharper players count the value handed to the rival in full; gentler ones shrug it off.
-  return gain + denial * 0.6 + bonus - value * bySkill(skill, 0.55, 1.05);
+  // Breaking the leader's grip counts in full on Seru and Gila.
+  const owner = view.tiles[tile]!.owner;
+  const denialWeight = isLeadingRival(view, me, owner) ? 1 : 0.6;
+  // Sharper players count the money handed to the rival in full; gentler ones shrug it off.
+  return gain + denial * denialWeight + bonus - handed * bySkill(skill, 0.55, 1.05);
 }
 
 /** After paying rent on a rival's city: take it over for twice its value? */
@@ -157,7 +208,7 @@ export function shouldTakeover(
   skill: number,
   rnd: () => number = Math.random,
 ): boolean {
-  const price = takeoverPrice(view.tiles, tile);
+  const price = takeoverPrice(view.tiles, tile, view.takeoverMult ?? 2);
   const s = view.tiles[tile];
   if (price === null || !s || s.owner === null || s.owner === me.id || me.cash < price) return false;
   const left = me.cash - price;
@@ -179,7 +230,7 @@ export function jailChoice(
 ): 'pay' | 'wait' {
   const open = view.tiles.filter((s, i) => s.owner === null && isOwnable(TILES[i]!)).length;
   const reserve = reserveFor(view, me, skill);
-  const pay = me.cash - TILANG_FINE >= reserve && open >= 3;
+  const pay = me.cash - (view.fine ?? TILANG_FINE) >= reserve && open >= 3;
   return pickWithSlips(pay ? ['pay', 'wait'] : ['wait', 'pay'], skill, rnd) as 'pay' | 'wait';
 }
 
@@ -202,6 +253,60 @@ export function chooseRenovate(
     .sort((a, b) => score(b) - score(a) || a - b);
   if (!ranked.length) return options[0] ?? -1;
   return pickWithSlips(ranked, skill, rnd);
+}
+
+/**
+ * Before rolling: which Kartu Siasat to play now, or null to keep the hand. Pesta Rakyat when its
+ * rents are likely to be paid (many rivals, a dear board, the end near); Segel when the sealed rent
+ * is within reach of the next roll or belongs to a leader running away; Audit on a rich leader.
+ * Sharper players wait for the moment; gentler ones play early or forget.
+ */
+export function chooseSiasat(
+  view: BoardView,
+  me: PlayerState,
+  plays: readonly SiasatPlay[],
+  skill: number,
+  rnd: () => number = Math.random,
+): SiasatPlay['card'] | null {
+  const rivals = view.players.filter((p) => !p.bankrupt && p.id !== me.id).length;
+  const endgame = (view.roundsLeft ?? ROUNDS_GUESS) <= 1.5;
+  let best: SiasatPlay | null = null;
+  let bestScore = 0;
+  for (const play of plays) {
+    let score = 0;
+    switch (play.card) {
+      case 'pesta': {
+        // Expected extra rent before this player's next turn: each rival rolls about once.
+        const owned = view.tiles.filter((s) => s.owner === me.id).length;
+        const perTile = owned ? play.amount / owned : 0;
+        const hits = (rivals * ROLLS_PER_TURN * owned) / TILES.length;
+        score = perTile * hits - (endgame ? 0 : 30);
+        break;
+      }
+      case 'segel': {
+        const tile = play.tile ?? -1;
+        const steps = tile < 0 ? 99 : (tile - me.pos + TILES.length) % TILES.length;
+        const near = steps >= 2 && steps <= 12;
+        score =
+          (near ? play.amount * 0.6 : 0) +
+          (isLeadingRival(view, me, play.target) ? play.amount * 0.3 : 0) -
+          40;
+        break;
+      }
+      case 'audit':
+        score = isLeadingRival(view, me, play.target) || !view.hunt ? play.amount - 60 : play.amount - 120;
+        break;
+      default:
+        score = 0;
+    }
+    if (endgame) score += 40;
+    if (score > bestScore) {
+      best = play;
+      bestScore = score;
+    }
+  }
+  if (!best) return null;
+  return pickWithSlips(['play', 'hold'], skill, rnd) === 'play' ? best.card : null;
 }
 
 export type BrainAct = 'roll' | 'buy' | 'upgrade' | 'takeover' | 'renovate' | 'jail';

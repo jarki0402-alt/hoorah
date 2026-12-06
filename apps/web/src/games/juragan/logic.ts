@@ -42,7 +42,15 @@
  * - Every decision has a deadline. Roll: rolls by itself. Buy: buys if Rp 150 rb would still be
  *   left, else skips. Upgrade and Rebut: no. Tilang: pays if Rp 150 rb would still be left, else
  *   waits.
+ *
+ * Levels (PRD 6.6, `rulesFor`): Santai is the game above. Seru and Gila add Kartu Siasat (secret
+ * cards on the phone, siasat.ts: one dealt at the start, one more on Kabar and Ngopi Dulu, and on
+ * Gila on landing exactly on Gajian), a "Musim Ramai" at the end (rent ×1,5 in the last putaran,
+ * Gila ×2 in the very last one), and dearer mistakes: forced sales to the bank pay 40% (Gila 30%)
+ * instead of half, and on Gila the Tilang fine doubles and a takeover costs 1,75 times the value.
  */
+
+import { byLevel, type Level } from '../common/level';
 import {
   advance,
   type CityTile,
@@ -65,6 +73,7 @@ import {
   TRANSPORT_TILES,
 } from './board';
 import { CARD_IDS, CARDS, type CardId } from './cards';
+import { ASURANSI_MIN_RENT, auditAmount, SIASAT_DECK, SIASAT_KIND, type SiasatId } from './siasat';
 
 export const INTRO_MS = 3600;
 export const ROLL_MS = 15_000;
@@ -103,6 +112,69 @@ export const AUTO_RESERVE = 150;
 export const DEFAULT_ROUNDS = 12;
 export const MIN_ROUNDS = 4;
 export const MAX_ROUNDS = 40;
+/** A rival's rent at least this big, one tile away from where a walk stopped, is a near miss. */
+export const NEAR_MISS_RENT = 150;
+/** Rents collected in a row (without paying one) that make a streak worth announcing. */
+export const STREAK_MIN = 3;
+
+/** What a level changes in the rules. */
+export interface JuraganRules {
+  /** Kartu Siasat a hand holds at most (0: none, Santai). */
+  hand: number;
+  /** Cards dealt to everyone at the start. */
+  startHand: number;
+  /** Landing exactly on Gajian also deals a card. */
+  paydayCard: boolean;
+  /** Share of the price or upgrade the bank pays back in a forced sale. */
+  sellBack: number;
+  fine: number;
+  /** Takeover price as a multiple of the city's value. */
+  takeoverMult: number;
+  /** Putaran at the end with raised rent ("Musim Ramai"), their rent factor, and the last one's. */
+  seasonRounds: number;
+  seasonMult: number;
+  finalMult: number;
+}
+
+const RULES: Record<Level, JuraganRules> = {
+  santai: {
+    hand: 0,
+    startHand: 0,
+    paydayCard: false,
+    sellBack: 0.5,
+    fine: TILANG_FINE,
+    takeoverMult: 2,
+    seasonRounds: 0,
+    seasonMult: 1,
+    finalMult: 1,
+  },
+  seru: {
+    hand: 2,
+    startHand: 1,
+    paydayCard: false,
+    sellBack: 0.4,
+    fine: TILANG_FINE,
+    takeoverMult: 2,
+    seasonRounds: 2,
+    seasonMult: 1.5,
+    finalMult: 1.5,
+  },
+  gila: {
+    hand: 3,
+    startHand: 1,
+    paydayCard: true,
+    sellBack: 0.3,
+    fine: TILANG_FINE * 2,
+    takeoverMult: 1.75,
+    seasonRounds: 3,
+    seasonMult: 1.5,
+    finalMult: 2,
+  },
+};
+
+export function rulesFor(level: Level): JuraganRules {
+  return byLevel(level, RULES);
+}
 
 export type Phase =
   | 'intro'
@@ -151,6 +223,8 @@ export interface PlayerState {
   bankrupt: boolean;
   /** 1 for the first player to go bankrupt, 2 for the next...; 0 while playing. */
   bankruptOrder: number;
+  /** Kartu Siasat in hand (secret: only this player's phone shows them). */
+  hand: SiasatId[];
   stats: PlayerStats;
 }
 
@@ -177,8 +251,11 @@ export type MoveKind = 'walk' | 'back' | 'jump';
 
 export type JuraganEvent =
   | { type: 'intro' }
-  /** A putaran starts; `last` on the final one. */
-  | { type: 'round'; round: number; last: boolean }
+  /**
+   * A putaran starts; `last` on the final one. `mult` is its rent factor (Musim Ramai), `rise` when
+   * it went up with this putaran.
+   */
+  | { type: 'round'; round: number; last: boolean; mult: number; rise: boolean }
   | { type: 'turn'; player: number; bonus: boolean }
   | { type: 'jail'; player: number }
   | { type: 'jailPay'; player: number; auto: boolean }
@@ -225,7 +302,41 @@ export type JuraganEvent =
   | { type: 'decline'; player: number; tile: number; what: 'upgrade' | 'takeover'; auto: boolean }
   | { type: 'jailed'; player: number; reason: JailReason }
   | { type: 'finish'; winner: number | null; reason: EndReason }
-  | { type: 'end' };
+  | { type: 'end' }
+  /** A Kartu Siasat dealt into a hand (the card is only shown on that player's phone). */
+  | { type: 'siasatGet'; player: number; card: SiasatId; from: SiasatSource }
+  /** A card would have been dealt but the hand is full. */
+  | { type: 'siasatFull'; player: number }
+  /**
+   * A Kartu Siasat is used: played on a turn, or an `auto` card firing. `target` is the rival it
+   * hits (Segel, Audit), the owner it spares (Asuransi) or the visitor it stops (Pengacara);
+   * `amount` the money it moved, saved or blocked.
+   */
+  | {
+      type: 'siasat';
+      player: number;
+      card: SiasatId;
+      target: number | null;
+      tile: number | null;
+      amount: number;
+    }
+  /** A walk stopped one tile short of (or one tile past) a rival's steep rent. */
+  | { type: 'nearMiss'; player: number; tile: number; rent: number }
+  /** An owner collected rent `n` times in a row. */
+  | { type: 'rentStreak'; player: number; n: number };
+
+export type SiasatSource = 'start' | 'kabar' | 'rehat' | 'payday';
+
+/** A play card the current player may use now, with what it would hit. */
+export interface SiasatPlay {
+  card: SiasatId;
+  /** Segel and Audit: the rival hit. */
+  target: number | null;
+  /** Segel: the property sealed. */
+  tile: number | null;
+  /** Segel: the rent it stops; Audit: what the rival pays; Pesta: the rent the board brings now. */
+  amount: number;
+}
 
 export interface JuraganOptions {
   roster: RosterEntry[];
@@ -237,6 +348,10 @@ export interface JuraganOptions {
   dice?: () => [number, number];
   /** Fixed card order (tests); cycles when used up. */
   deck?: CardId[];
+  /** Difficulty level; Santai (the classic rules) when left out. */
+  level?: Level;
+  /** Fixed Kartu Siasat order (tests); cycles when used up. */
+  siasatDeck?: SiasatId[];
 }
 
 /** Small deterministic PRNG (mulberry32). */
@@ -308,12 +423,15 @@ export function valueAt(tiles: readonly TileState[], i: number): number {
   return t.kind === 'city' ? t.price + upgradesPaid(t, s.level) : t.price;
 }
 
-/** Twice the value of an owned city below Hotel; null when it can't be taken over. */
-export function takeoverPrice(tiles: readonly TileState[], i: number): number | null {
+/**
+ * `mult` (2: twice) the value of an owned city below Hotel, rounded up to Rp 10 rb; null when it
+ * can't be taken over.
+ */
+export function takeoverPrice(tiles: readonly TileState[], i: number, mult = 2): number | null {
   const t = TILES[i]!;
   const s = tiles[i]!;
   if (t.kind !== 'city' || s.owner === null || s.level >= MAX_LEVEL) return null;
-  return 2 * valueAt(tiles, i);
+  return Math.ceil((mult * valueAt(tiles, i)) / 10) * 10;
 }
 
 /** The tax due on tile `i` for a player holding `cash`. */
@@ -427,6 +545,14 @@ export class JuraganLogic {
   focusTile: number | null = null;
   winner: number | null = null;
   endReason: EndReason | null = null;
+  readonly level: Level;
+  readonly rules: JuraganRules;
+  /** Players whose Pesta Rakyat runs (rent ×2) until their next turn. */
+  readonly pesta = new Set<number>();
+  /** Sealed property tile -> the player who sealed it (lifted when that player's turn comes). */
+  readonly seals = new Map<number, number>();
+  /** A play card was used this turn (one per turn). */
+  played = false;
 
   private readonly byId = new Map<number, PlayerState>();
   private readonly connected = new Map<number, boolean>();
@@ -442,9 +568,18 @@ export class JuraganLogic {
   /** Extra settle time from sales and bankruptcies during the current action. */
   private extraMs = 0;
   private bankrupts = 0;
+  private readonly fixedSiasat: SiasatId[] | null;
+  private siasatDeck: SiasatId[] = [];
+  private siasatPos = 0;
+  /** Rents collected in a row per owner. */
+  private readonly streak = new Map<number, number>();
+  /** The current move is a forward walk from the dice (near misses count). */
+  private diceWalk = false;
 
   constructor(opts: JuraganOptions) {
     this.rounds = clampRounds(opts.rounds);
+    this.level = opts.level ?? 'santai';
+    this.rules = rulesFor(this.level);
     for (const r of opts.roster) this.connected.set(r.id, r.connected);
     const live = opts.roster.filter((r) => r.connected);
     const seats = live.length ? live : opts.roster;
@@ -457,6 +592,7 @@ export class JuraganLogic {
       jailed: false,
       bankrupt: false,
       bankruptOrder: 0,
+      hand: [],
       stats: {
         rentCollected: 0,
         rentPaid: 0,
@@ -474,9 +610,12 @@ export class JuraganLogic {
     else this.roll2 = () => [1 + Math.floor(this.rnd() * 6), 1 + Math.floor(this.rnd() * 6)];
     this.fixedDeck = opts.deck?.length ? [...opts.deck] : null;
     this.reshuffle();
+    this.fixedSiasat = opts.siasatDeck?.length ? [...opts.siasatDeck] : null;
+    this.reshuffleSiasat();
     this.since = opts.now;
     this.deadline = opts.now + INTRO_MS;
     this.emit({ type: 'intro' });
+    for (let k = 0; k < this.rules.startHand; k++) for (const p of this.players) this.dealSiasat(p, 'start');
   }
 
   /* ---------------------------------------------------------------- queries */
@@ -537,8 +676,96 @@ export class JuraganLogic {
     if (i === null) return 0;
     if (this.phase === 'buy') return priceOf(i);
     if (this.phase === 'upgrade') return upgradeCost(i, this.tiles[i]!.level) ?? 0;
-    if (this.phase === 'takeover') return takeoverPrice(this.tiles, i) ?? 0;
+    if (this.phase === 'takeover') return this.takeoverPriceOf(i) ?? 0;
     return 0;
+  }
+
+  /** The Tilang fine on this level. */
+  get fine(): number {
+    return this.rules.fine;
+  }
+
+  /** Rent factor of putaran `round` (Musim Ramai at the end on Seru and Gila). */
+  rentMultAt(round: number): number {
+    const r = this.rules;
+    const season = Math.min(r.seasonRounds, Math.floor(this.rounds / 3));
+    if (season <= 0) return 1;
+    if (round >= this.rounds) return r.finalMult;
+    return round > this.rounds - season ? r.seasonMult : 1;
+  }
+
+  /** Rent factor now. */
+  get rentMult(): number {
+    return this.rentMultAt(Math.max(1, this.round));
+  }
+
+  /** The highest rent factor still to come this game (planning for the season ahead). */
+  get rentMultAhead(): number {
+    let m = this.rentMult;
+    for (let r = this.round + 1; r <= this.rounds; r++) m = Math.max(m, this.rentMultAt(r));
+    return m;
+  }
+
+  /** Rent a visitor pays on tile `i` right now: season, Pesta Rakyat and Segel included. */
+  rentOf(i: number): number {
+    const s = this.tiles[i];
+    if (!s || s.owner === null || this.seals.has(i)) return 0;
+    const party = this.pesta.has(s.owner) ? 2 : 1;
+    return Math.round(rentAt(this.tiles, i) * this.rentMult * party);
+  }
+
+  /** The takeover price of tile `i` on this level, null when it can't be taken. */
+  takeoverPriceOf(i: number): number | null {
+    return takeoverPrice(this.tiles, i, this.rules.takeoverMult);
+  }
+
+  /** Play cards the current player may use right now (before rolling, one per turn). */
+  playableSiasat(id: number): SiasatPlay[] {
+    if (this.phase !== 'roll' || this.player.id !== id || this.played) return [];
+    const p = this.player;
+    const out: SiasatPlay[] = [];
+    for (const card of new Set(p.hand)) {
+      if (SIASAT_KIND[card] !== 'play') continue;
+      const play = this.siasatPlan(p, card);
+      if (play) out.push(play);
+    }
+    return out;
+  }
+
+  /** What `card` would do for `p` now; null when it has nothing to hit. */
+  private siasatPlan(p: PlayerState, card: SiasatId): SiasatPlay | null {
+    const rivals = this.alive
+      .filter((q) => q !== p)
+      .sort((a, b) => this.worth(b) - this.worth(a) || a.seat - b.seat);
+    switch (card) {
+      case 'pesta': {
+        const own = propertiesOf(this.tiles, p.id);
+        if (!own.length) return null;
+        const rent = own.reduce((sum, i) => sum + this.rentOf(i), 0);
+        return { card, target: null, tile: null, amount: rent };
+      }
+      case 'segel': {
+        for (const q of rivals) {
+          let best: number | null = null;
+          let bestRent = 0;
+          for (const i of propertiesOf(this.tiles, q.id)) {
+            const r = this.rentOf(i);
+            if (r > bestRent) {
+              best = i;
+              bestRent = r;
+            }
+          }
+          if (best !== null) return { card, target: q.id, tile: best, amount: bestRent };
+        }
+        return null;
+      }
+      case 'audit': {
+        const q = rivals[0];
+        return q ? { card, target: q.id, tile: null, amount: auditAmount(q.cash) } : null;
+      }
+      default:
+        return null;
+    }
   }
 
   /* ---------------------------------------------------------------- input */
@@ -555,6 +782,36 @@ export class JuraganLogic {
   roll(from: number, now: number): boolean {
     if (this.phase !== 'roll' || from !== this.player.id) return false;
     this.doRoll(now, false);
+    return true;
+  }
+
+  /**
+   * The current player uses a play card from their hand before rolling. The roll decision starts
+   * over (a fresh deadline). False when it doesn't apply right now.
+   */
+  play(from: number, card: SiasatId, now: number): boolean {
+    if (this.phase !== 'roll' || from !== this.player.id || this.played) return false;
+    const p = this.player;
+    const slot = p.hand.indexOf(card);
+    if (slot < 0 || SIASAT_KIND[card] !== 'play') return false;
+    const plan = this.siasatPlan(p, card);
+    if (!plan) return false;
+    p.hand.splice(slot, 1);
+    this.played = true;
+    let amount = plan.amount;
+    if (card === 'pesta') {
+      this.pesta.add(p.id);
+      amount = propertiesOf(this.tiles, p.id).reduce((sum, i) => sum + this.rentOf(i), 0);
+    } else if (card === 'segel' && plan.tile !== null) {
+      this.seals.set(plan.tile, p.id);
+    }
+    this.emit({ type: 'siasat', player: p.id, card, target: plan.target, tile: plan.tile, amount });
+    if (card === 'audit' && plan.target !== null) {
+      const q = this.byId.get(plan.target);
+      if (q) this.charge(q, plan.amount, null, 'card', null);
+    }
+    this.extraMs = 0;
+    this.set('roll', now, this.timed(ROLL_MS));
     return true;
   }
 
@@ -626,7 +883,7 @@ export class JuraganLogic {
         this.startTurn(0, false, at);
         return true;
       case 'jail':
-        if (this.player.cash >= TILANG_FINE + AUTO_RESERVE) this.payFine(at, true);
+        if (this.player.cash >= this.fine + AUTO_RESERVE) this.payFine(at, true);
         else this.waitOut(at, true);
         return true;
       case 'roll':
@@ -691,7 +948,13 @@ export class JuraganLogic {
   private startTurn(seat: number, bonus: boolean, at: number): void {
     this.current = seat;
     const p = this.player;
-    if (!bonus) this.doublesRun = 0;
+    if (!bonus) {
+      this.doublesRun = 0;
+      this.played = false;
+      // Pesta Rakyat and the seals this player set last for one lap.
+      this.pesta.delete(p.id);
+      for (const [tile, by] of [...this.seals]) if (by === p.id) this.seals.delete(tile);
+    }
     this.rolledDoubles = false;
     this.offerTile = null;
     this.card = null;
@@ -714,8 +977,10 @@ export class JuraganLogic {
   }
 
   private startRound(round: number): void {
+    const before = round > 1 ? this.rentMultAt(round - 1) : 1;
     this.round = round;
-    this.emit({ type: 'round', round, last: round >= this.rounds });
+    const mult = this.rentMultAt(round);
+    this.emit({ type: 'round', round, last: round >= this.rounds, mult, rise: mult > before });
   }
 
   /** The next player still in; going round past the last seat starts a new putaran (or ends). */
@@ -761,6 +1026,7 @@ export class JuraganLogic {
 
   private doRoll(at: number, auto: boolean): void {
     const raw = this.roll2();
+    this.diceWalk = true;
     const d: [number, number] = [clampDie(raw[0]), clampDie(raw[1])];
     this.dice = d;
     const doubles = d[0] === d[1];
@@ -806,6 +1072,13 @@ export class JuraganLogic {
 
   private sendToJail(at: number, reason: JailReason): void {
     const p = this.player;
+    this.diceWalk = false;
+    if (this.useAuto(p, 'kenalan', null, null, 0)) {
+      // Waved off: no Pos Tilang, and a third doubles still ends the turn.
+      if (reason === 'triple') this.rolledDoubles = false;
+      this.settle(at, PAY_MS);
+      return;
+    }
     p.pos = TILANG_TILE;
     p.jailed = true;
     this.focusTile = TILANG_TILE;
@@ -826,6 +1099,8 @@ export class JuraganLogic {
     const t = TILES[i]!;
     this.focusTile = i;
     this.emit({ type: 'land', player: p.id, tile: i });
+    if (this.diceWalk) this.checkNearMiss(p, i);
+    this.diceWalk = false;
     switch (t.kind) {
       case 'city':
       case 'transport': {
@@ -846,7 +1121,16 @@ export class JuraganLogic {
           return;
         }
         const owner = this.byId.get(s.owner);
-        if (owner && !owner.bankrupt) this.charge(p, rentAt(this.tiles, i), owner, 'rent', i);
+        if (owner && !owner.bankrupt) {
+          let rent = this.rentOf(i);
+          if (rent >= ASURANSI_MIN_RENT && p.hand.includes('asuransi')) {
+            const half = Math.ceil(rent / 2);
+            this.useAuto(p, 'asuransi', owner.id, i, rent - half);
+            rent = half;
+          }
+          const paid = this.charge(p, rent, owner, 'rent', i);
+          if (paid > 0) this.countStreak(owner, p);
+        }
         if (!this.offerTakeover(i, at)) this.settle(at, PAY_MS);
         return;
       }
@@ -865,10 +1149,12 @@ export class JuraganLogic {
       case 'corner':
         if (t.key === 'start') {
           this.gain(p, PAYDAY_BONUS, 'payday', i);
+          if (this.rules.paydayCard) this.dealSiasat(p, 'payday');
           this.settle(at, PAY_MS);
         } else if (t.key === 'razia') {
           this.sendToJail(at, 'razia');
         } else {
+          if (t.key === 'rehat') this.dealSiasat(p, 'rehat');
           this.settle(at, LAND_MS);
         }
         return;
@@ -946,7 +1232,7 @@ export class JuraganLogic {
     const s = this.tiles[i]!;
     if (p.bankrupt || s.owner === null || s.owner === p.id) return false;
     const owner = this.byId.get(s.owner);
-    const price = takeoverPrice(this.tiles, i);
+    const price = this.takeoverPriceOf(i);
     if (!owner || owner.bankrupt || price === null || p.cash < price) return false;
     this.offerTile = i;
     // The rent coins are still flying: the decision starts now, the settle pause is not needed.
@@ -962,8 +1248,14 @@ export class JuraganLogic {
     const p = this.player;
     const s = this.tiles[i]!;
     const owner = s.owner === null ? undefined : this.byId.get(s.owner);
-    const price = takeoverPrice(this.tiles, i);
+    const price = this.takeoverPriceOf(i);
     if (!owner || owner === p || owner.bankrupt || price === null || p.cash < price) return false;
+    if (this.useAuto(owner, 'pengacara', p.id, i, price)) {
+      // The owner's lawyer turns the takeover down: the visitor keeps the money.
+      this.offerTile = null;
+      this.settle(at, TAKEOVER_STEP_MS);
+      return true;
+    }
     p.cash -= price;
     owner.cash += price;
     s.owner = p.id;
@@ -987,7 +1279,7 @@ export class JuraganLogic {
     const p = this.player;
     p.jailed = false;
     this.emit({ type: 'jailPay', player: p.id, auto });
-    this.charge(p, TILANG_FINE, null, 'fine', TILANG_TILE);
+    this.charge(p, this.fine, null, 'fine', TILANG_TILE);
     if (p.bankrupt) {
       this.settle(at, PAY_MS);
       return;
@@ -1028,6 +1320,7 @@ export class JuraganLogic {
   private applyCard(at: number): void {
     const p = this.player;
     const id = this.card ?? 'lomba';
+    this.dealSiasat(p, 'kabar');
     const e = CARDS[id];
     switch (e.kind) {
       case 'gain':
@@ -1095,6 +1388,79 @@ export class JuraganLogic {
     }
   }
 
+  /* ---------------------------------------------------------------- Kartu Siasat */
+
+  private reshuffleSiasat(): void {
+    this.siasatPos = 0;
+    if (this.fixedSiasat) {
+      this.siasatDeck = [...this.fixedSiasat];
+      return;
+    }
+    const a = [...SIASAT_DECK[this.level]];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rnd() * (i + 1));
+      [a[i], a[j]] = [a[j]!, a[i]!];
+    }
+    this.siasatDeck = a;
+  }
+
+  /** One card into `p`'s hand (none on Santai; nothing when the hand is full). */
+  private dealSiasat(p: PlayerState, from: SiasatSource): void {
+    if (this.rules.hand <= 0 || p.bankrupt) return;
+    if (p.hand.length >= this.rules.hand) {
+      this.emit({ type: 'siasatFull', player: p.id });
+      return;
+    }
+    if (this.siasatPos >= this.siasatDeck.length) this.reshuffleSiasat();
+    const card = this.siasatDeck[this.siasatPos++];
+    if (!card) return;
+    p.hand.push(card);
+    this.emit({ type: 'siasatGet', player: p.id, card, from });
+  }
+
+  /** Fire an `auto` card from `p`'s hand when held; true when it fired. */
+  private useAuto(
+    p: PlayerState,
+    card: SiasatId,
+    target: number | null,
+    tile: number | null,
+    amount: number,
+  ): boolean {
+    const slot = p.hand.indexOf(card);
+    if (slot < 0) return false;
+    p.hand.splice(slot, 1);
+    this.emit({ type: 'siasat', player: p.id, card, target, tile, amount });
+    return true;
+  }
+
+  /* ---------------------------------------------------------------- feedback */
+
+  /** A dice walk stopped right next to a rival's steep rent: the tile short of it, or just past it. */
+  private checkNearMiss(p: PlayerState, i: number): void {
+    const here = this.tiles[i]!;
+    if (here.owner !== null && here.owner !== p.id) return;
+    let tile = -1;
+    let rent = 0;
+    for (const k of [(i + 1) % TILE_COUNT, (i - 1 + TILE_COUNT) % TILE_COUNT]) {
+      const s = this.tiles[k]!;
+      if (s.owner === null || s.owner === p.id) continue;
+      const r = this.rentOf(k);
+      if (r > rent) {
+        rent = r;
+        tile = k;
+      }
+    }
+    if (tile >= 0 && rent >= NEAR_MISS_RENT) this.emit({ type: 'nearMiss', player: p.id, tile, rent });
+  }
+
+  /** Rent collected by `owner` from `payer`: the owner's run goes on, the payer's ends. */
+  private countStreak(owner: PlayerState, payer: PlayerState): void {
+    this.streak.set(payer.id, 0);
+    const n = (this.streak.get(owner.id) ?? 0) + 1;
+    this.streak.set(owner.id, n);
+    if (n >= STREAK_MIN) this.emit({ type: 'rentStreak', player: owner.id, n });
+  }
+
   /* ---------------------------------------------------------------- money */
 
   private gain(p: PlayerState, amount: number, reason: PayReason, tile: number | null, step?: number): void {
@@ -1156,7 +1522,7 @@ export class JuraganLogic {
       const b = this.upgradeToSell(p.id);
       if (b !== null) {
         const s = this.tiles[b]!;
-        const amount = (upgradeCost(b, s.level - 1) ?? 0) / 2;
+        const amount = Math.floor((upgradeCost(b, s.level - 1) ?? 0) * this.rules.sellBack);
         s.level--;
         p.cash += amount;
         this.extraMs += SELL_MS;
@@ -1165,7 +1531,7 @@ export class JuraganLogic {
       }
       const prop = this.propertyToSell(p.id);
       if (prop === null) break;
-      const amount = priceOf(prop) / 2;
+      const amount = Math.floor(priceOf(prop) * this.rules.sellBack);
       this.tiles[prop]!.owner = null;
       this.tiles[prop]!.level = 0;
       p.cash += amount;

@@ -21,7 +21,15 @@ export const STR = {
   /* Board toasts */
   toastExtra: 'JALAN LAGI!',
   toastCapture: (n: number) => `TEMBAK! +${n}`,
+  toastCaptureBig: (n: number) => `TEMBAK BESAR! +${n}`,
+  toastExtraChain: (n: number) => `JALAN LAGI! ${n}x beruntun`,
+  toastBurn: (n: number) => `HANGUS! ${n} biji ke lawan`,
+  toastNearShort: 'NYARIS! Kurang 1 ke lumbung',
+  toastNearOver: 'NYARIS! Lewat 1 dari lumbung',
+  toastTempo: (secs: number) => `WAKTU MENYEMPIT! ${secs} detik per giliran`,
+  toastClimax: (secs: number) => `ADU AKHIR! ${secs} detik per giliran`,
   toastTimeout: 'Waktu habis, dipilihkan',
+  toastTimeoutFar: 'Waktu habis! Lubang terjauh dipilihkan',
   toastGuard: 'Sebaran berhenti',
   toastSweep: (a: number, b: number) =>
     a + b > 0 ? 'Sisa biji masuk lumbung pemiliknya' : 'Semua biji sudah di lumbung',
@@ -30,6 +38,13 @@ export const STR = {
   introTitle: (round: number, rounds: number) => (rounds > 1 ? `BABAK ${round}` : 'AYO MAIN!'),
   introFirst: (who: string) => `${who} jalan duluan`,
   introHint: 'Sebar biji searah jarum jam, isi lumbung sebanyak mungkin.',
+  introDeciding: 'BABAK PENENTU',
+  /** Intro hint per level (Santai keeps the classic one). */
+  introHintFor: {
+    santai: 'Sebar biji searah jarum jam, isi lumbung sebanyak mungkin.',
+    seru: 'Hitung bijimu: berhenti langsung di lubang kosong lawan, bijinya hangus.',
+    gila: 'Hangus membuang sampai 2 biji ke lawan. Waktu giliran makin singkat.',
+  },
   roundWin: (who: string, round: number) => `${who} menang babak ${round}!`,
   roundTie: (round: number) => `Babak ${round} seri!`,
   roundNext: (round: number) => `Babak ${round} segera dimulai`,
@@ -49,6 +64,17 @@ export const STR = {
   phoneTurnPrompt: (team: string | null) =>
     team ? `Kamu main untuk ${team}. Lubang 7 paling dekat lumbungmu.` : 'Lubang 7 paling dekat lumbungmu.',
   phoneHole: (n: number) => `Lubang ${n}`,
+  phoneHintPrompt: (team: string | null) =>
+    team
+      ? `Kamu main untuk ${team}. Akhir tiap lubang hanya terlihat di HP-mu.`
+      : 'Akhir tiap lubang hanya terlihat di HP-mu.',
+  phonePeek: (left: number) => `Terawang (sisa ${left})`,
+  seedsHint: (n: number, hint: string) => `${n} biji · ${hint}`,
+  hintExtra: 'jalan lagi',
+  hintCapture: (gain: number) => `tembak +${gain}`,
+  hintOwn: 'berhenti di sisimu',
+  hintOpp: 'berhenti di sisi lawan',
+  hintBurn: (n: number) => `hangus -${n}`,
   phoneWaitEyebrow: 'SEKARANG GILIRAN',
   phoneTeamEyebrow: 'GILIRAN TEMANMU',
   phoneWaitSub: (side: string) => `Main untuk ${side}`,
@@ -79,6 +105,7 @@ export const STR = {
   phoneStatCaptures: 'Tembakan',
   phoneStatExtras: 'Jalan lagi',
   phoneStatLongest: 'Sebaran terpanjang',
+  phoneStatBurns: 'Hangus',
   phoneRematch: 'Minta revans!',
 
   /* Results */

@@ -1,5 +1,5 @@
 /** Phone controller views for Juragan Nusantara. Pure builders; the driver decides who gets what. */
-import type { ControllerView, ViewAction, ViewStat } from '@hoorah/protocol';
+import type { ControllerView, MenuOption, ViewAction, ViewStat } from '@hoorah/protocol';
 import { rp, STR } from './strings';
 
 /** A player's money at a glance, shown on every phone screen. */
@@ -10,17 +10,26 @@ export interface Wallet {
   cities: number;
   rank: number;
   of: number;
+  /** Short names of the Kartu Siasat in hand (secret); null on Santai (no cards). */
+  hand: string[] | null;
 }
 
 const REMATCH: ViewAction[] = [{ id: 'rematch', label: STR.phoneRematch, style: 'primary' }];
 
 export function walletStats(w: Wallet): ViewStat[] {
-  return [
+  const stats: ViewStat[] = [
     { label: STR.myCash, value: rp(w.cash) },
     { label: STR.myWorth, value: rp(w.worth) },
     { label: STR.myCities, value: String(w.cities) },
     { label: STR.myRank, value: `${w.rank} / ${w.of}` },
   ];
+  if (w.hand) stats.push(handStat(w.hand));
+  return stats;
+}
+
+/** The secret hand as one stat line. */
+export function handStat(hand: readonly string[]): ViewStat {
+  return { label: STR.mySiasat, value: hand.length ? hand.join(', ') : STR.siasatNone };
 }
 
 export function introView(w: Wallet | null, rounds: number): ControllerView {
@@ -35,14 +44,78 @@ export function introView(w: Wallet | null, rounds: number): ControllerView {
   };
 }
 
-export function rollView(bonus: boolean, w: Wallet, place: string, deadline: number): ControllerView {
+/** Throw the dice. `note` replaces the cash line (the last putaran's gap to the leader). */
+export function rollView(
+  bonus: boolean,
+  w: Wallet,
+  place: string,
+  deadline: number,
+  note: string | null = null,
+): ControllerView {
   return {
     kind: 'button',
     eyebrow: bonus ? STR.phoneBonusEyebrow : STR.phoneTurnEyebrow,
     title: STR.phoneRollTitle,
     label: STR.phoneRollLabel,
-    hint: STR.phoneRollHint(rp(w.cash), place),
+    hint: note ?? STR.phoneRollHint(rp(w.cash), place),
     deadline: Math.round(deadline),
+  };
+}
+
+export interface SiasatChoice {
+  /** Card id (the option id). */
+  card: string;
+  name: string;
+  /** What it would do right now. */
+  sub: string;
+}
+
+/**
+ * Before rolling with a play card in hand: pick a card and PAKAI KARTU, or LEMPAR DADU straight
+ * away. `autos` names the automatic cards waiting in the hand. The timeout rolls.
+ */
+export function siasatView(
+  bonus: boolean,
+  choices: readonly SiasatChoice[],
+  picked: string,
+  autos: readonly string[],
+  note: string | null,
+): ControllerView {
+  const options: MenuOption[] = choices.map((c) => ({
+    id: c.card,
+    label: c.name,
+    sub: c.sub,
+    color: '#E9B43C',
+  }));
+  const hint = autos.length ? STR.phoneSiasatHintAuto(autos.join(', ')) : STR.phoneSiasatHint;
+  return {
+    kind: 'menu',
+    eyebrow: bonus ? STR.phoneBonusEyebrow : STR.phoneTurnEyebrow,
+    title: note ?? STR.phoneSiasatTitle,
+    hint,
+    layout: 'list',
+    options,
+    selected: picked,
+    back: { id: 'siasat', label: STR.phoneSiasatUse, style: 'secondary' },
+    confirm: { id: 'roll', label: STR.phoneRollLabel, style: 'yellow' },
+  };
+}
+
+/** A Kartu Siasat dealt, used or aimed at this player: shown until the next turn starts. */
+export function siasatNewsView(
+  title: string,
+  body: string,
+  tone: 'good' | 'bad' | 'neutral',
+  w: Wallet,
+): ControllerView {
+  return {
+    kind: 'message',
+    eyebrow: STR.phoneSiasatEyebrow,
+    title,
+    subtitle: body,
+    tone,
+    stats: walletStats(w),
+    reactions: true,
   };
 }
 
@@ -208,16 +281,18 @@ export function renovateView(choices: readonly RenovateChoice[], picked: number)
 }
 
 export function jailView(fine: number, w: Wallet): ControllerView {
+  const stats: ViewStat[] = [
+    { label: STR.cash, value: rp(w.cash) },
+    { label: STR.cities, value: String(w.cities) },
+  ];
+  if (w.hand) stats.push(handStat(w.hand));
   return {
     kind: 'message',
     eyebrow: STR.phoneJailEyebrow,
     title: STR.phoneJailTitle,
     subtitle: STR.phoneJailSub,
     tone: 'warn',
-    stats: [
-      { label: STR.cash, value: rp(w.cash) },
-      { label: STR.cities, value: String(w.cities) },
-    ],
+    stats,
     actions: [
       { id: 'pay', label: STR.phoneJailPay(rp(fine)), style: 'primary' },
       { id: 'wait', label: STR.phoneJailWait, style: 'secondary' },

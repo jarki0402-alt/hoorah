@@ -12,12 +12,14 @@
  * player's store sits on their own left, as on a real board.
  */
 
+import { byLevel, type Level } from '../common/level';
+
 export const HOLES = 7;
 export const SEEDS = 7;
 export const PITS = 16;
 export type Side = 0 | 1;
 
-/** Time a player gets to pick a hole before one is picked for them. */
+/** Time a player gets to pick a hole before one is picked for them (Santai, the classic feel). */
 export const TURN_MS = 15_000;
 /** A side with nobody connected moves by itself after this pause. */
 export const AUTO_MS = 1_400;
@@ -33,6 +35,75 @@ export const FINAL_MS = 5_500;
  * up from (the turn just ends there). Real games never get close; it only rules out endless loops.
  */
 export const MAX_DROPS = 300;
+
+/* ------------------------------------------------------------------ levels (PRD 6.6) */
+
+/** Part of a round: 0 warm-up, 1 rise, 2 climax. Turns get shorter as the stores fill up. */
+export type Stage = 0 | 1 | 2;
+
+/**
+ * Hangus: the last seed of a move without relays (the player could count it) falls into an empty
+ * hole of the opponent. That seed, plus `store` seeds from the own store, go to the opponent's store.
+ */
+export interface BurnRule {
+  store: number;
+}
+
+export interface CongklakRules {
+  level: Level;
+  /** Turn time per stage, ms. */
+  turnMs: readonly [number, number, number];
+  burn: BurnRule | null;
+  /** A player who runs out of time gets the hole farthest from the store, not the best one. */
+  timeoutFar: boolean;
+  /** Where each hole would end is always on the phone (Santai). */
+  hintsAlways: boolean;
+  /** "Terawang" uses per side per round: one look at where each hole ends. */
+  peeks: number;
+}
+
+const RULES: Readonly<Record<Level, CongklakRules>> = {
+  santai: {
+    level: 'santai',
+    turnMs: [TURN_MS, TURN_MS, TURN_MS],
+    burn: null,
+    timeoutFar: false,
+    hintsAlways: true,
+    peeks: 0,
+  },
+  seru: {
+    level: 'seru',
+    turnMs: [14_000, 11_000, 8_000],
+    burn: { store: 0 },
+    timeoutFar: true,
+    hintsAlways: false,
+    peeks: 2,
+  },
+  gila: {
+    level: 'gila',
+    turnMs: [10_000, 8_000, 6_000],
+    burn: { store: 1 },
+    timeoutFar: true,
+    hintsAlways: false,
+    peeks: 0,
+  },
+};
+
+export function rulesFor(level: Level): CongklakRules {
+  return byLevel(level, RULES);
+}
+
+/** Share of all seeds in the stores where the rise and the climax begin. */
+export const STAGE_AT: readonly [number, number] = [0.35, 0.7];
+
+/** Stage of a round from how full the stores are; the deciding round of a match starts at the rise. */
+export function stageOf(board: readonly number[], deciding: boolean): Stage {
+  let total = 0;
+  for (const n of board) total += n;
+  const share = total > 0 ? (board[7]! + board[15]!) / total : 1;
+  const s: Stage = share >= STAGE_AT[1] ? 2 : share >= STAGE_AT[0] ? 1 : 0;
+  return deciding && s === 0 ? 1 : s;
+}
 
 export const other = (s: Side): Side => (s === 0 ? 1 : 0);
 export const storeOf = (s: Side): number => (s === 0 ? 7 : 15);
@@ -79,7 +150,9 @@ export type Step =
   /** One seed from the hand into `pos`. */
   | { t: 'drop'; pos: number }
   /** Tembak: the last seed (in `pos`) and the `n - 1` seeds across in `opp` go to the store. */
-  | { t: 'capture'; pos: number; opp: number; n: number };
+  | { t: 'capture'; pos: number; opp: number; n: number }
+  /** Hangus: the last seed (in `pos`) and `store` seeds of the own store go to the opponent's store. */
+  | { t: 'burn'; pos: number; store: number };
 
 /**
  * How the move ended:
@@ -100,6 +173,8 @@ export interface MoveTrace {
   outcome: Outcome;
   /** Seeds that went to the store by a capture (last seed included). */
   captured: number;
+  /** Seeds lost to the opponent's store by a hangus (0 when none). */
+  burned: number;
   drops: number;
   /** Times the hand picked a hole up again and kept sowing. */
   relays: number;
@@ -124,10 +199,30 @@ export function applyStep(board: number[], hand: number, step: Step, side: Side)
       board[step.opp] = 0;
       return hand;
     }
+    case 'burn': {
+      const own = storeOf(side);
+      const opp = storeOf(other(side));
+      board[step.pos] = board[step.pos]! - 1;
+      board[own] = board[own]! - step.store;
+      board[opp] = board[opp]! + 1 + step.store;
+      return hand;
+    }
   }
 }
 
-export function sow(board: readonly number[], side: Side, pit: number, maxDrops = MAX_DROPS): MoveTrace {
+/** Seeds a hangus costs on `board` (last seed already in `pos`), or 0 when the rule does not apply. */
+function burnCost(board: readonly number[], side: Side, relays: number, burn: BurnRule | null): number {
+  if (!burn || relays > 0) return 0;
+  return 1 + Math.min(burn.store, board[storeOf(side)]!);
+}
+
+export function sow(
+  board: readonly number[],
+  side: Side,
+  pit: number,
+  burn: BurnRule | null = null,
+  maxDrops = MAX_DROPS,
+): MoveTrace {
   if (isStore(pit) || sideOf(pit) !== side) throw new Error(`hole ${pit} does not belong to side ${side}`);
   if (board[pit]! <= 0) throw new Error(`hole ${pit} is empty`);
   const b = board.slice();
@@ -140,6 +235,7 @@ export function sow(board: readonly number[], side: Side, pit: number, maxDrops 
   let drops = 0;
   let relays = 0;
   let captured = 0;
+  let burned = 0;
   let outcome: Outcome;
   for (;;) {
     while (hand > 0) {
@@ -179,6 +275,12 @@ export function sow(board: readonly number[], side: Side, pit: number, maxDrops 
       break;
     }
     outcome = 'empty-opp';
+    burned = burnCost(b, side, relays, burn);
+    if (burned > 0) {
+      const step: Step = { t: 'burn', pos, store: burned - 1 };
+      applyStep(b, 0, step, side);
+      steps.push(step);
+    }
     break;
   }
   return {
@@ -189,10 +291,60 @@ export function sow(board: readonly number[], side: Side, pit: number, maxDrops 
     steps,
     outcome,
     captured,
+    burned,
     drops,
     relays,
     lastPos: pos,
   };
+}
+
+/**
+ * `sow` for the brain's search: changes `b` in place and records nothing. Returns true when the
+ * last seed ended in the own store (the same side moves again). Must match `sow` exactly.
+ */
+export function sowFast(b: number[], side: Side, pit: number, burn: BurnRule | null): boolean {
+  const own = storeOf(side);
+  const skip = storeOf(other(side));
+  let hand = b[pit]!;
+  b[pit] = 0;
+  let pos = pit;
+  let drops = 0;
+  let relays = 0;
+  for (;;) {
+    while (hand > 0) {
+      pos = pos === PITS - 1 ? 0 : pos + 1;
+      if (pos === skip) pos = pos === PITS - 1 ? 0 : pos + 1;
+      b[pos]!++;
+      hand--;
+      drops++;
+    }
+    if (pos === own) return true;
+    const n = b[pos]!;
+    if (n > 1) {
+      if (drops >= MAX_DROPS) return false;
+      hand = n;
+      b[pos] = 0;
+      relays++;
+      continue;
+    }
+    if (sideOf(pos) === side) {
+      const opp = 14 - pos;
+      const across = b[opp]!;
+      if (across > 0) {
+        b[own] = b[own]! + across + 1;
+        b[pos] = 0;
+        b[opp] = 0;
+      }
+      return false;
+    }
+    const cost = burnCost(b, side, relays, burn);
+    if (cost > 0) {
+      b[pos] = b[pos]! - 1;
+      b[own] = b[own]! - (cost - 1);
+      b[skip] = b[skip]! + cost;
+    }
+    return false;
+  }
 }
 
 /** Seeds still in the holes go to their owners' stores (end of a round). */
@@ -230,12 +382,44 @@ export function autoPick(board: readonly number[], side: Side): number {
   return best;
 }
 
+/** Seru and Gila: a player who ran out of time gets the non-empty hole farthest from the store. */
+export function farPick(board: readonly number[], side: Side): number {
+  const holes = validHoles(board, side);
+  if (holes.length === 0) throw new Error(`side ${side} has no move`);
+  return holes[0]!;
+}
+
+/** What picking `pos` would do, for the hints on the phone. */
+export interface HoleHint {
+  pos: number;
+  seeds: number;
+  outcome: Outcome;
+  /** Seeds the own store gains (negative after a costly hangus). */
+  gain: number;
+  burned: number;
+}
+
+export function holeHints(board: readonly number[], side: Side, burn: BurnRule | null): HoleHint[] {
+  const own = storeOf(side);
+  return validHoles(board, side).map((pos) => {
+    const t = sow(board, side, pos, burn);
+    return {
+      pos,
+      seeds: board[pos]!,
+      outcome: t.outcome,
+      gain: t.after[own]! - board[own]!,
+      burned: t.burned,
+    };
+  });
+}
+
 /* ------------------------------------------------------------------ animation timing */
 
 const FIRST_TAKE_MS = 420;
 const RELAY_TAKE_MS = 320;
 const RELAY_TAKE_MIN_MS = 150;
 const CAPTURE_MS = 1_150;
+const BURN_MS = 900;
 const DROP_START_MS = 230;
 const DROP_MIN_MS = 36;
 const DROP_EASE = 0.955;
@@ -256,6 +440,7 @@ export function stepTimes(steps: readonly Step[]): { at: number[]; total: number
       t +=
         i === 0 ? FIRST_TAKE_MS : Math.max(RELAY_TAKE_MIN_MS, Math.round(RELAY_TAKE_MS * 0.93 ** relays++));
     else if (s.t === 'drop') t += dropGap(drops++);
+    else if (s.t === 'burn') t += BURN_MS;
     else t += CAPTURE_MS;
   });
   return { at, total: t };
@@ -332,6 +517,8 @@ export interface PlayerStats {
   /** Most seeds dropped in one move. */
   longest: number;
   timeouts: number;
+  /** Hangus count (Seru, Gila). */
+  burns: number;
 }
 
 export interface RoundResult {
@@ -343,7 +530,19 @@ export interface RoundResult {
 
 export type CongklakEvent =
   | { type: 'intro'; round: number; first: Side }
-  | { type: 'turn'; side: Side; playerId: number | null; extra: boolean; deadline: number }
+  | {
+      type: 'turn';
+      side: Side;
+      playerId: number | null;
+      extra: boolean;
+      deadline: number;
+      /** Length of this turn, ms. */
+      ms: number;
+    }
+  /** The stage rose and turns got shorter (never on Santai). */
+  | { type: 'tempo'; stage: Stage; ms: number }
+  /** The current player used a Terawang. */
+  | { type: 'peek'; playerId: number; left: number }
   | {
       type: 'move';
       trace: MoveTrace;
@@ -367,6 +566,8 @@ export interface MatchOptions {
   autoChoose?: (board: readonly number[], side: Side) => number;
   /** Pause before such a side moves by itself. Defaults to `AUTO_MS`. */
   autoDelay?: () => number;
+  /** Level rules; Santai (the classic rules) when left out. */
+  rules?: CongklakRules;
 }
 
 export interface ActiveMove {
@@ -379,7 +580,16 @@ export interface ActiveMove {
 
 export class CongklakMatch {
   readonly rounds: number;
+  readonly rules: CongklakRules;
   round = 0;
+  /** Stage of the current round (only rises). */
+  stage: Stage = 0;
+  /** Length of the current turn, ms. */
+  turnLen: number = TURN_MS;
+  /** Terawang uses left this round, per side. */
+  readonly peeksLeft: [number, number] = [0, 0];
+  /** The current player looked at the hints this turn. */
+  peeked = false;
   phase: Phase = 'intro';
   board: number[] = newBoard();
   /** Side whose turn it is (or who starts, during the intro). */
@@ -403,6 +613,7 @@ export class CongklakMatch {
   constructor(opts: MatchOptions) {
     this.autoChoose = opts.autoChoose ?? autoPick;
     this.autoDelay = opts.autoDelay ?? (() => AUTO_MS);
+    this.rules = opts.rules ?? rulesFor('santai');
     this.rounds = Math.max(1, Math.floor(opts.rounds));
     this.members = assignTeams(opts.roster.map((r) => r.id));
     this.connected = new Set(opts.roster.filter((r) => r.connected).map((r) => r.id));
@@ -454,6 +665,27 @@ export class CongklakMatch {
     }
   }
 
+  /** The deciding round of a match of several rounds. */
+  get deciding(): boolean {
+    return this.rounds > 1 && this.round === this.rounds;
+  }
+
+  /** Where each hole ends shows on the current player's phone. */
+  get hintsShown(): boolean {
+    return this.rules.hintsAlways || this.peeked;
+  }
+
+  /** The current player spends a Terawang. Returns false when it does not count. */
+  peek(playerId: number): boolean {
+    if (this.phase !== 'turn' || playerId !== this.current || this.hintsShown) return false;
+    const side = this.turnSide;
+    if (this.peeksLeft[side] <= 0) return false;
+    this.peeksLeft[side]--;
+    this.peeked = true;
+    this.emit({ type: 'peek', playerId, left: this.peeksLeft[side] });
+    return true;
+  }
+
   /** A player picked hole `n` (1–7). Returns false when the pick does not count. */
   pick(playerId: number, n: number, now: number): boolean {
     if (this.phase !== 'turn' || playerId !== this.current) return false;
@@ -479,13 +711,16 @@ export class CongklakMatch {
     if (next !== null) {
       // Someone (else) of the side takes over with a fresh clock.
       this.current = next;
-      this.deadline = now + TURN_MS;
+      this.peeked = false;
+      this.turnLen = this.rules.turnMs[this.stage];
+      this.deadline = now + this.turnLen;
       this.emit({
         type: 'turn',
         side: this.turnSide,
         playerId: next,
         extra: this.extra,
         deadline: this.deadline,
+        ms: this.turnLen,
       });
     } else if (this.current !== null) {
       this.current = null;
@@ -496,6 +731,7 @@ export class CongklakMatch {
         playerId: null,
         extra: this.extra,
         deadline: this.deadline,
+        ms: this.turnLen,
       });
     }
   }
@@ -507,7 +743,17 @@ export class CongklakMatch {
   }
 
   private addStats(id: number, side: Side): void {
-    this.stats.set(id, { id, side, moves: 0, captures: 0, captured: 0, extras: 0, longest: 0, timeouts: 0 });
+    this.stats.set(id, {
+      id,
+      side,
+      moves: 0,
+      captures: 0,
+      captured: 0,
+      extras: 0,
+      longest: 0,
+      timeouts: 0,
+      burns: 0,
+    });
   }
 
   private startRound(round: number, now: number): void {
@@ -516,6 +762,9 @@ export class CongklakMatch {
     this.move = null;
     this.current = null;
     this.extra = false;
+    this.stage = 0;
+    this.peeksLeft[0] = this.rules.peeks;
+    this.peeksLeft[1] = this.rules.peeks;
     // Sides take turns starting a round.
     this.turnSide = round % 2 === 1 ? 0 : 1;
     this.phase = 'intro';
@@ -583,8 +832,23 @@ export class CongklakMatch {
     this.turnSide = side;
     this.extra = extra;
     this.phase = 'turn';
-    this.deadline = now + (this.current !== null ? TURN_MS : this.autoDelay());
-    this.emit({ type: 'turn', side, playerId: this.current, extra, deadline: this.deadline });
+    this.peeked = false;
+    const stage = stageOf(this.board, this.deciding);
+    if (stage > this.stage) {
+      const shorter = this.rules.turnMs[stage] < this.rules.turnMs[this.stage];
+      this.stage = stage;
+      if (shorter) this.emit({ type: 'tempo', stage, ms: this.rules.turnMs[stage] });
+    }
+    this.turnLen = this.rules.turnMs[this.stage];
+    this.deadline = now + (this.current !== null ? this.turnLen : this.autoDelay());
+    this.emit({
+      type: 'turn',
+      side,
+      playerId: this.current,
+      extra,
+      deadline: this.deadline,
+      ms: this.turnLen,
+    });
   }
 
   private timeout(now: number): void {
@@ -593,14 +857,16 @@ export class CongklakMatch {
       const s = this.stats.get(id);
       if (s) s.timeouts++;
     }
-    // A player who ran out of time gets the simple pick; a side with nobody here, the brain.
+    // A player who ran out of time gets the simple pick (Seru, Gila: the farthest hole); a side
+    // with nobody here, the brain.
+    const timedOut = this.rules.timeoutFar ? farPick : autoPick;
     const pos =
-      id !== null ? autoPick(this.board, this.turnSide) : this.autoChoose(this.board, this.turnSide);
+      id !== null ? timedOut(this.board, this.turnSide) : this.autoChoose(this.board, this.turnSide);
     this.play(pos, id, true, now);
   }
 
   private play(pos: number, playerId: number | null, auto: boolean, now: number): void {
-    const trace = sow(this.board, this.turnSide, pos);
+    const trace = sow(this.board, this.turnSide, pos, this.rules.burn);
     this.board = trace.after;
     const endAt = now + moveDuration(trace);
     this.move = { trace, playerId, auto, startAt: now, endAt };
@@ -616,6 +882,7 @@ export class CongklakMatch {
         s.captured += trace.captured;
       }
       if (trace.outcome === 'store') s.extras++;
+      if (trace.burned > 0) s.burns++;
     }
     this.emit({ type: 'move', trace, playerId, auto, startAt: now, endAt });
   }

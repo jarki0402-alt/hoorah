@@ -62,7 +62,13 @@ html[data-game="congklak"] .answer .letter {
 html[data-game="congklak"] .answer .label {
   font-family: var(--font-display);
   font-size: clamp(18px, calc(var(--vh) * 3.4), 24px);
+  line-height: 1.1;
   color: #3b2210;
+}
+
+/* Seru: seven holes plus Terawang: a touch tighter so all eight still fit one screen. */
+html[data-game="congklak"] .choice-view .answers:has(> .answer:nth-child(8)) {
+  gap: clamp(4px, calc(var(--vh) * 0.8), 7px);
 }
 
 html[data-game="congklak"] .prompt {

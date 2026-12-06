@@ -146,7 +146,7 @@ describe('sowing', () => {
   });
 
   it('stops an overly long relay without losing seeds (guard)', () => {
-    const t = sow(newBoard(), 0, 1, 5);
+    const t = sow(newBoard(), 0, 1, null, 5);
     expect(t.outcome).toBe('guard');
     expect(t.drops).toBeGreaterThanOrEqual(5);
     expect(total(t.after)).toBe(98);

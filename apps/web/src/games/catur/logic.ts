@@ -3,6 +3,8 @@
  * of the game. Pure and deterministic: time comes in as `now` (server ms), randomness from a
  * seed. The driver (main.tsx) turns the events into sound, views and the main-screen render.
  */
+
+import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import {
   type Color,
   findMove,
@@ -63,6 +65,10 @@ export type CaturEvent =
   | { type: 'move'; move: PlayedMove; random: boolean }
   | { type: 'vote'; color: Color; playerId: number; move: string }
   | { type: 'low'; color: Color; seconds: number }
+  /** A clock fell under HURRY_S seconds (once per colour). */
+  | { type: 'hurry'; color: Color }
+  /** Few pieces left: the final stage (Gila: increments stop). */
+  | { type: 'endgame'; suddenDeath: boolean }
   | { type: 'over'; outcome: Outcome }
   | { type: 'ended' };
 
@@ -84,6 +90,8 @@ export interface CaturConfig {
   fen?: string;
   /** Duel only: fixed colours instead of a random draw (solo game against the computer). */
   seats?: { w: number; b: number };
+  /** Difficulty (PRD 6.6); Seru when left out. */
+  level?: Level;
 }
 
 export const INTRO_MS = 3200;
@@ -95,9 +103,43 @@ export const VOTE_SETTLE_MS = 900;
 /** Clock seconds left at which the main screen starts ticking. */
 export const LOW_TIME_S = 10;
 
+/** Clock seconds left at which the main screen calls out the hurry (once per colour). */
+export const HURRY_S = 30;
+/** Non-pawn material (pawn units, both sides) at or under which the final stage begins. */
+export const ENDGAME_MATERIAL = 26;
+/** ... but never before this many plies. */
+export const ENDGAME_MIN_PLIES = 16;
+
 /** Fischer increment per move: 2 s in Kilat (3 min), 5 s in Normal. */
 export function incrementFor(minutes: number): number {
   return minutes <= 5 ? 2000 : 5000;
+}
+
+/** What a level changes in Catur's rules. */
+export interface CaturRules {
+  /** Chess clocks run (and running out loses). Santai plays without a clock. */
+  timed: boolean;
+  /** Ms added per move. */
+  increment: number;
+  /** Catur Rame: how long a team has to agree on a move. */
+  voteMs: number;
+  /** In the final stage the increment stops: whatever is left on the clock must last. */
+  suddenDeath: boolean;
+}
+
+export function rulesFor(level: Level, minutes: number): CaturRules {
+  return byLevel<CaturRules>(level, {
+    santai: { timed: false, increment: 0, voteMs: 30_000, suddenDeath: false },
+    seru: { timed: true, increment: incrementFor(minutes), voteMs: VOTE_MS, suddenDeath: false },
+    gila: { timed: true, increment: minutes <= 5 ? 1000 : 3000, voteMs: 12_000, suddenDeath: true },
+  });
+}
+
+/** Non-pawn material on the board in pawn units (both sides). */
+export function pieceMaterial(pos: Position): number {
+  let sum = 0;
+  for (const p of pos.board) if (p && p !== 'p' && p !== 'P') sum += pieceWorth(p);
+  return sum;
 }
 
 /** Deterministic PRNG (mulberry32). */
@@ -132,7 +174,15 @@ export interface PlayerStats {
 export class CaturMatch {
   readonly mode: Mode;
   readonly minutes: number;
-  readonly increment: number;
+  readonly level: Level;
+  readonly rules: CaturRules;
+  /** Ms added per move; drops to 0 in a sudden-death final stage (Gila). */
+  increment: number;
+  /** Chess clocks run (Seru, Gila). */
+  readonly timed: boolean;
+  readonly voteMs: number;
+  /** The final stage (few pieces left) has begun. */
+  endgame = false;
   /** Players per colour. In a 1-player test game the same player plays both. */
   readonly sides: { w: number[]; b: number[] } = { w: [], b: [] };
   /** Joined after the start of a duel: they watch. */
@@ -155,13 +205,18 @@ export class CaturMatch {
   private readonly rand: () => number;
   private readonly seen = new Map<string, number>();
   private lowCue = Number.POSITIVE_INFINITY;
+  private readonly hurried = new Set<Color>();
   readonly stats = new Map<number, PlayerStats>();
   private readonly connected = new Set<number>();
 
   constructor(cfg: CaturConfig) {
     this.rand = rng(cfg.seed);
     this.minutes = cfg.minutes;
-    this.increment = incrementFor(cfg.minutes);
+    this.level = cfg.level ?? LEVEL_DEFAULT;
+    this.rules = rulesFor(this.level, cfg.minutes);
+    this.timed = this.rules.timed;
+    this.increment = this.rules.increment;
+    this.voteMs = this.rules.voteMs;
     const ms = cfg.minutes * 60_000;
     this.clock = { w: ms, b: ms };
     this.clockAt = cfg.now;
@@ -213,10 +268,10 @@ export class CaturMatch {
     return this.connected.has(id);
   }
 
-  /** Ms left for `c` at `now`. */
+  /** Ms left for `c` at `now` (an untimed game never runs its clocks down). */
   timeLeft(c: Color, now: number): number {
     const base = this.clock[c];
-    if (this.running && this.turn === c) return Math.max(0, base - (now - this.clockAt));
+    if (this.timed && this.running && this.turn === c) return Math.max(0, base - (now - this.clockAt));
     return Math.max(0, base);
   }
 
@@ -276,20 +331,27 @@ export class CaturMatch {
       return events;
     }
     if (this.phase !== 'play') return events;
-    const left = this.timeLeft(this.turn, now);
-    if (left <= 0) {
-      this.foldClock(now);
-      this.clock[this.turn] = 0;
-      const winner = opposite(this.turn);
-      const draw = !hasMatingMaterial(this.pos, winner);
-      return [
-        this.finish(draw ? { winner: null, reason: 'timeout-draw' } : { winner, reason: 'timeout' }, now),
-      ];
-    }
-    const secs = Math.ceil(left / 1000);
-    if (secs <= LOW_TIME_S && secs < this.lowCue) {
-      this.lowCue = secs;
-      events.push({ type: 'low', color: this.turn, seconds: secs });
+    if (this.timed) {
+      const left = this.timeLeft(this.turn, now);
+      if (left <= 0) {
+        this.foldClock(now);
+        this.clock[this.turn] = 0;
+        const winner = opposite(this.turn);
+        const draw = !hasMatingMaterial(this.pos, winner);
+        return [
+          this.finish(draw ? { winner: null, reason: 'timeout-draw' } : { winner, reason: 'timeout' }, now),
+        ];
+      }
+      const secs = Math.ceil(left / 1000);
+      if (secs <= LOW_TIME_S && secs < this.lowCue) {
+        this.lowCue = secs;
+        events.push({ type: 'low', color: this.turn, seconds: secs });
+      }
+      // Only worth a call when the game started with clearly more time than that.
+      if (left <= HURRY_S * 1000 && this.minutes * 60 > HURRY_S * 2 && !this.hurried.has(this.turn)) {
+        this.hurried.add(this.turn);
+        events.push({ type: 'hurry', color: this.turn });
+      }
     }
     if (this.mode === 'team' && now >= this.voteUntil) events.push(...this.resolveVote(now));
     return events;
@@ -311,14 +373,15 @@ export class CaturMatch {
   }
 
   private foldClock(now: number): void {
-    if (this.running) this.clock[this.turn] = Math.max(0, this.clock[this.turn] - (now - this.clockAt));
+    if (this.running && this.timed)
+      this.clock[this.turn] = Math.max(0, this.clock[this.turn] - (now - this.clockAt));
     this.clockAt = now;
   }
 
   private startTurn(now: number): void {
     this.votes.clear();
     this.lowCue = Number.POSITIVE_INFINITY;
-    this.voteUntil = now + VOTE_MS;
+    this.voteUntil = now + this.voteMs;
   }
 
   /* ------------------------------------------------------------------ input */
@@ -358,6 +421,11 @@ export class CaturMatch {
     return [...timeout, ...this.play(move, by, false, now)];
   }
 
+  /** Every position seen in this game (repetition keys), for the engine. */
+  seenKeys(): string[] {
+    return [...this.seen.keys()];
+  }
+
   /** How often a position has occurred in this game (threefold repetition is a draw). */
   timesSeen(pos: Position): number {
     return this.seen.get(positionKey(pos)) ?? 0;
@@ -385,7 +453,7 @@ export class CaturMatch {
     this.foldClock(now);
     const color = this.turn;
     const text = san(this.pos, move, this.moves);
-    this.clock[color] += this.increment;
+    if (this.timed) this.clock[color] += this.increment;
     this.pos = makeMove(this.pos, move);
     this.moves = legalMoves(this.pos);
     const played: PlayedMove = {
@@ -414,7 +482,19 @@ export class CaturMatch {
     if (status === 'checkmate') events.push(this.finish({ winner: color, reason: 'checkmate' }, now));
     else if (status !== 'play') events.push(this.finish({ winner: null, reason: status }, now));
     else if (seen >= 3) events.push(this.finish({ winner: null, reason: 'repetition' }, now));
-    else this.startTurn(now);
+    else {
+      this.startTurn(now);
+      if (
+        !this.endgame &&
+        this.history.length >= ENDGAME_MIN_PLIES &&
+        pieceMaterial(this.pos) <= ENDGAME_MATERIAL
+      ) {
+        this.endgame = true;
+        const suddenDeath = this.timed && this.rules.suddenDeath;
+        if (suddenDeath) this.increment = 0;
+        events.push({ type: 'endgame', suddenDeath });
+      }
+    }
     return events;
   }
 

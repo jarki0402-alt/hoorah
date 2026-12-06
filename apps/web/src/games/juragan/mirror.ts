@@ -12,7 +12,8 @@ import type { Banner, CardLine, CardModel, HudModel, HudPlayer, RentRow, TileCar
 import type { MoveKind, TileState } from './logic';
 import type { PawnInfo, PawnPlace } from './scene/view';
 
-export const MIRROR_VERSION = 1;
+/** 2: Kartu Siasat counts, the rent factor and the Musim Ramai banner (levels, PRD 6.6). */
+export const MIRROR_VERSION = 2;
 
 /** One board effect. `at` is game time on the Host, server ms on the wire. */
 export type MirrorFx =
@@ -43,6 +44,8 @@ type Row = [
   flags: number,
   /** Recent cash changes flattened: key, amount, key, amount. */
   deltas: number[],
+  /** Kartu Siasat held (the count only, never the cards). */
+  secrets: number,
 ];
 type MirrorTile = [
   tile: number,
@@ -81,6 +84,8 @@ export interface JuraganMirror {
   to: [key: number, text: string, amount: string | null, tone: Toast['tone']] | null;
   rn: [n: number, of: number];
   lr: 0 | 1;
+  /** Rent factor in percent (100 outside Musim Ramai). */
+  rm: number;
   /** Per tile: owner as 1-based index into `pl` (0 = the bank), and building level. */
   ow: number[];
   lv: number[];
@@ -137,6 +142,7 @@ function row(p: HudPlayer, place: PawnPlace | undefined): Row {
     p.rank,
     flags,
     p.deltas.flatMap((d) => [d.key, d.amount]),
+    p.secrets,
   ];
 }
 
@@ -177,6 +183,7 @@ export function toMirror(src: MirrorSource): JuraganMirror {
     to: m.toast ? [m.toast.key, m.toast.text, m.toast.amount, m.toast.tone] : null,
     rn: [m.round.n, m.round.of],
     lr: flag(m.lastRound),
+    rm: Math.round(m.rentMult * 100),
     ow: src.tiles.map((s) => (s.owner === null ? 0 : (seat.get(s.owner) ?? 0))),
     lv: src.tiles.map((s) => s.level),
     ac: src.active,
@@ -196,7 +203,10 @@ const MAX_TEXT = 200;
 const MAX_NAME = 40;
 const COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
 const MOVE_KINDS: readonly MoveKind[] = ['walk', 'back', 'jump'];
-const BANNER_KINDS: readonly Banner['kind'][] = ['intro', 'last', 'finale'];
+const BANNER_KINDS: readonly Banner['kind'][] = ['intro', 'season', 'last', 'finale'];
+/** Hand sizes and rent factors the far screen accepts. */
+const MAX_SECRETS = 9;
+const MAX_RENT_PCT = 400;
 const CARD_TONES: readonly CardModel['tone'][] = ['good', 'bad', 'move'];
 const TOAST_TONES: readonly Toast['tone'][] = ['good', 'bad', 'neutral', 'gold'];
 
@@ -236,11 +246,12 @@ function parsePerson(v: unknown): { name: string; look: Look; color: string } {
 }
 
 function parseRow(v: unknown): HudPlayer & { tile: number } {
-  const [id, name, rawLook, color, tile, cash, worth, cities, rank, flags, deltas] = tuple(v, 11);
+  const [id, name, rawLook, color, tile, cash, worth, cities, rank, flags, deltas, secrets] = tuple(v, 12);
   const look = parseLook(rawLook);
   if (!isInt(id) || !isText(name, MAX_NAME) || !look || !isColor(color) || !isTile(tile)) fail();
   if (!isInt(cash) || !isInt(worth) || !isNat(cities) || cities > TILE_COUNT || !isNat(rank)) fail();
   if (!isNat(flags) || flags > 15) fail();
+  if (!isNat(secrets) || secrets > MAX_SECRETS) fail();
   const flat = list(deltas, 8, (x) => (isInt(x) ? x : fail()));
   if (flat.length % 2 !== 0) fail();
   const ds: HudPlayer['deltas'] = [];
@@ -259,6 +270,7 @@ function parseRow(v: unknown): HudPlayer & { tile: number } {
     jailed: (flags & F_JAILED) !== 0,
     bankrupt: (flags & F_BANKRUPT) !== 0,
     connected: (flags & F_CONNECTED) !== 0,
+    secrets,
     deltas: ds,
   };
 }
@@ -399,6 +411,8 @@ function parse(raw: unknown): JuraganShown {
   }
   const [rn, rof] = tuple(r.rn, 2);
   if (!isNat(rn) || !isNat(rof) || rn > rof + 1 || !isFlag(r.ro) || !isFlag(r.lr)) fail();
+  const rm = r.rm;
+  if (!isNat(rm) || rm < 100 || rm > MAX_RENT_PCT) fail();
 
   const owners = list(r.ow, TILE_COUNT, (x) => (isNat(x) && x <= rows.length ? x : fail()));
   const levels = list(r.lv, TILE_COUNT, (x) => (isNat(x) && x <= MAX_LEVEL ? x : fail()));
@@ -434,6 +448,7 @@ function parse(raw: unknown): JuraganShown {
     toast: parseToast(r.to),
     round: { n: rn, of: rof },
     lastRound: r.lr === 1,
+    rentMult: rm / 100,
   };
   return {
     model,

@@ -13,21 +13,15 @@ import {
 import type { GameResult, HoorahGame } from '@hoorah/sdk';
 import type { Sfx } from '../../shared/audio';
 import { celebrate, confetti } from '../../shared/confetti';
-import { cpuSkill, isCpu, reportSoloResult } from '../common/cpu';
+import { cpuSkill, isCpu, reportSoloResult, SKILL_MAX } from '../common/cpu';
+import { type Level, levelFrom } from '../common/level';
 import { GameClock } from '../ludo/clock';
-import {
-  GROUP_COLOR,
-  isOwnable,
-  MAX_LEVEL,
-  TILANG_FINE,
-  TILES,
-  TRANSPORT_RENT,
-  TRANSPORT_TILES,
-} from './board';
+import { GROUP_COLOR, isOwnable, MAX_LEVEL, TILES, TRANSPORT_RENT, TRANSPORT_TILES } from './board';
 import {
   actDelay,
   type BrainAct,
   chooseRenovate,
+  chooseSiasat,
   jailChoice,
   juraganOpponents,
   shouldBuy,
@@ -55,23 +49,26 @@ import {
   RENOVATE_MS,
   ROLL_MS,
   rentAt,
+  type SiasatPlay,
   standings,
   TAKEOVER_MS,
-  takeoverPrice,
   UPGRADE_MS,
   upgradeCost,
 } from './logic';
 import { FX_KEEP, type MirrorFx, type MirrorFxBody, toMirror } from './mirror';
 import { buildResult, headline } from './results';
 import type { Anchor, JuraganView } from './scene/view';
+import { SIASAT_KIND, type SiasatId } from './siasat';
 import {
   CARD_TEXT,
   CITY_NAME,
   CORNER_NAME,
   GROUP_NAME,
   KABAR_NAME,
+  LEVEL_INTRO,
   LEVEL_NAME,
   rp,
+  SIASAT_TEXT,
   STR,
   TAX_NAME,
   TRANSPORT_NAME,
@@ -87,6 +84,11 @@ const TOAST_LIFE_MS = 2400;
 const DELTA_LIFE_MS = 1800;
 /** How long the "last putaran" banner stays over the board. */
 const LAST_ROUND_BANNER_MS = 2600;
+/** A rent this big that leaves the payer with less than `CLOSE_CALL_CASH` is a close call. */
+const CLOSE_CALL_RENT = 100;
+const CLOSE_CALL_CASH = 100;
+/** A winner ahead by less than this share of their net worth won it narrowly. */
+const CLOSE_FINISH = 0.1;
 
 /** Decision time of each deciding phase (the HUD ring). */
 const DECISION_MS: Partial<Record<JuraganLogic['phase'], number>> = {
@@ -164,6 +166,10 @@ export class JuraganDriver {
   private lastRent = 0;
   /** Renovasi Gotong Royong: the city highlighted on the phone (confirmed with one tap). */
   private renovatePick = -1;
+  /** Difficulty level (PRD 6.6). */
+  private level: Level = 'seru';
+  /** The Kartu Siasat highlighted on the roller's phone (played with PAKAI KARTU). */
+  private siasatPick = '';
 
   constructor(
     private readonly game: HoorahGame,
@@ -182,6 +188,7 @@ export class JuraganDriver {
       toast: null,
       round: { n: 0, of: 0 },
       lastRound: false,
+      rentMult: 1,
     };
   }
 
@@ -192,7 +199,10 @@ export class JuraganDriver {
 
   start(): void {
     this.cpus = juraganOpponents(this.game.players);
-    this.skill = cpuSkill(this.game.gameId);
+    this.level = levelFrom(this.game.settings);
+    // Gila: the computer plays sharper than its adaptive skill alone.
+    const base = cpuSkill(this.game.gameId);
+    this.skill = this.level === 'gila' ? Math.min(SKILL_MAX, base + 0.2) : base;
     const roster = this.roster();
     this.connected = new Set(this.game.allPlayers.filter((p) => p.connected).map((p) => p.id));
     this.L = new JuraganLogic({
@@ -200,6 +210,7 @@ export class JuraganDriver {
       rounds: Number(this.game.settings.rounds ?? DEFAULT_ROUNDS),
       now: this.clock.now(),
       seed: randomSeed(),
+      level: this.level,
     });
     // Dev-only hook for local harnesses (never in builds).
     if (import.meta.env.DEV) (window as unknown as { __juragan?: JuraganLogic }).__juragan = this.L;
@@ -331,7 +342,9 @@ export class JuraganDriver {
     const now = this.clock.now();
     let ok = false;
     if (a.id === 'drop' || a.id === 'roll') ok = L.roll(from, now);
+    else if (a.id === 'pick' && L.phase === 'roll') ok = this.pickSiasat(from, a.value);
     else if (a.id === 'pick') ok = this.pickRenovate(from, a.value);
+    else if (a.id === 'siasat') ok = this.useSiasat(from, now);
     else if (a.id === 'renovate') ok = L.decide(from, `renovate-${this.renovatePick}`, now);
     else if (a.id !== 'rematch') ok = L.decide(from, a.id, now);
     if (ok) this.flush();
@@ -340,6 +353,28 @@ export class JuraganDriver {
       this.sent.delete(from);
       this.syncViews();
     }
+  }
+
+  /** The roller taps a Kartu Siasat on the phone: highlight it there (nothing shows on the board). */
+  private pickSiasat(from: number, value: string | undefined): boolean {
+    const plays = this.logic.playableSiasat(from);
+    if (!plays.some((p) => p.card === value)) return false;
+    if (value !== this.siasatPick) {
+      this.siasatPick = value ?? '';
+      this.syncViews();
+    }
+    return true;
+  }
+
+  /** PAKAI KARTU: the highlighted card (the first playable one if none is). */
+  private useSiasat(from: number, now: number): boolean {
+    const plays = this.logic.playableSiasat(from);
+    const card = this.pickedSiasat(plays);
+    return card !== null && this.logic.play(from, card, now);
+  }
+
+  private pickedSiasat(plays: readonly SiasatPlay[]): SiasatId | null {
+    return plays.find((p) => p.card === this.siasatPick)?.card ?? plays[0]?.card ?? null;
   }
 
   /** The renovating player taps a city on the phone: highlight it on the board and the phone. */
@@ -410,13 +445,25 @@ export class JuraganDriver {
     }
     if (now < this.brainPlan.at) return;
     this.brainPlan = null;
-    const board = { players: L.players, tiles: L.tiles, roundsLeft: L.roundsLeft };
+    const board = {
+      players: L.players,
+      tiles: L.tiles,
+      roundsLeft: L.roundsLeft,
+      rentMult: L.rentMultAhead,
+      takeoverMult: L.rules.takeoverMult,
+      hunt: this.level !== 'santai',
+      fine: L.fine,
+    };
     const tile = L.offerTile;
     let ok = false;
     switch (L.phase) {
-      case 'roll':
-        ok = L.roll(me.id, now);
+      case 'roll': {
+        // A Kartu Siasat first, when the moment is right; the roll comes after a fresh pause.
+        const plays = L.playableSiasat(me.id);
+        const card = plays.length ? chooseSiasat(board, me, plays, this.skill) : null;
+        ok = card ? L.play(me.id, card, now) : L.roll(me.id, now);
         break;
+      }
       case 'buy':
         ok = L.decide(me.id, tile !== null && shouldBuy(board, me, tile, this.skill) ? 'buy' : 'skip', now);
         break;
@@ -472,7 +519,7 @@ export class JuraganDriver {
           kind: 'intro',
           key: ++this.seq,
           title: STR.intro,
-          sub: STR.introSub,
+          sub: LEVEL_INTRO[this.level],
           line: STR.introFirst(this.name(L.players[0]?.id ?? null), L.rounds),
           winner: null,
         };
@@ -480,7 +527,9 @@ export class JuraganDriver {
         return;
       case 'round':
         this.model.round = { n: e.round, of: L.rounds };
-        if (e.last && e.round > 1) this.lastRoundBanner();
+        this.model.rentMult = e.mult;
+        if (e.last && e.round > 1) this.lastRoundBanner(e.mult);
+        else if (e.rise) this.seasonBanner(e.mult);
         return;
       case 'turn':
       case 'jail': {
@@ -491,6 +540,7 @@ export class JuraganDriver {
         const bonus = e.type === 'turn' && e.bonus;
         if (!bonus) this.transient.clear();
         this.bonus = bonus;
+        this.siasatPick = '';
         this.lastCount = 0;
         this.setActive(e.player);
         this.hint =
@@ -503,7 +553,7 @@ export class JuraganDriver {
         return;
       }
       case 'jailPay':
-        this.toast(STR.toastFine(this.name(e.player)), rp(TILANG_FINE), 'bad');
+        this.toast(STR.toastFine(this.name(e.player)), rp(L.fine), 'bad');
         return;
       case 'jailWait':
         this.toast(STR.toastWait(this.name(e.player)), null, 'neutral');
@@ -589,15 +639,37 @@ export class JuraganDriver {
         this.effect({ k: 'k' });
         this.sfx('reveal');
         this.after(420, () => {
-          this.model.card = { key: ++this.seq, title: text.title, body: text.body, tone: cardTone(e.card) };
-          this.cardUntil = this.clock.now() + CARD_MS;
+          this.showCard(text.title, text.body, cardTone(e.card));
           this.sfx(cardTone(e.card) === 'bad' ? 'wrong' : 'correct');
-        });
-        this.after(CARD_MS + 300, () => {
-          if (this.clock.now() >= this.cardUntil) this.model.card = null;
         });
         return;
       }
+      case 'siasatGet': {
+        if (e.from !== 'start') this.toast(STR.toastSiasatGet(this.name(e.player)), null, 'neutral');
+        if (!this.brainSeat(e.player)) {
+          const t = SIASAT_TEXT[e.card];
+          this.transient.set(
+            e.player,
+            V.siasatNewsView(t.name, `${t.body} ${STR.phoneSiasatSecret}`, 'good', this.wallet(e.player)),
+          );
+          if (e.from !== 'start') this.buzz(e.player, [40, 30, 40]);
+        }
+        return;
+      }
+      case 'siasatFull':
+        this.toast(STR.toastSiasatFull(this.name(e.player)), null, 'neutral');
+        return;
+      case 'siasat':
+        this.onSiasat(e);
+        return;
+      case 'nearMiss':
+        this.toast(STR.toastNearMiss(this.name(e.player), tileName(e.tile)), rp(e.rent), 'good');
+        this.sfx('ding');
+        return;
+      case 'rentStreak':
+        this.toast(STR.toastStreak(this.name(e.player), e.n), null, 'gold');
+        this.after(300, () => this.sfx('cheer'));
+        return;
       case 'upgradeOffer':
         this.hint = STR.hintUpgrade(tileName(e.tile), LEVEL_NAME[e.level] ?? '');
         if (!this.brainSeat(e.player)) this.buzz(e.player, [40]);
@@ -660,15 +732,38 @@ export class JuraganDriver {
     }
   }
 
-  /** "Putaran terakhir!" over the board for a moment; the putaran counter stays red after. */
-  private lastRoundBanner(): void {
+  /**
+   * "Putaran terakhir!" over the board for a moment, with the rent factor and the gap between the
+   * top two; the putaran counter stays red after.
+   */
+  private lastRoundBanner(mult: number): void {
+    const L = this.logic;
     this.model.lastRound = true;
+    const rows = standings(L).filter((r) => !r.bankrupt);
+    const [top, next] = rows;
     const key = ++this.seq;
     this.model.banner = {
       kind: 'last',
       key,
       title: STR.lastRound,
-      sub: STR.lastRoundSub,
+      sub: mult > 1 ? STR.lastRoundSubMult(mult) : STR.lastRoundSub,
+      line: top && next ? STR.lastRoundGap(this.name(top.id), rp(top.worth - next.worth)) : null,
+      winner: null,
+    };
+    this.sfx('tension');
+    this.after(LAST_ROUND_BANNER_MS, () => {
+      if (this.model.banner?.key === key) this.model.banner = null;
+    });
+  }
+
+  /** "Musim Ramai!": rent goes up from this putaran to the end. */
+  private seasonBanner(mult: number): void {
+    const key = ++this.seq;
+    this.model.banner = {
+      kind: 'season',
+      key,
+      title: STR.seasonTitle,
+      sub: STR.seasonSub(mult),
       line: null,
       winner: null,
     };
@@ -676,6 +771,86 @@ export class JuraganDriver {
     this.after(LAST_ROUND_BANNER_MS, () => {
       if (this.model.banner?.key === key) this.model.banner = null;
     });
+  }
+
+  /** A card over the board (Kabar or Kartu Siasat), gone after `CARD_MS`. */
+  private showCard(title: string, body: string, tone: 'good' | 'bad' | 'move'): void {
+    this.model.card = { key: ++this.seq, title, body, tone };
+    this.cardUntil = this.clock.now() + CARD_MS;
+    this.after(CARD_MS + 300, () => {
+      if (this.clock.now() >= this.cardUntil) this.model.card = null;
+    });
+  }
+
+  /** A Kartu Siasat played (revealed over the board) or an automatic one firing (a toast). */
+  private onSiasat(e: Extract<JuraganEvent, { type: 'siasat' }>): void {
+    const t = SIASAT_TEXT[e.card];
+    const name = this.name(e.player);
+    const place = e.tile === null ? '' : tileName(e.tile);
+    if (SIASAT_KIND[e.card] === 'play') {
+      const body =
+        e.card === 'pesta'
+          ? STR.siasatPesta(name)
+          : e.card === 'segel'
+            ? STR.siasatSegel(name, place, this.name(e.target))
+            : STR.siasatAudit(this.name(e.target), rp(e.amount));
+      this.hint = t.name;
+      this.sfx('reveal');
+      this.after(200, () => this.sfx(e.card === 'pesta' ? 'cheer' : 'horn'));
+      this.showCard(STR.siasatRevealTitle(t.name), body, e.card === 'pesta' ? 'good' : 'bad');
+      if (e.target !== null && !this.brainSeat(e.target)) {
+        const view =
+          e.card === 'segel'
+            ? V.siasatNewsView(
+                STR.phoneSealedTitle,
+                STR.phoneSealed(name, place),
+                'bad',
+                this.wallet(e.target),
+              )
+            : V.siasatNewsView(
+                STR.phoneAuditTitle,
+                STR.phoneAudit(name, rp(e.amount)),
+                'bad',
+                this.wallet(e.target),
+              );
+        this.transient.set(e.target, view);
+        this.buzz(e.target, [200, 60, 200]);
+      }
+      return;
+    }
+    this.sfx('super');
+    this.buzz(e.player, [40, 30, 40]);
+    switch (e.card) {
+      case 'asuransi':
+        this.toast(STR.toastAsuransi(name), rp(e.amount), 'gold');
+        return;
+      case 'pengacara':
+        this.toast(STR.toastPengacara(name, place), null, 'gold');
+        this.transient.set(
+          e.player,
+          V.siasatNewsView(STR.phoneSavedTitle, STR.phonePengacara(place), 'good', this.wallet(e.player)),
+        );
+        if (e.target !== null)
+          this.transient.set(
+            e.target,
+            V.siasatNewsView(
+              STR.phoneBlockedTitle,
+              STR.phoneBlocked(name, place),
+              'bad',
+              this.wallet(e.target),
+            ),
+          );
+        return;
+      case 'kenalan':
+        this.toast(STR.toastKenalan(name), null, 'gold');
+        this.transient.set(
+          e.player,
+          V.siasatNewsView(STR.phoneSavedTitle, STR.phoneKenalan, 'good', this.wallet(e.player)),
+        );
+        return;
+      default:
+        return;
+    }
   }
 
   private onPay(e: Extract<JuraganEvent, { type: 'pay' }>): void {
@@ -714,6 +889,9 @@ export class JuraganDriver {
           this.transient.set(e.to, V.rentView(false, e.amount, this.name(e.from), this.wallet(e.to)));
         this.buzz(e.from, [120, 60, 120]);
         this.buzz(e.to, [40, 30, 40]);
+        // Survived a big rent with almost nothing left: say so, honestly.
+        if (payer && !payer.bankrupt && e.amount >= CLOSE_CALL_RENT && payer.cash < CLOSE_CALL_CASH)
+          this.toast(STR.toastCloseCall(this.name(e.from)), rp(payer.cash), 'neutral');
         return;
       }
       case 'tax':
@@ -795,13 +973,16 @@ export class JuraganDriver {
     }
     const w = winner === null ? null : this.info(winner);
     const worth = winner === null ? 0 : L.worth(L.playerById(winner)!);
+    const second = rows.find((r) => r.id !== winner && !r.bankrupt);
+    const gap = second ? worth - second.worth : worth;
+    const close = w !== null && second !== undefined && gap <= worth * CLOSE_FINISH;
     this.model.card = null;
     this.model.banner = {
       kind: 'finale',
       key: ++this.seq,
       title: w ? STR.finaleTitle(w.name.toUpperCase()) : STR.roundsUp,
       sub: reason === 'rounds' ? STR.roundsUp : STR.finaleLast,
-      line: w ? STR.finaleSub(rp(worth)) : null,
+      line: w ? (close ? STR.finaleClose(rp(worth), rp(gap)) : STR.finaleSub(rp(worth))) : null,
       winner: w ? { name: w.name, look: w.look, color: w.color } : null,
     };
     this.setActive(null);
@@ -881,7 +1062,16 @@ export class JuraganDriver {
       cities: propertiesOf(L.tiles, id).length,
       rank,
       of: rows.length,
+      hand: L.rules.hand > 0 ? (p?.hand ?? []).map((c) => SIASAT_TEXT[c].short) : null,
     };
+  }
+
+  /** Rent factor shown for tile `i` now: Musim Ramai, Pesta Rakyat, and 0 while sealed. */
+  private rentFactor(i: number): number {
+    const L = this.logic;
+    const s = L.tiles[i]!;
+    if (L.seals.has(i)) return 0;
+    return L.rentMult * (s.owner !== null && L.pesta.has(s.owner) ? 2 : 1);
   }
 
   private tileCard(i: number): TileCardModel {
@@ -891,6 +1081,12 @@ export class JuraganDriver {
     const ownerInfo = s.owner === null ? null : this.info(s.owner);
     const owner = ownerInfo ? { name: ownerInfo.name, look: ownerInfo.look, color: ownerInfo.color } : null;
     const forSale = L.phase === 'buy' && L.offerTile === i;
+    const factor = this.rentFactor(i);
+    const extra: CardLine[] = [];
+    if (L.seals.has(i)) extra.push({ label: STR.cardSealed, value: '', strong: true });
+    else if (s.owner !== null && L.pesta.has(s.owner))
+      extra.push({ label: STR.cardParty, value: '', strong: true });
+    else if (L.rentMult > 1) extra.push({ label: STR.cardSeason(L.rentMult), value: '' });
     const base: TileCardModel = {
       tile: i,
       eyebrow: '',
@@ -910,15 +1106,15 @@ export class JuraganDriver {
         const whole = s.owner !== null && ownsGroup(L.tiles, s.owner, t.group);
         const rows = [1, 2, 3, 4].map((lvl) => ({
           label: LEVEL_NAME[lvl] ?? '',
-          value: cityRent(t, lvl) * (whole ? 2 : 1),
+          value: Math.round(cityRent(t, lvl) * (whole ? 2 : 1) * factor),
           current: s.owner !== null && s.level === lvl,
         }));
-        const lines: CardLine[] = [];
+        const lines: CardLine[] = [...extra];
         const next = s.owner === null ? null : upgradeCost(i, s.level);
         if (s.owner === null) lines.push({ label: STR.cardUpgrade(LEVEL_NAME[2]), value: rp(t.upgrade[0]) });
         else if (next !== null)
           lines.push({ label: STR.cardUpgrade(LEVEL_NAME[s.level + 1] ?? ''), value: rp(next) });
-        const take = takeoverPrice(L.tiles, i);
+        const take = L.takeoverPriceOf(i);
         if (take !== null)
           lines.push({ label: STR.cardTakeover, value: rp(take), strong: L.phase === 'takeover' });
         else if (s.owner !== null && s.level >= MAX_LEVEL)
@@ -943,17 +1139,18 @@ export class JuraganDriver {
           color: '#21344F',
           price: t.price,
           rows: [
-            { label: STR.cardTransportOne, value: TRANSPORT_RENT[0], current: n === 1 },
-            { label: STR.cardTransportTwo, value: TRANSPORT_RENT[1], current: n === 2 },
+            { label: STR.cardTransportOne, value: Math.round(TRANSPORT_RENT[0] * factor), current: n === 1 },
+            { label: STR.cardTransportTwo, value: Math.round(TRANSPORT_RENT[1] * factor), current: n === 2 },
           ],
+          lines: extra,
           note: STR.cardTransportNote,
         };
       }
       case 'corner': {
         const notes = {
           start: STR.noteStart,
-          tilang: STR.noteTilang,
-          rehat: STR.noteRehat,
+          tilang: STR.noteTilang(rp(L.fine)),
+          rehat: L.rules.hand > 0 ? STR.noteRehatSiasat : STR.noteRehat,
           razia: STR.noteRazia,
         };
         const colors = { start: '#C98A00', tilang: '#C2410C', rehat: '#7A4A28', razia: '#C92D25' };
@@ -992,6 +1189,7 @@ export class JuraganDriver {
         jailed: p.jailed,
         bankrupt: p.bankrupt,
         connected: isCpu(p.id) || L.isConnected(p.id),
+        secrets: p.bankrupt ? 0 : p.hand.length,
         deltas: (this.deltas.get(p.id) ?? [])
           .filter((d) => d.until > now)
           .map((d) => ({ key: d.key, amount: d.amount })),
@@ -1007,6 +1205,7 @@ export class JuraganDriver {
           : (L.focusTile ?? (live ? cur.pos : null));
     this.model = {
       ...this.model,
+      rentMult: L.rentMult,
       players,
       turn:
         live && info
@@ -1091,13 +1290,28 @@ export class JuraganDriver {
     const w = this.wallet(id);
     if (id === L.player.id) {
       switch (L.phase) {
-        case 'roll':
-          return V.rollView(this.bonus, w, tileName(me.pos), this.clock.toServer(L.deadline));
+        case 'roll': {
+          const note = this.lastRoundNote(id);
+          const plays = L.playableSiasat(id);
+          if (plays.length) {
+            const autos = [...new Set(me.hand.filter((c) => SIASAT_KIND[c] === 'auto'))].map(
+              (c) => SIASAT_TEXT[c].short,
+            );
+            return V.siasatView(
+              this.bonus,
+              plays.map((p) => this.siasatChoice(p)),
+              this.pickedSiasat(plays) ?? '',
+              autos,
+              note,
+            );
+          }
+          return V.rollView(this.bonus, w, tileName(me.pos), this.clock.toServer(L.deadline), note);
+        }
         case 'buy': {
           const i = L.offerTile;
           const t = i === null ? null : TILES[i]!;
           if (i !== null && t && isOwnable(t)) {
-            const rent = t.kind === 'city' ? t.rent[0] : TRANSPORT_RENT[0];
+            const rent = Math.round((t.kind === 'city' ? t.rent[0] : TRANSPORT_RENT[0]) * L.rentMult);
             return V.buyView(
               { place: tileName(i), price: t.price, rent, transport: t.kind === 'transport' },
               w,
@@ -1116,8 +1330,8 @@ export class JuraganDriver {
                 place: tileName(i),
                 level: LEVEL_NAME[s.level + 1] ?? '',
                 cost: L.offerCost,
-                rentNow: rentAt(L.tiles, i),
-                rentNext: cityRent(t, s.level + 1) * mult,
+                rentNow: Math.round(rentAt(L.tiles, i) * L.rentMult),
+                rentNext: Math.round(cityRent(t, s.level + 1) * mult * L.rentMult),
                 hotel: s.level + 1 >= MAX_LEVEL,
               },
               w,
@@ -1149,7 +1363,7 @@ export class JuraganDriver {
             this.renovatePick,
           );
         case 'jail':
-          return V.jailView(TILANG_FINE, w);
+          return V.jailView(L.fine, w);
         case 'card':
           if (L.card) {
             const c = CARD_TEXT[L.card];
@@ -1164,6 +1378,30 @@ export class JuraganDriver {
     return V.watchView(L.player.id, this.name(L.player.id), this.doing(), w);
   }
 
+  /** The last putaran on the roller's phone: how far ahead they are, or how much to catch up. */
+  private lastRoundNote(id: number): string | null {
+    const L = this.logic;
+    if (!L.lastRound) return null;
+    const rows = standings(L).filter((r) => !r.bankrupt);
+    const mine = rows.find((r) => r.id === id);
+    const top = rows[0];
+    if (!mine || !top || rows.length < 2) return null;
+    if (top.id === id) return STR.phoneLastLead(rp(mine.worth - (rows[1]?.worth ?? 0)));
+    return STR.phoneLastBehind(rp(top.worth - mine.worth));
+  }
+
+  /** One play card on the roller's phone, with what it would do right now. */
+  private siasatChoice(p: SiasatPlay): V.SiasatChoice {
+    const name = SIASAT_TEXT[p.card].name;
+    const sub =
+      p.card === 'pesta'
+        ? STR.phoneSiasatPesta(rp(p.amount))
+        : p.card === 'segel'
+          ? STR.phoneSiasatSegel(p.tile === null ? '' : tileName(p.tile), this.name(p.target), rp(p.amount))
+          : STR.phoneSiasatAudit(this.name(p.target), rp(p.amount));
+    return { card: p.card, name, sub };
+  }
+
   /** One row of the Renovasi list: the city, its level now and next, and the rent it brings. */
   private renovateChoice(i: number): V.RenovateChoice {
     const L = this.logic;
@@ -1176,8 +1414,8 @@ export class JuraganDriver {
       from: LEVEL_NAME[s.level] ?? '',
       to: LEVEL_NAME[s.level + 1] ?? '',
       toLevel: s.level + 1,
-      rentNow: rentAt(L.tiles, i),
-      rentNext: t.kind === 'city' ? cityRent(t, s.level + 1) * mult : 0,
+      rentNow: Math.round(rentAt(L.tiles, i) * L.rentMult),
+      rentNext: t.kind === 'city' ? Math.round(cityRent(t, s.level + 1) * mult * L.rentMult) : 0,
       color: t.kind === 'city' ? GROUP_COLOR[t.group] : '#21344F',
     };
   }

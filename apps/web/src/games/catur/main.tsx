@@ -9,12 +9,22 @@ import { type Signal, signal } from '@preact/signals';
 import { render } from 'preact';
 import type { Sfx } from '../../shared/audio';
 import { celebrate } from '../../shared/confetti';
-import { cpuSkill, isCpu, reportSoloResult, soloOpponents, thinkMs } from '../common/cpu';
+import { cpuSkill, isCpu, reportSoloResult, SKILL_MAX, soloOpponents, thinkMs } from '../common/cpu';
+import { levelFrom } from '../common/level';
 import { fontsReady, mountStage } from '../common/stage';
 import { loadJson, saveJson } from '../common/store';
-import { boardString, type Color, uci } from './chess';
-import { chooseMove } from './engine';
-import { type CaturEvent, CaturMatch, type PlayedMove, type PlayerPresence, rankings } from './logic';
+import { boardString, type Color, type Position, toFen, uci } from './chess';
+import { Coach, type CoachEvent, hangingPiece, moveWords } from './coach';
+import { ANALYSIS_PLAN, capPlan, planFor } from './engine';
+import { EngineClient } from './engine-client';
+import {
+  type CaturEvent,
+  CaturMatch,
+  HURRY_S,
+  type PlayedMove,
+  type PlayerPresence,
+  rankings,
+} from './logic';
 import { toMirror } from './mirror';
 import { CaturReplica } from './replica';
 import { reconcile, type Sprite, spritesFrom } from './sprites';
@@ -26,7 +36,11 @@ import './catur.css';
 const DEFAULT_MINUTES = 3;
 /** Logic keeps ticking even if rAF is throttled (e.g. the main-screen tab loses focus). */
 const FALLBACK_TICK_MS = 250;
-const NOTICE_MS = 2600;
+const NOTICE_MS = 3200;
+/** Gila: the computer plays sharper than its adaptive skill alone. */
+const GILA_SKILL_BONUS = 0.2;
+/** A side that loses on time while the coach rated it at least this far ahead "was winning". */
+const NEAR_WIN_CP = 200;
 /** Engine strength when it plays for a seat or team whose phones dropped. */
 const TAKEOVER_SKILL = 0.5;
 /** Pause before such a move: 1.5 to 3 s instead of waiting out the whole clock. */
@@ -60,8 +74,8 @@ interface AutoSeat {
 
 interface AutoPlan extends AutoSeat {
   key: number;
-  thinkAt: number;
   playAt: number;
+  /** The engine's answer (from the worker); null while it is still searching. */
   move: string | null;
 }
 
@@ -84,6 +98,16 @@ class CaturDriver implements TvModel {
   private readonly skill: number;
   private plan: AutoPlan | null = null;
   private reported = false;
+  private readonly engine = new EngineClient();
+  private readonly coach = new Coach();
+  /** Ply whose position the coach has asked the engine about. */
+  private analysed = -1;
+  /** Positions by ply, for turning the coach's best moves into words. */
+  private readonly positions = new Map<number, Position>();
+  /** Private coach lines per player (feedback on their last move), shown while they wait. */
+  private readonly notes = new Map<number, string>();
+  /** The engine is playing a move right now (it is not judged as a human move). */
+  private autoMoving = false;
 
   constructor(
     private readonly game: HoorahGame,
@@ -91,7 +115,8 @@ class CaturDriver implements TvModel {
     /** Computer opponents (solo only). */
     private readonly cpus: PlayerInfo[],
   ) {
-    this.skill = cpuSkill(game.gameId);
+    const base = cpuSkill(game.gameId);
+    this.skill = match.level === 'gila' ? Math.min(SKILL_MAX, base + GILA_SKILL_BONUS) : base;
     this.sprites = spritesFrom(boardString(match.pos));
     game.on('players', () => this.onPlayers());
     game.on('action', (from, action) => this.onAction(from, action));
@@ -122,6 +147,7 @@ class CaturDriver implements TvModel {
     const now = this.game.now();
     const events = this.match.tick(now);
     if (events.length) this.handle(events);
+    this.analyseTurn();
     this.autoTurn(now);
     this.frame.emit(now);
   }
@@ -156,8 +182,8 @@ class CaturDriver implements TvModel {
   }
 
   /**
-   * Plans, searches and plays the engine's move over several frames: a pause first, the search
-   * (capped at about 120 ms) shortly after, the move when the pause ends. Its clock runs all the
+   * Plans and plays the engine's move: the search runs in the worker right away, the move is
+   * played when both the "thinking" pause is over and the answer is in. Its clock runs all the
    * while, like anyone else's.
    */
   private autoTurn(now: number): void {
@@ -170,20 +196,112 @@ class CaturDriver implements TvModel {
     const key = m.history.length;
     if (this.plan?.key !== key || this.plan.cpu !== seat.cpu) {
       const ms = seat.cpu ? this.cpuThinkMs(now) : takeoverDelay();
-      this.plan = { ...seat, key, thinkAt: now + Math.min(400, ms * 0.4), playAt: now + ms, move: null };
+      const plan: AutoPlan = { ...seat, key, playAt: now + ms, move: null };
+      this.plan = plan;
+      // A takeover plays solidly, never at Gila strength for someone who only dropped out.
+      const level = seat.cpu ? m.level : m.level === 'santai' ? 'santai' : 'seru';
+      const clockLeft = m.timed ? m.timeLeft(m.turn, now) : Number.POSITIVE_INFINITY;
+      const search = capPlan(planFor(level, seat.skill), clockLeft);
+      this.engine.run({ task: 'move', fen: toFen(m.pos), seen: m.seenKeys(), plan: search }, (reply) => {
+        if (this.plan !== plan) return;
+        const fallback = m.moves[0] ? uci(m.moves[0]) : null;
+        plan.move = 'result' in reply && reply.task === 'move' ? reply.result.move : fallback;
+      });
       return;
     }
     const plan = this.plan;
-    if (plan.move === null) {
-      if (now < plan.thinkAt) return;
-      const res = chooseMove(m.pos, { skill: plan.skill, repeats: (p) => m.timesSeen(p) });
-      plan.move = uci(res.move);
-      return;
-    }
-    if (now < plan.playAt) return;
+    if (plan.move === null || now < plan.playAt) return;
     this.plan = null;
+    this.autoMoving = true;
     const events = m.autoMove(plan.move, plan.by, now);
     if (events.length) this.handle(events);
+    this.autoMoving = false;
+  }
+
+  /* ---------------------------------------------------------------- coach */
+
+  /** Asks the engine about each new position once (hints, honest feedback). */
+  private analyseTurn(): void {
+    const m = this.match;
+    const ply = m.history.length;
+    if (m.phase !== 'play' || this.analysed === ply) return;
+    this.analysed = ply;
+    const pos = m.pos;
+    const mover = m.turn;
+    this.positions.set(ply, pos);
+    this.engine.run(
+      { task: 'analyse', fen: toFen(pos), seen: m.seenKeys(), plan: ANALYSIS_PLAN },
+      (reply) => {
+        if (!('result' in reply) || reply.task !== 'analyse') return;
+        const events = this.coach.onEval(ply, reply.result, mover);
+        this.onCoach(events);
+        // A fresh analysis of the current position updates the Santai hint.
+        if (events.length || (m.level === 'santai' && ply === m.history.length)) this.bump();
+      },
+    );
+  }
+
+  /** The best move of the position at `ply` in words, or '' if unknown. */
+  private wordsAt(ply: number, move: string): string {
+    const pos = this.positions.get(ply);
+    const w = pos ? moveWords(pos, move) : null;
+    return w ? STR.moveText(w) : '';
+  }
+
+  /** Coach verdicts on human moves: a callout on the main screen, a private line on the phone. */
+  private onCoach(events: CoachEvent[]): void {
+    const level = this.match.level;
+    for (const e of events) {
+      const name = this.sideName(e.color);
+      const note = (text: string) => {
+        for (const id of e.by) if (!isCpu(id)) this.notes.set(id, text);
+      };
+      switch (e.type) {
+        case 'missedMate': {
+          const words = this.wordsAt(e.ply, e.best);
+          this.showNotice(STR.calloutMissedMate(name));
+          note(level === 'gila' || !words ? STR.noteMissedMateHidden : STR.noteMissedMate(words));
+          this.sfx('boo');
+          break;
+        }
+        case 'costly': {
+          const words = this.wordsAt(e.ply, e.best);
+          // Santai stays friendly: only the player's own phone hears about it.
+          if (level !== 'santai') {
+            this.showNotice(STR.calloutCostly(name));
+            this.sfx('wrong');
+          }
+          if (level === 'gila' || !words) note(STR.noteCostlyHidden);
+          else note(level === 'santai' ? STR.noteSoftCostly(words) : STR.noteCostly(words));
+          break;
+        }
+        case 'streak':
+          this.showNotice(STR.calloutStreak(name, e.count));
+          note(STR.noteStreak(e.count));
+          this.sfx('perfect');
+          break;
+        case 'comeback':
+          this.showNotice(STR.calloutComeback(name));
+          note(STR.noteComeback);
+          this.sfx('cheer');
+          break;
+      }
+    }
+  }
+
+  /** Santai: the private hint on the phone of a player whose turn it is. */
+  private santaiHint(): string | undefined {
+    const m = this.match;
+    if (m.level !== 'santai' || m.phase !== 'play') return undefined;
+    const ply = m.history.length;
+    const a = this.coach.analysis(ply);
+    const words = a ? this.wordsAt(ply, a.best) : '';
+    if (a?.mate === 1 && words) return STR.hintMate(words);
+    const parts: string[] = [];
+    const threat = hangingPiece(m.pos);
+    if (threat) parts.push(STR.hintThreat(threat.piece, threat.square));
+    if (words) parts.push(STR.hintIdea(words));
+    return parts.length ? parts.join(' ') : undefined;
   }
 
   private sfx(name: Sfx, delayMs = 0): void {
@@ -206,6 +324,14 @@ class CaturDriver implements TvModel {
           break;
         case 'low':
           this.sfx(e.seconds <= 5 ? 'count' : 'tick');
+          break;
+        case 'hurry':
+          this.showNotice(STR.calloutHurry(this.sideName(e.color), HURRY_S));
+          this.sfx('tension');
+          break;
+        case 'endgame':
+          this.showNotice(STR.calloutEndgame(e.suddenDeath));
+          this.sfx('round');
           break;
         case 'over':
           this.onOver();
@@ -231,7 +357,21 @@ class CaturDriver implements TvModel {
   }
 
   private onMove(move: PlayedMove, random: boolean): void {
-    this.sprites = reconcile(this.sprites, boardString(this.match.pos), move.uci);
+    const m = this.match;
+    this.sprites = reconcile(this.sprites, boardString(m.pos), move.uci);
+    const human = !this.autoMoving && !random && move.by.length > 0 && !move.by.some(isCpu);
+    // The side now to move starts its turn with a clean phone line.
+    for (const id of m.sides[m.turn]) this.notes.delete(id);
+    this.onCoach(
+      this.coach.onMove({
+        ply: m.history.length - 1,
+        uci: move.uci,
+        color: move.color,
+        by: move.by,
+        human,
+        mated: m.outcome?.reason === 'checkmate',
+      }),
+    );
     if (move.check) this.sfx('ding', 120);
     if (move.promo) this.sfx('perfect', 80);
     if (move.castle) this.sfx('flip');
@@ -264,6 +404,12 @@ class CaturDriver implements TvModel {
     const out = this.match.outcome;
     if (!out) return;
     this.reportSolo();
+    // Honest near-miss: the side that flagged was ahead by the coach's last analysis.
+    if (out.reason === 'timeout' && out.winner) {
+      const loser = out.winner === 'w' ? 'b' : 'w';
+      const score = this.coach.scoreOf(loser);
+      if (score !== null && score >= NEAR_WIN_CP) this.showNotice(STR.calloutNearWin(this.sideName(loser)));
+    }
     if (out.winner) {
       this.sfx(out.reason === 'checkmate' ? 'win' : 'whistle', 350);
       window.setTimeout(celebrate, 700);
@@ -298,6 +444,7 @@ class CaturDriver implements TvModel {
     this.ended = true;
     cancelAnimationFrame(this.raf);
     window.clearInterval(this.interval);
+    this.engine.dispose();
     this.game.end(this.result());
   }
 
@@ -389,8 +536,12 @@ class CaturDriver implements TvModel {
   /** Send each connected phone its view if it changed. */
   private syncViews(): void {
     const over = this.match.phase === 'over' || this.match.phase === 'ended';
+    const hint = this.santaiHint();
     for (const p of this.game.players) {
-      const view = over ? resultView(this.match, p.id) : boardView(this.match, p.id, this.nameOf, this.cpus);
+      const note = this.match.canAct(p.id) ? (hint ?? this.notes.get(p.id)) : this.notes.get(p.id);
+      const view = over
+        ? resultView(this.match, p.id)
+        : boardView(this.match, p.id, this.nameOf, this.cpus, note);
       const key = JSON.stringify(view);
       if (this.lastSent.get(p.id) === key) continue;
       this.lastSent.set(p.id, key);
@@ -436,6 +587,7 @@ async function boot(): Promise<void> {
   if (human && cpu) seats = nextSoloColor() === 'w' ? { w: human.id, b: cpu.id } : { w: cpu.id, b: human.id };
   const match = new CaturMatch({
     seed: randomSeed(),
+    level: levelFrom(game.settings),
     minutes: minutesFrom(game.settings),
     now: game.now(),
     players: presenceOf(game, cpus),

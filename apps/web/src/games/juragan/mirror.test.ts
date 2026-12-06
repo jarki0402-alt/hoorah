@@ -33,6 +33,7 @@ function hudPlayer(i: number, n: number): HudPlayer {
     jailed: i === 3,
     bankrupt: false,
     connected: i !== 4,
+    secrets: i % 4,
     deltas: [
       { key: 900 + i, amount: -1_250 },
       { key: 910 + i, amount: 2_400 },
@@ -115,6 +116,7 @@ function lateGame(n = 6): MirrorSource {
     },
     round: { n: 40, of: 40 },
     lastRound: true,
+    rentMult: 2,
   };
   const p = (k: number) => players[k % n]!.id;
   const fx: MirrorFx[] = [
@@ -175,7 +177,8 @@ describe('juragan mirror', () => {
       toast: null,
       round: { n: 0, of: 12 },
       lastRound: false,
-      players: src.model.players.map((p) => ({ ...p, deltas: [] })),
+      rentMult: 1,
+      players: src.model.players.map((p) => ({ ...p, deltas: [], secrets: 0 })),
     };
     src.tiles = TILES.map(() => ({ owner: null, level: 0 }));
     src.fx = [];
@@ -190,6 +193,24 @@ describe('juragan mirror', () => {
     expect(got.frozen).toBe(3_000 + OFFSET);
     expect(got.active).toBeNull();
     expect(got.highlight).toBeNull();
+  });
+
+  it('carries the Kartu Siasat counts (never the cards), the Musim Ramai factor and banner', () => {
+    const src = lateGame(3);
+    src.model = {
+      ...src.model,
+      rentMult: 1.5,
+      lastRound: false,
+      banner: { kind: 'season', key: 5, title: 'MUSIM RAMAI!', sub: 'Sewa ×1,5', line: null, winner: null },
+    };
+    const got = wire(src);
+    expect(got.model.players.map((p) => p.secrets)).toEqual([0, 1, 2]);
+    expect(got.model.rentMult).toBe(1.5);
+    expect(got.model.banner?.kind).toBe('season');
+    // Only a count crosses the wire: no card names anywhere in the packet.
+    const text = JSON.stringify(toMirror(src));
+    for (const card of ['asuransi', 'pengacara', 'kenalan', 'pesta', 'segel', 'audit'])
+      expect(text.toLowerCase()).not.toContain(card);
   });
 
   it('drops an unset strong flag on tile card lines', () => {
@@ -211,12 +232,17 @@ describe('juragan mirror', () => {
       null,
       42,
       [],
-      { ...good, v: 2 },
+      { ...good, v: 1 },
+      { ...good, rm: 50 },
+      { ...good, rm: 'x' },
+      { ...good, rm: 401 },
+      { ...good, pl: [[...row0.slice(0, 11), 10]] },
+      { ...good, pl: [[...row0.slice(0, 11), -1]] },
       { ...good, pl: [] },
       { ...good, pl: [row0, row0] },
       { ...good, pl: [[...row0.slice(0, 4), 99, ...row0.slice(5)]] },
       { ...good, pl: [[...row0.slice(0, 2), { c: 'nobody' }, ...row0.slice(3)]] },
-      { ...good, pl: [[...row0.slice(0, 10), [1, 2, 3]]] },
+      { ...good, pl: [[...row0.slice(0, 10), [1, 2, 3], 0]] },
       { ...good, tu: [12345, 'x', 0] },
       { ...good, di: [0, 7] },
       { ...good, ro: true },

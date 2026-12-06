@@ -19,12 +19,17 @@ function sanOf(match: CaturMatch, move: string): string {
   return m ? san(match.pos, m, match.moves) : move;
 }
 
-/** The board view every player sees during the game (and the intro). */
+/**
+ * The board view every player sees during the game (and the intro). `note` is this player's
+ * private line from the coach (a Santai hint on their turn, feedback on their last move while
+ * they wait); it replaces the default hint.
+ */
 export function boardView(
   match: CaturMatch,
   id: number,
   nameOf: NameOf,
   guests: readonly GuestPlayer[] = [],
+  note?: string,
 ): ControllerView {
   const own = match.colorOf(id);
   const both = match.sides.w.includes(id) && match.sides.b.includes(id);
@@ -40,12 +45,17 @@ export function boardView(
     side: both ? 'w' : side,
     turn,
     players: { w: sideInfo(match, 'w', nameOf), b: sideInfo(match, 'b', nameOf) },
-    clock: {
-      w: Math.round(match.clock.w),
-      b: Math.round(match.clock.b),
-      run: match.running ? turn : null,
-      at: Math.round(match.clockAt),
-    },
+    // Santai plays without a clock: the phone shows none.
+    ...(match.timed
+      ? {
+          clock: {
+            w: Math.round(match.clock.w),
+            b: Math.round(match.clock.b),
+            run: match.running ? turn : null,
+            at: Math.round(match.clockAt),
+          },
+        }
+      : {}),
     eyebrow: '',
     // Phones only know room players, so a computer opponent's looks travel along.
     ...(guests.length
@@ -93,15 +103,16 @@ export function boardView(
       view.votes = match.tally().map((t) => ({ move: t.move, count: t.count }));
       if (mine) view.myVote = mine;
       view.deadline = Math.round(match.voteUntil);
+      if (note && !mine) view.hint = note;
     } else {
       view.eyebrow = STR.phoneYourTurn;
-      view.hint = STR.phoneYourTurnHint;
+      view.hint = note ?? STR.phoneYourTurnHint;
     }
   } else {
     const other = opposite(side);
     view.eyebrow =
       match.mode === 'team' ? STR.phoneTeamWait(other) : STR.phoneWait(sideInfo(match, other, nameOf).label);
-    view.hint = STR.phoneWaitHint;
+    view.hint = note ?? STR.phoneWaitHint;
   }
   if (match.mode === 'duel' && !both)
     view.actions = [{ id: 'resign', label: STR.resign, style: 'secondary' }];

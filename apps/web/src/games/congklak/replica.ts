@@ -5,7 +5,7 @@
  * boards land seeds together.
  */
 import type { HoorahGame } from '@hoorah/sdk';
-import { TURN_MS } from './logic';
+
 import { applyMirror, type CongklakShown, hudFor } from './mirror';
 import { SowReplay } from './replay';
 import type { TvStore } from './tv';
@@ -88,7 +88,7 @@ export class CongklakReplica {
     const t = s.timer;
     if (t) {
       const rem = Math.max(0, t.deadline - now);
-      this.tv.setTimer(t.side, rem / TURN_MS, Math.ceil(rem / 1000));
+      this.tv.setTimer(t.side, rem / t.ms, Math.ceil(rem / 1000));
     } else {
       this.tv.setTimer(null, 0, 0);
     }

@@ -91,22 +91,22 @@ export const TUTORIAL: Tutorial = {
       phone: { kind: 'tap', label: 'LEMPAR DADU' },
     },
     {
-      text: 'Singgah di kota kosong? Beli, rumah warnamu langsung berdiri.',
-      scene: () =>
-        scene(
-          BG,
-          `${row()}${fruit('semangka', tx(2), TILE_Y + 84, 52)}${appear(building(tx(2), TILE_Y - 4, 1, MINE), 0.5, 3)}${label('BELI', tx(2), 100, { size: 34, color: '#FFC928' })}${label('Rp 300 rb', tx(2), 140, { size: 22, color: CREAM })}`,
-        ),
-      phone: { kind: 'choice', options: ['BELI', 'LEWATI'], pick: 0 },
-    },
-    {
-      text: 'Singgah lagi di kotamu untuk naik jadi Toko, Gedung, lalu Hotel.',
+      text: 'Beli kota kosong. Singgah lagi di kotamu: naik jadi Toko, Gedung, lalu Hotel.',
       scene: () =>
         scene(
           BG,
           `${box(40, 250, 560, 14, SEA, 6)}${building(110, 250, 1, MINE)}${appear(building(250, 250, 2, MINE), 0.3, 3.2)}${appear(building(390, 250, 3, MINE), 1, 3.2)}${appear(building(530, 250, 4, MINE), 1.7, 3.2)}${label('Rumah', 110, 300, { size: 20 })}${label('Toko', 250, 300, { size: 20 })}${label('Gedung', 390, 300, { size: 20 })}${label('Hotel', 530, 300, { size: 20 })}${label('Sewa naik terus!', 320, 70, { size: 30, color: '#FFC928' })}`,
         ),
       phone: { kind: 'choice', options: ['UPGRADE KE TOKO · Rp 120 rb', 'LEWATI'], pick: 0 },
+    },
+    {
+      text: 'Seru dan Gila: kartu siasat rahasia di HP. Pakai sebelum lempar dadu!',
+      scene: () =>
+        scene(
+          BG,
+          `${row()}${pulse(`${box(250, 24, 140, 172, GOLD, 14)}${box(260, 34, 120, 152, CREAM, 10)}${label('SIASAT', 320, 82, { size: 24, color: INK })}${label('Pesta', 320, 128, { size: 20, color: '#8C3B2E' })}${label('Rakyat', 320, 154, { size: 20, color: '#8C3B2E' })}`, 320, 110, 1.4)}${appear(label('Sewa ×2!', 510, 120, { size: 30, color: '#FFC928' }), 0.8, 3)}${building(tx(1), TILE_Y - 4, 3, MINE)}`,
+        ),
+      phone: { kind: 'choice', options: ['PAKAI KARTU', 'LEMPAR DADU'], pick: 0 },
     },
     {
       text: 'Rebut kota lawan. Yang terkaya di putaran terakhir jadi juragan!',

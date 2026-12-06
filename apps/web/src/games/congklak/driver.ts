@@ -9,18 +9,22 @@ import { pitXY } from '../../shared/art/congklak';
 import type { Sfx } from '../../shared/audio';
 import { celebrate } from '../../shared/confetti';
 import { cpuSkill, isCpu, reportSoloResult, soloOpponents, thinkMs } from '../common/cpu';
-import { chooseHole } from './brain';
+import { type Level, levelFrom } from '../common/level';
+import { type BrainPlan, choosePlanned, planFor } from './brain';
 import {
   type ActiveMove,
   type CongklakEvent,
   CongklakMatch,
+  type CongklakRules,
   GameClock,
+  holeHints,
   holeNumber,
+  other,
   type RoundResult,
+  rulesFor,
   type Side,
   type Step,
   storeOf,
-  TURN_MS,
   validHoles,
 } from './logic';
 import { type MirrorMoveSrc, toMirror } from './mirror';
@@ -40,6 +44,8 @@ const DROP_SFX_GAP_MS = 70;
 const TAKEOVER_SKILL = 0.6;
 /** Pause before such a side moves: 1.5 to 2.8 s, like someone thinking. */
 const takeoverDelay = () => 1500 + Math.round(Math.random() * 1300);
+/** A capture this big gets the louder toast. */
+const BIG_CAPTURE = 10;
 
 export function parseRounds(v: unknown): number {
   const n = Number(v);
@@ -74,8 +80,13 @@ export class CongklakDriver {
   /** Computer opponents (solo only) and how sharp they play this time. */
   private readonly cpus: PlayerInfo[];
   private readonly skill: number;
-  /** The computer's planned pick for the current turn. */
-  private cpuPlan: { key: string; at: number } | null = null;
+  private readonly level: Level;
+  private readonly rules: CongklakRules;
+  private readonly plan: BrainPlan;
+  /** The computer's planned pick for the current turn; `pos` is searched outside the frame loop. */
+  private cpuPlan: { key: string; at: number; pos: number | null } | null = null;
+  /** Moves in a row that ended in the own store (this turn). */
+  private chain = 0;
   private reported = false;
 
   constructor(
@@ -85,13 +96,19 @@ export class CongklakDriver {
     this.clock = new GameClock(() => game.now());
     this.cpus = soloOpponents(game.allPlayers, 1);
     this.skill = cpuSkill(game.gameId);
+    this.level = levelFrom(game.settings);
+    this.rules = rulesFor(this.level);
+    this.plan = planFor(this.level, this.skill, this.rules.burn);
+    // The takeover brain runs inside the frame loop (the match asks for it): a small budget.
+    const takeover = { ...planFor(this.level, TAKEOVER_SKILL, this.rules.burn), nodes: 3_000, ms: 20 };
     this.connected = this.connectedIds();
     this.match = new CongklakMatch({
       rounds: parseRounds(game.settings.rounds),
       roster: this.roster(),
       now: this.clock.now(),
-      autoChoose: (board, side) => chooseHole(board, side, TAKEOVER_SKILL),
+      autoChoose: (board, side) => choosePlanned(board, side, takeover),
       autoDelay: takeoverDelay,
+      rules: this.rules,
     });
     this.counts = this.match.board.slice();
   }
@@ -130,7 +147,7 @@ export class CongklakDriver {
     if (M.phase === 'turn' && M.current !== null) {
       const rem = Math.max(0, M.deadline - now);
       const secs = Math.ceil(rem / 1000);
-      this.tv.setTimer(M.turnSide, rem / TURN_MS, secs);
+      this.tv.setTimer(M.turnSide, rem / M.turnLen, secs);
       if (secs >= 1 && secs <= 3 && secs !== this.lastCount) {
         this.lastCount = secs;
         this.sfx('count');
@@ -152,12 +169,19 @@ export class CongklakDriver {
     if (this.cpuPlan?.key !== key) {
       // An extra turn comes a little quicker: the plan is often obvious.
       const ms = M.extra ? thinkMs(this.skill, 700, 1600) : thinkMs(this.skill, 900, 2400);
-      this.cpuPlan = { key, at: now + ms };
+      const plan: { key: string; at: number; pos: number | null } = { key, at: now + ms, pos: null };
+      this.cpuPlan = plan;
+      // The search runs once, outside the frame loop, while the board stands still.
+      const board = M.board.slice();
+      const side = M.turnSide;
+      window.setTimeout(() => {
+        if (this.cpuPlan === plan) plan.pos = choosePlanned(board, side, this.plan);
+      }, 0);
       return;
     }
-    if (now < this.cpuPlan.at) return;
+    if (now < this.cpuPlan.at || this.cpuPlan.pos === null) return;
+    const pos = this.cpuPlan.pos;
     this.cpuPlan = null;
-    const pos = chooseHole(M.board, M.turnSide, this.skill);
     if (M.pick(id, holeNumber(pos), now)) this.flush();
   }
 
@@ -196,9 +220,19 @@ export class CongklakDriver {
         this.sfx('super');
         this.flash([s.pos, s.opp, storeOf(side)]);
         const { x } = pitXY(s.pos);
-        this.toast(STR.toastCapture(s.n), 'capture', x, 200, now);
+        const text = s.n >= BIG_CAPTURE ? STR.toastCaptureBig(s.n) : STR.toastCapture(s.n);
+        this.toast(text, 'capture', x, 200, now);
         const mover = this.anim?.move.playerId;
         if (mover !== null && mover !== undefined && !isCpu(mover)) this.game.vibrate(mover, [40, 30, 120]);
+        return;
+      }
+      case 'burn': {
+        this.sfx('wrong');
+        this.flash([s.pos, storeOf(other(side))]);
+        const { x } = pitXY(s.pos);
+        this.toast(STR.toastBurn(1 + s.store), 'info', x, 200, now);
+        const mover = this.anim?.move.playerId;
+        if (mover !== null && mover !== undefined && !isCpu(mover)) this.game.vibrate(mover, [160]);
         return;
       }
     }
@@ -206,15 +240,32 @@ export class CongklakDriver {
 
   private onMoveDone(move: ActiveMove, now: number): void {
     const t = move.trace;
+    const st = storeOf(t.side);
+    const { x } = pitXY(st);
+    const nearX = x < 590 ? x + 150 : x - 150;
     if (t.outcome === 'store') {
-      this.sfx('correct');
-      const st = storeOf(t.side);
+      this.chain++;
+      this.sfx(this.chain >= 3 ? 'perfect' : 'correct');
       this.flash([st]);
-      const { x } = pitXY(st);
-      this.toast(STR.toastExtra, 'extra', x < 590 ? x + 150 : x - 150, 200, now);
-    } else if (t.outcome === 'guard') {
-      this.toast(STR.toastGuard, 'info', 590, 200, now);
+      this.toast(
+        this.chain >= 2 ? STR.toastExtraChain(this.chain) : STR.toastExtra,
+        'extra',
+        nearX,
+        200,
+        now,
+      );
+      return;
     }
+    this.chain = 0;
+    if (t.outcome === 'guard') {
+      this.toast(STR.toastGuard, 'info', 590, 200, now);
+      return;
+    }
+    // Honest near misses: the last seed stopped right before the store, or one past it.
+    if (t.outcome === 'capture' || t.burned > 0) return;
+    const short = t.lastPos === st - 1;
+    const over = t.lastPos === (st === 15 ? 0 : st + 1);
+    if (short || over) this.toast(short ? STR.toastNearShort : STR.toastNearOver, 'info', nearX, 200, now);
   }
 
   private expire(now: number): void {
@@ -273,10 +324,14 @@ export class CongklakDriver {
       case 'answer':
       case 'pick': {
         if (this.clock.paused) return;
+        if (a.value === V.PEEK_ID) {
+          if (this.match.peek(from)) this.flush();
+          else this.resend(from);
+          return;
+        }
         const n = Number(a.value);
         if (!this.match.pick(from, n, this.clock.now())) {
-          this.sent.delete(from);
-          this.syncViews();
+          this.resend(from);
           return;
         }
         this.flush();
@@ -290,6 +345,12 @@ export class CongklakDriver {
       default:
         return;
     }
+  }
+
+  /** A pick that did not count: the phone gets its view again, unlocked. */
+  private resend(id: number): void {
+    this.sent.delete(id);
+    this.syncViews();
   }
 
   private setPaused(paused: boolean): void {
@@ -341,8 +402,24 @@ export class CongklakDriver {
         this.tv.toasts.value = [];
         this.sfx('reveal');
         return;
+      case 'tempo': {
+        const secs = Math.round(e.ms / 1000);
+        this.sfx('tension');
+        this.toast(
+          e.stage === 2 ? STR.toastClimax(secs) : STR.toastTempo(secs),
+          'info',
+          590,
+          200,
+          this.clock.now(),
+        );
+        return;
+      }
+      case 'peek':
+        this.sfx('reveal');
+        return;
       case 'turn':
         this.lastCount = 0;
+        if (!e.extra) this.chain = 0;
         if (e.playerId !== null && !isCpu(e.playerId)) this.game.vibrate(e.playerId, [70, 40, 70]);
         if (M.round >= 1 && !e.extra && this.isFirstTurn()) this.sfx('go');
         return;
@@ -364,7 +441,8 @@ export class CongklakDriver {
         this.flash([e.trace.pit]);
         if (e.auto && e.playerId !== null) {
           const { x, y } = pitXY(e.trace.pit);
-          this.toast(STR.toastTimeout, 'info', x, e.trace.side === 0 ? y + 70 : y - 70, e.startAt);
+          const text = this.rules.timeoutFar ? STR.toastTimeoutFar : STR.toastTimeout;
+          this.toast(text, 'info', x, e.trace.side === 0 ? y + 70 : y - 70, e.startAt);
         }
         return;
       }
@@ -416,7 +494,13 @@ export class CongklakDriver {
         const s = M.stats.get(p.id);
         this.finalViews.set(
           p.id,
-          V.finalView(outcomeFor(side, lead), totals[side], totals[side === 0 ? 1 : 0], s ?? null),
+          V.finalView(
+            outcomeFor(side, lead),
+            totals[side],
+            totals[side === 0 ? 1 : 0],
+            s ?? null,
+            this.rules.burn !== null,
+          ),
         );
       }
       this.sfx('win');
@@ -526,13 +610,14 @@ export class CongklakDriver {
     const labels: [string, string] = [this.label(0), this.label(1)];
     let banner = this.tv.hud.value?.banner ?? null;
     if (M.phase === 'intro') {
-      if (banner?.kind !== 'intro' || banner.title !== STR.introTitle(M.round, M.rounds)) {
+      const title = M.deciding ? STR.introDeciding : STR.introTitle(M.round, M.rounds);
+      if (banner?.kind !== 'intro' || banner.title !== title) {
         banner = {
           kind: 'intro',
           key: ++this.seq,
-          title: STR.introTitle(M.round, M.rounds),
+          title,
           sub: STR.introFirst(labels[M.turnSide]),
-          hint: STR.introHint,
+          hint: STR.introHintFor[this.level],
           side: M.turnSide,
         };
       }
@@ -601,7 +686,10 @@ export class CongklakDriver {
         flashKey: board.flashKey,
         toasts: this.tv.toasts.value,
         bubbles: [this.tv.bubbles[0].value, this.tv.bubbles[1].value],
-        timer: M.phase === 'turn' && M.current !== null ? { side: M.turnSide, deadline: M.deadline } : null,
+        timer:
+          M.phase === 'turn' && M.current !== null
+            ? { side: M.turnSide, deadline: M.deadline, ms: M.turnLen }
+            : null,
         frozenAt: this.clock.paused ? this.clock.now() : null,
         toServer: (t) => this.clock.toServer(t),
       }),
@@ -623,8 +711,13 @@ export class CongklakDriver {
         return V.introView(M.round, M.rounds, team, mySide, this.label(M.turnSide));
       case 'turn': {
         if (M.current === id) {
+          const deadline = this.clock.toServer(M.deadline);
+          if (M.hintsShown) {
+            const hints = holeHints(M.board, M.turnSide, this.rules.burn);
+            return V.turnView(hints, deadline, M.extra, team, 0);
+          }
           const holes = validHoles(M.board, M.turnSide).map((pos) => ({ pos, seeds: M.board[pos]! }));
-          return V.turnView(holes, this.clock.toServer(M.deadline), M.extra, team);
+          return V.turnView(holes, deadline, M.extra, team, M.peeksLeft[M.turnSide]);
         }
         const cur = M.current;
         return V.watchView(

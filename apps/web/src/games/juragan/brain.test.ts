@@ -1,10 +1,12 @@
 import type { PlayerInfo } from '@hoorah/protocol';
 import { lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
 import {
   actDelay,
   type BoardView,
   chooseRenovate,
+  chooseSiasat,
   dangerAhead,
   groupEffect,
   jailChoice,
@@ -16,7 +18,15 @@ import {
   takeoverScore,
   visitsAhead,
 } from './brain';
-import { emptyTiles, type PlayerState, type TileState } from './logic';
+import {
+  emptyTiles,
+  JuraganLogic,
+  type PlayerState,
+  rng,
+  rulesFor,
+  type SiasatPlay,
+  type TileState,
+} from './logic';
 
 const human = (id: number): PlayerInfo => ({
   id,
@@ -38,6 +48,7 @@ function player(id: number, cash: number, pos = 0): PlayerState {
     jailed: false,
     bankrupt: false,
     bankruptOrder: 0,
+    hand: [],
     stats: {
       rentCollected: 0,
       rentPaid: 0,
@@ -273,4 +284,179 @@ describe('pace', () => {
     }
     expect(actDelay('buy', 0.95, false, () => 0.5)).toBeLessThan(actDelay('buy', 0.05, false, () => 0.5));
   });
+});
+
+describe('Seru and Gila: the sneakier computer', () => {
+  it('saves for the Musim Ramai rents still to come', () => {
+    const tiles = emptyTiles();
+    tiles[23] = { owner: 2, level: 4 };
+    const me = player(-1, 1000, 20);
+    const calm: BoardView = { players: [me], tiles };
+    const season: BoardView = { players: [me], tiles, rentMult: 2 };
+    expect(dangerAhead(season, me)).toBe(dangerAhead(calm, me) * 2);
+    expect(reserveFor(season, me, SHARP)).toBeGreaterThan(reserveFor(calm, me, SHARP));
+  });
+
+  it('blocks the leader island as eagerly as completing its own', () => {
+    const tiles = emptyTiles();
+    tiles[16] = { owner: 2, level: 1 };
+    tiles[13] = { owner: 2, level: 4 };
+    tiles[14] = { owner: 2, level: 4 };
+    const me = player(-1, 1000, 5);
+    const rival = player(2, 3000);
+    const view: BoardView = { players: [me, rival], tiles, roundsLeft: 8 };
+    expect(groupEffect(view, me, 17)).toBe('block');
+    expect(shouldBuy(view, me, 17, SHARP, sure)).toBe(false);
+    expect(shouldBuy({ ...view, hunt: true }, me, 17, SHARP, sure)).toBe(true);
+  });
+
+  it('values breaking the leader more when hunting', () => {
+    const tiles = emptyTiles();
+    for (const i of [19, 21, 23]) tiles[i] = { owner: 2, level: 2 };
+    const me = player(-1, 4000, 21);
+    const rival = player(2, 5000);
+    const view: BoardView = { players: [me, rival], tiles, roundsLeft: 6 };
+    expect(takeoverScore({ ...view, hunt: true }, me, 21, SHARP)).toBeGreaterThan(
+      takeoverScore(view, me, 21, SHARP),
+    );
+  });
+
+  it('prices takeovers with the level multiple', () => {
+    const tiles = emptyTiles();
+    tiles[4] = { owner: 2, level: 1 };
+    const me = player(-1, 260, 4);
+    const view: BoardView = { players: [me, player(2, 1500)], tiles };
+    expect(shouldTakeover(view, me, 4, GENTLE, () => 0.99)).toBe(false);
+    expect(takeoverScore({ ...view, takeoverMult: 1.75 }, me, 4, SHARP)).toBeGreaterThan(
+      takeoverScore(view, me, 4, SHARP),
+    );
+  });
+
+  it('keeps its Kartu Siasat for the right moment', () => {
+    const tiles = emptyTiles();
+    const me = player(-1, 1500, 0);
+    const rival = player(2, 1500);
+    const view: BoardView = { players: [me, rival], tiles, roundsLeft: 8, hunt: true };
+    expect(chooseSiasat(view, me, [], SHARP, sure)).toBeNull();
+    // A cheap board: the party is not worth it yet.
+    tiles[1] = { owner: -1, level: 1 };
+    const pesta: SiasatPlay = { card: 'pesta', target: null, tile: null, amount: 20 };
+    expect(chooseSiasat(view, me, [pesta], SHARP, sure)).toBeNull();
+    // The end is near: use it.
+    expect(chooseSiasat({ ...view, roundsLeft: 1 }, me, [pesta], SHARP, sure)).toBe('pesta');
+  });
+
+  it('audits a rich leader and seals the steep rent within reach', () => {
+    const tiles = emptyTiles();
+    tiles[23] = { owner: 2, level: 4 };
+    const me = player(-1, 800, 20);
+    const rival = player(2, 3000);
+    const view: BoardView = { players: [me, rival], tiles, roundsLeft: 8, hunt: true };
+    const audit: SiasatPlay = { card: 'audit', target: 2, tile: null, amount: 450 };
+    expect(chooseSiasat(view, me, [audit], SHARP, sure)).toBe('audit');
+    const segel: SiasatPlay = { card: 'segel', target: 2, tile: 23, amount: 1080 };
+    expect(chooseSiasat(view, me, [segel], SHARP, sure)).toBe('segel');
+    // Far behind the sealed city (it can't be reached this roll) and nobody leading: hold it.
+    const far = player(-1, 800, 2);
+    expect(
+      chooseSiasat({ ...view, hunt: false, players: [far, rival] }, far, [segel], SHARP, sure),
+    ).toBeNull();
+  });
+
+  it('pays a doubled Tilang fine only with cash to spare', () => {
+    const tiles = emptyTiles();
+    const me = player(-1, 260);
+    expect(jailChoice({ players: [me], tiles }, me, SHARP, sure)).toBe('pay');
+    expect(jailChoice({ players: [me], tiles, fine: 200 }, me, SHARP, sure)).toBe('wait');
+  });
+});
+
+describe('whole games between computer players', () => {
+  /** Three brains play every seat to the end, deciding like the driver does. */
+  function playOut(level: Level, seed: number) {
+    const rnd = rng(seed);
+    const L = new JuraganLogic({
+      roster: [
+        { id: -1, connected: true, cpu: true },
+        { id: -2, connected: true, cpu: true },
+        { id: -3, connected: true, cpu: true },
+      ],
+      rounds: 12,
+      now: 0,
+      seed,
+      level,
+    });
+    let now = 0;
+    let maxHand = 0;
+    let played = 0;
+    for (let guard = 0; guard < 20_000 && L.phase !== 'ended'; guard++) {
+      if (L.deciding) {
+        const me = L.player;
+        const view: BoardView = {
+          players: L.players,
+          tiles: L.tiles,
+          roundsLeft: L.roundsLeft,
+          rentMult: L.rentMultAhead,
+          takeoverMult: L.rules.takeoverMult,
+          hunt: level !== 'santai',
+          fine: L.fine,
+        };
+        const tile = L.offerTile;
+        const skill = 0.7;
+        switch (L.phase) {
+          case 'roll': {
+            const plays = L.playableSiasat(me.id);
+            const card = plays.length ? chooseSiasat(view, me, plays, skill, rnd) : null;
+            if (card && L.play(me.id, card, now)) played++;
+            else L.roll(me.id, now);
+            break;
+          }
+          case 'buy':
+            L.decide(me.id, tile !== null && shouldBuy(view, me, tile, skill, rnd) ? 'buy' : 'skip', now);
+            break;
+          case 'upgrade':
+            L.decide(
+              me.id,
+              tile !== null && shouldUpgrade(view, me, tile, skill, rnd) ? 'upgrade' : 'skip',
+              now,
+            );
+            break;
+          case 'takeover':
+            L.decide(
+              me.id,
+              tile !== null && shouldTakeover(view, me, tile, skill, rnd) ? 'takeover' : 'skip',
+              now,
+            );
+            break;
+          case 'renovate':
+            L.decide(me.id, `renovate-${chooseRenovate(view, L.renovateOptions, skill, rnd)}`, now);
+            break;
+          default:
+            L.decide(me.id, jailChoice(view, me, skill, rnd), now);
+        }
+      } else {
+        now = Math.max(now, L.deadline);
+        L.tick(now);
+      }
+      L.drain();
+      for (const p of L.players) maxHand = Math.max(maxHand, p.hand.length);
+    }
+    return { L, maxHand, played };
+  }
+
+  for (const level of ['santai', 'seru', 'gila'] as const) {
+    it(`finishes on ${level} with hands within the limit`, () => {
+      let total = 0;
+      for (const seed of [3, 11, 29]) {
+        const { L, maxHand, played } = playOut(level, seed);
+        expect(L.phase).toBe('ended');
+        expect(maxHand).toBeLessThanOrEqual(rulesFor(level).hand);
+        for (const p of L.players) expect(p.cash).toBeGreaterThanOrEqual(0);
+        total += played;
+      }
+      // The computer uses its cards on Seru and Gila; Santai has none.
+      if (level === 'santai') expect(total).toBe(0);
+      else expect(total).toBeGreaterThan(0);
+    });
+  }
 });

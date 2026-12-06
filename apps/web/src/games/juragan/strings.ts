@@ -1,6 +1,9 @@
 /** Every text Juragan Nusantara shows to players (main screen and phones). Bahasa Indonesia. */
+
+import type { Level } from '../common/level';
 import type { CityKey, CornerKind, GroupId, TaxKind, TransportKind } from './board';
 import type { CardId } from './cards';
+import type { SiasatId } from './siasat';
 
 /** Money is kept in thousands of rupiah. 860 -> "Rp 860 rb", 1250 -> "Rp 1,25 jt". */
 export function rp(v: number): string {
@@ -125,6 +128,61 @@ export const CARD_TEXT: Record<CardId, CardText> = {
   },
 };
 
+export interface SiasatText {
+  /** Full name on the phone and the main screen. */
+  name: string;
+  /** Short name for the hand list on the phone. */
+  short: string;
+  /** What the card does, as the phone explains it. */
+  body: string;
+}
+
+/** Kartu Siasat (secret cards, Seru and Gila). */
+export const SIASAT_TEXT: Record<SiasatId, SiasatText> = {
+  asuransi: {
+    name: 'Asuransi',
+    short: 'Asuransi',
+    body: 'Otomatis: sewa Rp 100 rb ke atas yang kamu bayar berikutnya dipotong separuh.',
+  },
+  pengacara: {
+    name: 'Pengacara',
+    short: 'Pengacara',
+    body: 'Otomatis: rebutan berikutnya atas kotamu ditolak. Perebut tidak jadi membayar.',
+  },
+  kenalan: {
+    name: 'Kenalan Polisi',
+    short: 'Kenalan',
+    body: 'Otomatis: lolos dari Pos Tilang satu kali.',
+  },
+  pesta: {
+    name: 'Pesta Rakyat',
+    short: 'Pesta',
+    body: 'Pakai sebelum lempar dadu: sewa semua milikmu ×2 sampai giliranmu lagi.',
+  },
+  segel: {
+    name: 'Segel Satpol PP',
+    short: 'Segel',
+    body: 'Pakai sebelum lempar dadu: kota tersewa mahal lawan terkaya tanpa sewa sampai giliranmu lagi.',
+  },
+  audit: {
+    name: 'Audit Pajak',
+    short: 'Audit',
+    body: 'Pakai sebelum lempar dadu: lawan terkaya membayar 15% saldonya ke bank.',
+  },
+};
+
+/** "1,5" or "2": a rent factor as players read it. */
+export function multText(m: number): string {
+  return String(Math.round(m * 100) / 100).replace('.', ',');
+}
+
+/** What the chosen level adds, under the intro title on the main screen. */
+export const LEVEL_INTRO: Record<Level, string> = {
+  santai: 'Beli kota, upgrade bangunannya, rebut kota lawan!',
+  seru: 'Kartu siasat rahasia di HP, sewa naik di putaran akhir!',
+  gila: 'Siasat lebih kejam, sewa ×2 di putaran terakhir, denda dobel!',
+};
+
 export const STR = {
   noShell: 'Buka Juragan Nusantara dari layar utama Kacawbalaw.',
   /** Player names of the offline demo (`?demo=N`, layout and performance tests). */
@@ -143,6 +201,12 @@ export const STR = {
   roundOf: (n: number, of: number) => `${n}/${of}`,
   lastRound: 'PUTARAN TERAKHIR!',
   lastRoundSub: 'Kesempatan terakhir jadi yang terkaya',
+  lastRoundSubMult: (m: number) => `Sewa ×${multText(m)}! Kesempatan terakhir jadi yang terkaya`,
+  lastRoundGap: (leader: string, gap: string) => `${leader} memimpin ${gap}`,
+  seasonTitle: 'MUSIM RAMAI!',
+  seasonSub: (m: number) => `Sewa ×${multText(m)} sampai akhir permainan`,
+  rentChip: (m: number) => `Sewa ×${multText(m)}`,
+  secretBadge: (n: number) => `${n} SIASAT`,
   roundsUp: 'Putaran selesai!',
   turnEyebrow: 'GILIRAN',
   cash: 'Saldo',
@@ -167,12 +231,12 @@ export const STR = {
   doublesSub: 'Lempar lagi',
 
   intro: 'JURAGAN NUSANTARA',
-  introSub: 'Beli kota, upgrade bangunannya, rebut kota lawan!',
   introFirst: (name: string, rounds: number) => `${rounds} putaran · ${name} jalan duluan`,
 
   finaleTitle: (name: string) => `${name} JADI JURAGAN!`,
   finaleSub: (worth: string) => `Total kekayaan ${worth}`,
   finaleLast: 'Satu-satunya yang bertahan',
+  finaleClose: (worth: string, gap: string) => `Total kekayaan ${worth}, menang tipis ${gap}!`,
 
   /* ---------------------------------------------------------------- tile card */
   cardPrice: 'Harga',
@@ -182,6 +246,9 @@ export const STR = {
   cardUpgrade: (level: string) => `Upgrade ke ${level}`,
   cardTakeover: 'Harga rebut',
   cardHotelSafe: 'Hotel tidak bisa direbut',
+  cardSealed: 'Disegel: tanpa sewa',
+  cardParty: 'Pesta Rakyat: sewa ×2',
+  cardSeason: (m: number) => `Musim ramai: sewa ×${multText(m)}`,
   cardOwner: 'Pemilik',
   cardNoOwner: 'Belum dimiliki',
   cardForSale: 'DIJUAL',
@@ -195,8 +262,10 @@ export const STR = {
   cardTax: 'Pajak',
   cardKabar: 'Kartu kejadian',
   noteStart: 'Lewat atau berhenti di sini: terima gaji Rp 200 rb. Berhenti pas di sini: bonus Rp 100 rb.',
-  noteTilang: 'Yang kena razia menunggu di kotak. Bayar denda Rp 50 rb, atau diam satu giliran.',
+  noteTilang: (fine: string) =>
+    `Yang kena razia menunggu di kotak. Bayar denda ${fine}, atau diam satu giliran.`,
   noteRehat: 'Istirahat sejenak sambil ngopi. Tidak terjadi apa-apa.',
+  noteRehatSiasat: 'Ngopi sambil dengar gosip: dapat satu kartu siasat rahasia.',
   noteRazia: 'Langsung ke Pos Tilang, tanpa gajian.',
   noteKabar: 'Ambil satu kartu kejadian: bisa untung, bisa buntung, bisa jalan-jalan.',
   noteTaxUsaha: 'Bayar Rp 100 rb ke bank.',
@@ -222,6 +291,19 @@ export const STR = {
   toastBankrupt: (name: string) => `${name} bangkrut!`,
   toastCantBuy: (place: string) => `Uang tidak cukup untuk ${place}`,
   toastCardPay: (from: string, to: string) => `${from} bayar ke ${to}`,
+  toastSiasatGet: (name: string) => `${name} dapat kartu siasat rahasia`,
+  toastSiasatFull: (name: string) => `Kartu siasat ${name} sudah penuh`,
+  toastAsuransi: (name: string) => `Asuransi ${name}: sewa dipotong separuh!`,
+  toastPengacara: (owner: string, place: string) => `Pengacara ${owner} menolak rebutan ${place}!`,
+  toastKenalan: (name: string) => `${name} lolos tilang berkat kenalan!`,
+  toastNearMiss: (name: string, place: string) => `Nyaris! ${name} lolos dari sewa ${place}`,
+  toastStreak: (name: string, n: number) => `${name} panen sewa ${n}× beruntun!`,
+  toastCloseCall: (name: string) => `Selamat tipis! Sisa uang ${name}`,
+  siasatRevealTitle: (card: string) => `SIASAT: ${card.toUpperCase()}`,
+  siasatPesta: (name: string) => `${name} menggelar pesta. Sewa semua miliknya ×2 sampai gilirannya lagi.`,
+  siasatSegel: (name: string, place: string, owner: string) =>
+    `${place} milik ${owner} disegel. Tanpa sewa sampai giliran ${name} lagi.`,
+  siasatAudit: (target: string, amount: string) => `${target} diaudit dan membayar ${amount} ke bank.`,
 
   /* ---------------------------------------------------------------- phone */
   phoneIntroEyebrow: 'JURAGAN NUSANTARA',
@@ -233,6 +315,33 @@ export const STR = {
   phoneRollTitle: 'Lempar dadu',
   phoneRollLabel: 'LEMPAR DADU',
   phoneRollHint: (cash: string, place: string) => `Saldo ${cash} · di ${place}`,
+  phoneLastLead: (gap: string) => `Putaran terakhir! Kamu memimpin ${gap}`,
+  phoneLastBehind: (gap: string) => `Putaran terakhir! Kejar ${gap} lagi`,
+  phoneSiasatTitle: 'Pasang siasat atau lempar?',
+  phoneSiasatHint: 'Pilih kartu lalu PAKAI. Waktu habis: dadu dilempar.',
+  phoneSiasatHintAuto: (cards: string) => `Pilih kartu lalu PAKAI. Siaga otomatis: ${cards}.`,
+  phoneSiasatUse: 'PAKAI KARTU',
+  phoneSiasatPesta: (rent: string) => `Sewa ×2 sampai giliranmu lagi · sewamu kini ${rent}`,
+  phoneSiasatSegel: (place: string, owner: string, rent: string) =>
+    `Segel ${place} milik ${owner} · sewa ${rent} hilang`,
+  phoneSiasatAudit: (owner: string, amount: string) => `${owner} bayar ${amount} ke bank`,
+  phoneSiasatEyebrow: 'KARTU SIASAT RAHASIA',
+  phoneSiasatSecret: 'Rahasia! Lawan hanya tahu jumlah kartumu.',
+  phoneSiasatFull: 'Kartu siasatmu sudah penuh. Kartu baru lewat.',
+  phoneSealedTitle: 'Kotamu disegel!',
+  phoneSealed: (name: string, place: string) =>
+    `${name} menyegel ${place}. Tanpa sewa sampai giliran ${name} lagi.`,
+  phoneAuditTitle: 'Kena audit pajak!',
+  phoneAudit: (name: string, amount: string) => `Siasat ${name}: kamu membayar ${amount} ke bank.`,
+  phoneSavedTitle: 'Siasatmu bekerja!',
+  phoneAsuransi: (amount: string) => `Asuransi memotong sewa ${amount}.`,
+  phonePengacara: (place: string) => `Pengacara menolak rebutan ${place}.`,
+  phoneKenalan: 'Kenalan polisi meloloskanmu dari tilang.',
+  phoneBlockedTitle: 'Rebutan ditolak!',
+  phoneBlocked: (owner: string, place: string) =>
+    `Pengacara ${owner} menolak. ${place} tetap miliknya, uangmu utuh.`,
+  mySiasat: 'Siasatmu',
+  siasatNone: 'Kosong',
   phoneRolledEyebrow: 'DADU',
   phoneRolling: 'Dadu bergulir…',
   phoneRolled: (a: number, b: number) => `${a} + ${b} = ${a + b}`,

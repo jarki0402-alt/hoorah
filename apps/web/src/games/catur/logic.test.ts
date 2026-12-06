@@ -1,12 +1,18 @@
 import { lookAt } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
+import type { Level } from '../common/level';
+import { parseFen } from './chess';
 import {
   type CaturEvent,
   CaturMatch,
+  ENDGAME_MIN_PLIES,
+  HURRY_S,
   INTRO_MS,
   incrementFor,
   OVER_MS,
+  pieceMaterial,
   rankings,
+  rulesFor,
   VOTE_MS,
   VOTE_SETTLE_MS,
 } from './logic';
@@ -14,8 +20,9 @@ import { boardView } from './views';
 
 const T0 = 1_000_000;
 
-function duel(opts: { fen?: string; minutes?: number; seed?: number } = {}) {
+function duel(opts: { fen?: string; minutes?: number; seed?: number; level?: Level } = {}) {
   const m = new CaturMatch({
+    ...(opts.level ? { level: opts.level } : {}),
     seed: opts.seed ?? 7,
     now: T0,
     minutes: opts.minutes ?? 3,
@@ -123,7 +130,10 @@ describe('duel', () => {
     expect(m.timeLeft('w', t + 15_000)).toBe(172_000);
     // Black never moves.
     const low = m.tick(t + 10_000 + 170_500);
-    expect(low).toEqual([{ type: 'low', color: 'b', seconds: 10 }]);
+    expect(low).toEqual([
+      { type: 'low', color: 'b', seconds: 10 },
+      { type: 'hurry', color: 'b' },
+    ]);
     expect(m.tick(t + 10_000 + 170_700)).toEqual([]);
     const ev = m.tick(t + 10_000 + 180_000);
     expect(types(ev)).toEqual(['over']);
@@ -397,5 +407,92 @@ describe('computer seats', () => {
       d.m.autoMove(mv, [], d.t + 100 * (i + 1));
     });
     expect(d.m.timesSeen(d.m.pos)).toBe(2);
+  });
+});
+
+describe('levels', () => {
+  it('maps each level to its clock and vote rules', () => {
+    expect(rulesFor('santai', 3)).toEqual({ timed: false, increment: 0, voteMs: 30_000, suddenDeath: false });
+    expect(rulesFor('seru', 3)).toEqual({
+      timed: true,
+      increment: 2000,
+      voteMs: VOTE_MS,
+      suddenDeath: false,
+    });
+    expect(rulesFor('seru', 10).increment).toBe(5000);
+    expect(rulesFor('gila', 3)).toEqual({ timed: true, increment: 1000, voteMs: 12_000, suddenDeath: true });
+    expect(rulesFor('gila', 10).increment).toBe(3000);
+    // Missing level plays as Seru.
+    expect(duel().m.level).toBe('seru');
+  });
+
+  it('Santai plays without a clock: nobody loses on time', () => {
+    const { m, white, black, t } = duel({ level: 'santai' });
+    expect(m.timed).toBe(false);
+    m.submit(white, 'e2e4', t + 10_000);
+    expect(m.clock.w).toBe(180_000);
+    const later = t + 3_600_000;
+    expect(m.tick(later)).toEqual([]);
+    expect(m.phase).toBe('play');
+    expect(m.timeLeft('b', later)).toBe(180_000);
+    expect(types(m.submit(black, 'e7e5', later))).toEqual(['move']);
+    // The phone gets no clock.
+    const view = boardView(m, white, () => 'x');
+    expect(view.kind === 'chess' && view.clock).toBeUndefined();
+  });
+
+  it('Gila gives a smaller increment', () => {
+    const { m, white, t } = duel({ level: 'gila' });
+    m.submit(white, 'e2e4', t + 10_000);
+    expect(m.clock.w).toBe(180_000 - 10_000 + 1000);
+  });
+
+  it('calls the hurry once per colour, only with time to spare at the start', () => {
+    const { m, white, t } = duel({ minutes: 3 });
+    m.submit(white, 'e2e4', t + 1000);
+    const at = t + 1000 + 180_000 - HURRY_S * 1000 + 1;
+    expect(m.tick(at)).toEqual([{ type: 'hurry', color: 'b' }]);
+    expect(m.tick(at + 500)).toEqual([]);
+    // A one-minute game is in a hurry from the start: no call.
+    const short = duel({ minutes: 1 });
+    expect(short.m.tick(short.t + 40_000)).toEqual([]);
+  });
+
+  it('team votes take as long as the level says', () => {
+    for (const [level, ms] of [
+      ['santai', 30_000],
+      ['gila', 12_000],
+    ] as const) {
+      const m = new CaturMatch({
+        seed: 3,
+        now: T0,
+        minutes: 3,
+        level,
+        players: [1, 2, 3, 4].map((id) => ({ id, connected: true })),
+      });
+      m.tick(T0 + INTRO_MS);
+      expect(m.voteUntil).toBe(T0 + INTRO_MS + ms);
+    }
+  });
+
+  it('announces the final stage; Gila stops the increment there', () => {
+    // Kings, rooks and pawns: 10 points of pieces, well under the threshold.
+    const fen = 'r3k3/pppp4/8/8/8/8/PPPP4/R3K3 w - - 0 1';
+    expect(pieceMaterial(parseFen(fen))).toBe(10);
+    for (const level of ['seru', 'gila'] as const) {
+      const { m, white, black, t } = duel({ fen, level });
+      const plies = 'a2a3 a7a6 a3a4 a6a5 b2b3 b7b6 b3b4 b6b5 c2c3 c7c6 c3c4 c6c5 d2d3 d7d6 d3d4 d6d5'.split(
+        ' ',
+      );
+      expect(plies.length).toBe(ENDGAME_MIN_PLIES);
+      const all: CaturEvent[] = [];
+      plies.forEach((text, i) => {
+        all.push(...m.submit(i % 2 === 0 ? white : black, text, t + 100 * (i + 1)));
+      });
+      const end = all.filter((e) => e.type === 'endgame');
+      expect(end).toEqual([{ type: 'endgame', suddenDeath: level === 'gila' }]);
+      expect(m.endgame).toBe(true);
+      expect(m.increment).toBe(level === 'gila' ? 0 : 2000);
+    }
   });
 });
