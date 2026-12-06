@@ -13,7 +13,7 @@ import { celebrate } from '../../shared/confetti';
 import { showEffect } from './effects';
 import type { Hud } from './hud';
 import { hudOf } from './hudstate';
-import type { Phase } from './logic';
+import { type Phase, warnaConfig } from './logic';
 import {
   applyMirror,
   castLook,
@@ -52,6 +52,8 @@ export class WarnaReplica {
   /** Highest effect event already played, null before the first packet of a Host session. */
   private eventSeen: number | null = null;
   private epoch = -1;
+  /** Seconds a fall adds at the Host's difficulty (for the fall's float). */
+  private fallPenaltyS = 0;
   private lastHud = Number.NEGATIVE_INFINITY;
   private localPaused = false;
   private hostHeld = false;
@@ -117,6 +119,7 @@ export class WarnaReplica {
       this.epoch = s.epoch;
       this.eventSeen = null;
     }
+    this.fallPenaltyS = warnaConfig(s.difficulty).fallPenaltyS;
     const st = s.stage;
     if (st) {
       const key = worldKeyOf(s.epoch, st);
@@ -159,7 +162,7 @@ export class WarnaReplica {
     if (e.type === 'gem' && !w.gems[e.gem]) return;
     if (e.type === 'ping') w.chars[e.key]!.pingAt = w.t;
     if (e.type === 'respawn') this.poseNow();
-    showEffect(this.scene, this.hud, w, e);
+    showEffect(this.scene, this.hud, w, e, this.fallPenaltyS);
   }
 
   /** Poses the World at the playback point right away (a respawn ring belongs where it lands). */
@@ -213,6 +216,9 @@ export class WarnaReplica {
         limited: a.limited,
         host: a.host,
         playT: clocks.playT,
+        difficulty: a.difficulty,
+        penalty: a.penalty,
+        streak: a.streak,
         nextLeft: clocks.nextLeft,
         tip: a.tip,
         hint: playing && a.hint && w ? hintAt(a.hint, w) : null,

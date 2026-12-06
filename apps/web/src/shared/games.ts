@@ -952,6 +952,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'aksi',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     wave: 3,
     badge: 'BARU',
@@ -966,6 +967,7 @@ export const GAMES: Record<GameId, GameInfo> = {
       'Tiap warna punya simbol, jadi tetap jelas bagi yang buta warna.',
       'Main sendiri: kamu memegang dua karakter, tekan TUKAR untuk pindah.',
       'Macet? Tekan ULANG bersama untuk mengulang level.',
+      'Seru dan Gila: jatuh menambah detik, ada permata gaib yang letaknya hanya dibisikkan ke HP teman.',
     ],
   },
   hantu: {

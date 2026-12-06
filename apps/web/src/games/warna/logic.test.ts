@@ -1,25 +1,30 @@
 import { lookOfFruit } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
-import { biomeOf, LEVELS } from './levels';
+import { biomeOf, Cell, COLS, LEVELS } from './levels';
 import {
   CLEAR_S,
   HINT_IDLE_S,
   INTRO_S,
   isOpen,
+  NEAR_S,
   NEXT_S,
   needsPass,
+  PAR_WARN_S,
   type Person,
+  parOf,
   resumeLevel,
   SKIP_AFTER_S,
   scoreStage,
   secondLook,
   votesNeeded,
   WarnaMatch,
+  warnaConfig,
   worldNeedsPass,
   worldStars,
+  zoneOf,
 } from './logic';
 import { buildResult, pickAwards } from './results';
-import { TUNE } from './world';
+import { hiddenGems, TUNE } from './world';
 
 const P = (id: number, connected = true): Person => ({
   id,
@@ -276,5 +281,157 @@ describe('looks', () => {
     for (const look of [lookOfFruit('semangka'), lookOfFruit('nanas'), { c: 'opa' as const }, undefined]) {
       expect(secondLook(look).c).not.toBe(look?.c);
     }
+  });
+});
+
+describe('difficulty (PRD 6.6)', () => {
+  /** A stage with at least one gem of slot A and one of slot B, played by `people`. */
+  function gemStage(
+    difficulty: 'santai' | 'seru' | 'gila',
+    people: Person[],
+    extra: (l: (typeof LEVELS)[number]) => boolean = () => true,
+  ): WarnaMatch {
+    const lv = LEVELS.find(
+      (l) =>
+        l.biome === 'hutan' &&
+        l.gems.some((g) => g.slot === 0) &&
+        l.gems.some((g) => g.slot === 1) &&
+        extra(l),
+    )!;
+    const all = Object.fromEntries(LEVELS.map((l) => [l.id, 3]));
+    const m = new WarnaMatch(all, false, difficulty);
+    m.setPeople(people);
+    m.pickWorld('hutan');
+    m.toLevels();
+    expect(m.pickLevel(lv.id)).toBe(true);
+    m.start();
+    play(m, INTRO_S + 0.05);
+    expect(m.phase).toBe('play');
+    return m;
+  }
+
+  it('keeps Santai as the original game and makes Seru and Gila harder', () => {
+    const s = warnaConfig('santai');
+    expect([s.fallPenaltyS, s.parScale, s.hints, s.assistDeaths, s.hiddenPerSlot, s.skipAfterS]).toEqual([
+      0,
+      1,
+      'free',
+      TUNE.assistDeaths,
+      0,
+      SKIP_AFTER_S,
+    ]);
+    const seru = warnaConfig('seru');
+    const gila = warnaConfig('gila');
+    expect(seru.fallPenaltyS).toBeGreaterThan(0);
+    expect(gila.fallPenaltyS).toBeGreaterThan(seru.fallPenaltyS);
+    expect(gila.parScale).toBeLessThan(1);
+    expect(seru.hints).toBe('cost');
+    expect(gila.hints).toBe('off');
+    expect(gila.assistDeaths).toBe(0);
+    expect(gila.hiddenPerSlot).toBeGreaterThan(seru.hiddenPerSlot);
+  });
+
+  it('scores a hint as one star less, never below one, and flags a near miss honestly', () => {
+    const lv = LEVELS[0]!;
+    expect(scoreStage(lv, lv.par - 1, 3, 3, { hinted: true }).stars).toBe(2);
+    expect(scoreStage(lv, lv.par + 60, 0, 3, { hinted: true }).stars).toBe(1);
+    const near = scoreStage(lv, lv.par + NEAR_S - 0.5, 3, 3);
+    expect(near.starTime).toBe(false);
+    expect(near.near).toBe(true);
+    expect(scoreStage(lv, lv.par + NEAR_S + 1, 3, 3).near).toBe(false);
+    expect(scoreStage(lv, lv.par - 1, 3, 3).near).toBe(false);
+    // Gila's tighter time star.
+    expect(parOf(lv, warnaConfig('gila'))).toBeLessThan(lv.par);
+  });
+
+  it('hides the last gems of every colour and shows them to a character of that colour nearby', () => {
+    const row = (x: number, slot: 0 | 1) => ({ x, y: 0, slot });
+    const list = [row(2, 0), row(10, 1), row(20, 0), row(5, 1), row(15, 0)];
+    // Farthest per colour from the start; the gem right next to it never hides.
+    expect([...hiddenGems(list, 1, [{ x: 0, y: 0 }])].sort()).toEqual([1, 2]);
+    expect([...hiddenGems(list, 2, [{ x: 0, y: 0 }])].sort()).toEqual([1, 2, 3, 4]);
+    expect(hiddenGems(list, 0, [{ x: 0, y: 0 }]).size).toBe(0);
+    const m = gemStage('seru', [P(1), P(2)]);
+    const w = m.sim!;
+    const hidden = w.gems.filter((g) => g.hidden);
+    expect(hidden.length).toBeGreaterThanOrEqual(2);
+    const g = hidden.find((x) => x.slot === 0)!;
+    const c = w.chars.find((x) => x.slot === 0)!;
+    c.x = g.x + 0.12;
+    c.y = g.y + 0.05;
+    c.vx = 0;
+    c.vy = 0;
+    play(m, 0.05);
+    expect(g.hidden).toBe(false);
+    expect(gemStage('santai', [P(1), P(2)]).sim!.gems.every((x) => !x.hidden)).toBe(true);
+  });
+
+  it("whispers a hidden gem only to a teammate's phone (a lone player hears all)", () => {
+    const m = gemStage('seru', [P(1), P(2)]);
+    const w = m.sim!;
+    const ownerOf = (slot: number) => w.chars.find((c) => c.slot === slot)!.owner;
+    const toB = m.whispers(ownerOf(1));
+    const toA = m.whispers(ownerOf(0));
+    expect(toB.length).toBeGreaterThan(0);
+    expect(toB.every((x) => x.slot === 0)).toBe(true);
+    expect(toA.every((x) => x.slot === 1)).toBe(true);
+    const solo = gemStage('gila', [P(1)]);
+    const slots = new Set(solo.whispers(1).map((x) => x.slot));
+    expect(slots.has(0) && slots.has(1)).toBe(true);
+    expect(zoneOf(1, 1)).toEqual({ h: 'kiri', v: 'atas' });
+    expect(zoneOf(30, 16)).toEqual({ h: 'kanan', v: 'bawah' });
+  });
+
+  it('adds seconds for every fall and warns before the time star runs out', () => {
+    const m = gemStage('seru', [P(1), P(2)], (l) =>
+      l.cells.some((c, i) => c === Cell.Pool && l.meta[i] === 1),
+    );
+    const w = m.sim!;
+    const lv = w.level;
+    const c = w.chars[0]!;
+    const enemy = lv.cells.findIndex(
+      (cell, i) => cell === Cell.Pool && (lv.meta[i] ?? 0) % w.colors !== c.slot,
+    );
+    expect(enemy).toBeGreaterThanOrEqual(0);
+    c.x = (enemy % COLS) + (1 - TUNE.charW) / 2;
+    c.y = Math.floor(enemy / COLS) - TUNE.charH + 0.4;
+    c.vy = 2;
+    play(m, 0.3);
+    expect(m.penalty).toBe(warnaConfig('seru').fallPenaltyS);
+    expect(m.clockT).toBeCloseTo(m.playT + m.penalty, 5);
+    m.drainEvents();
+    m.playT = m.par - PAR_WARN_S - m.penalty + 0.5;
+    play(m, 0.1);
+    expect(m.parLeft()).not.toBeNull();
+    expect(m.drainEvents().some((e) => e.type === 'parWarn')).toBe(true);
+  });
+
+  it('Gila has no hints and waits longer before a skip; Seru charges a star for one', () => {
+    const gila = gemStage('gila', [P(1), P(2)]);
+    expect(gila.hintsOn()).toBe(false);
+    gila.hint(1);
+    expect(gila.hintLevel).toBe(0);
+    gila.playT = SKIP_AFTER_S + 1;
+    expect(gila.canSkip()).toBe(false);
+    gila.playT = warnaConfig('gila').skipAfterS;
+    expect(gila.canSkip()).toBe(true);
+    const seru = gemStage('seru', [P(1), P(2)]);
+    seru.hint(1);
+    expect(seru.hinted).toBe(true);
+    toDoors(seru);
+    play(seru, 1);
+    expect(seru.phase).toBe('clear');
+    expect(seru.lastScore()?.hinted).toBe(true);
+    expect(seru.lastScore()!.stars).toBeLessThanOrEqual(2);
+  });
+
+  it('counts 3-star stages in a row', () => {
+    const m = gemStage('santai', [P(1), P(2)]);
+    expect(m.streak()).toBe(0);
+    const three = { ...scoreStage(LEVELS[0]!, 1, 1, 1) };
+    m.scores.push(three, three);
+    expect(m.streak()).toBe(2);
+    m.scores.push({ ...three, stars: 2 });
+    expect(m.streak()).toBe(0);
   });
 });

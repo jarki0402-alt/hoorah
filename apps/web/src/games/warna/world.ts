@@ -147,7 +147,15 @@ export interface Gem {
   slot: Slot;
   taken: boolean;
   by: number;
+  /**
+   * Permata gaib (Seru/Gila): unseen on the main screen until a character of its colour comes
+   * within GEM_REVEAL tiles; one teammate's phone says where it lies.
+   */
+  hidden: boolean;
 }
+
+/** A hidden gem shows itself to a character of its colour this close (tiles, centre to centre). */
+export const GEM_REVEAL = 2.5;
 
 export type WorldEvent =
   | { type: 'jump'; key: number }
@@ -155,6 +163,7 @@ export type WorldEvent =
   | { type: 'die'; key: number; x: number; y: number }
   | { type: 'respawn'; key: number }
   | { type: 'gem'; key: number; gem: number }
+  | { type: 'reveal'; key: number; gem: number }
   | { type: 'checkpoint'; key: number; x: number; y: number }
   | { type: 'plate'; ch: number; on: boolean; x: number; y: number }
   | { type: 'lever'; ch: number; on: boolean; x: number; y: number }
@@ -178,6 +187,37 @@ interface Rect {
 export interface WorldOptions {
   /** One person steering two characters: heavy boxes move with a single pusher. */
   solo: boolean;
+  /** Falls into one pool before a helper plank appears (0 = never). Default TUNE.assistDeaths. */
+  assistDeaths?: number;
+  /** Gems per colour hidden as permata gaib (the ones farthest from the starts). */
+  hiddenPerSlot?: number;
+}
+
+/**
+ * Indexes of the gems hidden as permata gaib: per colour the `perSlot` gems farthest from every
+ * start, never one a character would see from where it starts.
+ */
+export function hiddenGems(
+  gems: readonly Pick<Gem, 'x' | 'y' | 'slot'>[],
+  perSlot: number,
+  spawns: readonly { x: number; y: number }[] = [],
+): Set<number> {
+  const out = new Set<number>();
+  if (perSlot <= 0) return out;
+  const away = (g: Pick<Gem, 'x' | 'y'>) =>
+    spawns.reduce((d, s) => Math.min(d, Math.hypot(g.x - s.x, g.y - s.y)), Number.POSITIVE_INFINITY);
+  const ranked = gems
+    .map((g, i) => ({ i, slot: g.slot, d: away(g) }))
+    .filter((r) => r.d > GEM_REVEAL + 1)
+    .sort((a, b) => b.d - a.d || b.i - a.i);
+  const seen = new Map<number, number>();
+  for (const r of ranked) {
+    const n = seen.get(r.slot) ?? 0;
+    if (n >= perSlot) continue;
+    seen.set(r.slot, n + 1);
+    out.add(r.i);
+  }
+  return out;
 }
 
 function overlap(a0: number, a1: number, b0: number, b1: number): boolean {
@@ -206,6 +246,7 @@ export class World {
   readonly assist = new Set<number>();
   /** Falls per pool run (key: row * COLS + first column). */
   private readonly poolDeaths = new Map<number, number>();
+  private readonly assistDeaths: number;
   t = 0;
   cleared = false;
   private acc = 0;
@@ -219,6 +260,7 @@ export class World {
   constructor(level: Level, specs: readonly CharSpec[], opts: WorldOptions = { solo: false }) {
     this.level = level;
     this.colors = colorCount(specs.length);
+    this.assistDeaths = opts.assistDeaths ?? TUNE.assistDeaths;
     specs.forEach((s, i) => {
       const sp = level.spawns[i % Math.max(1, level.spawns.length)] ?? { x: 2, y: ROWS - 3 };
       // A reused spawn cell is shifted a little so stacked starts are still readable.
@@ -273,7 +315,15 @@ export class World {
     }
     for (const def of level.lifts) this.lifts.push({ def, y: def.yDown, dy: 0, moving: false });
     for (const g of level.gems)
-      this.gems.push({ x: g.x, y: g.y, slot: foldSlot(g.slot, this.colors), taken: false, by: -1 });
+      this.gems.push({
+        x: g.x,
+        y: g.y,
+        slot: foldSlot(g.slot, this.colors),
+        taken: false,
+        by: -1,
+        hidden: false,
+      });
+    for (const i of hiddenGems(this.gems, opts.hiddenPerSlot ?? 0, level.spawns)) this.gems[i]!.hidden = true;
     this.plateOn = level.plates.map(() => false);
     this.leverOn = level.levers.map(() => false);
     this.checkpointLit = level.checkpoints.map(() => false);
@@ -800,7 +850,7 @@ export class World {
     const key = y * COLS + x0;
     const n = (this.poolDeaths.get(key) ?? 0) + 1;
     this.poolDeaths.set(key, n);
-    if (n < TUNE.assistDeaths || this.assist.has(key)) return;
+    if (this.assistDeaths <= 0 || n < this.assistDeaths || this.assist.has(key)) return;
     for (let x = x0; x <= x1; x++) this.assist.add(y * COLS + x);
     this.events.push({ type: 'assist', y, x0, x1 });
   }
@@ -875,6 +925,13 @@ export class World {
       if (c.dead) continue;
       this.gems.forEach((g, i) => {
         if (g.taken || g.slot !== c.slot) return;
+        if (
+          g.hidden &&
+          Math.hypot(c.x + TUNE.charW / 2 - (g.x + 0.5), c.y + TUNE.charH / 2 - (g.y + 0.5)) <= GEM_REVEAL
+        ) {
+          g.hidden = false;
+          this.events.push({ type: 'reveal', key: c.key, gem: i });
+        }
         if (
           overlap(c.x, c.x + TUNE.charW, g.x + 0.05, g.x + 0.95) &&
           overlap(c.y, c.y + TUNE.charH, g.y + 0.05, g.y + 0.95)

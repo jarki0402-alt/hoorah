@@ -73,6 +73,8 @@ export type Overlay =
       stars: StarLine[];
       time: string;
       gems: string;
+      /** Honest notes: near miss, a hint's cost, a 3-star streak. */
+      notes: string[];
       next: string;
     };
 
@@ -297,6 +299,11 @@ function OverlayView({ o }: { o: Overlay }) {
             <span>{o.time}</span>
             {o.gems && <span>{o.gems}</span>}
           </div>
+          {o.notes.map((n) => (
+            <div key={n} class="wa-clear-note">
+              {n}
+            </div>
+          ))}
           <div class="wa-next">{o.next}</div>
         </div>
       </div>

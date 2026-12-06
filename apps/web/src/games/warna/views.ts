@@ -179,7 +179,7 @@ function padView(m: WarnaMatch, me: number, ctx: ViewContext): ControllerView {
     eyebrow = STR.soloEyebrow;
     hint = STR.hintSolo(SLOT_NAME[other]);
   } else buttons.push(PING);
-  buttons.push(hintButton(m.hintPulse()));
+  if (m.hintsOn()) buttons.push(hintButton(m.hintPulse()));
   if (me === ctx.hostId && m.canSkip()) buttons.push(SKIP);
   buttons.push(RESTART);
   const stats = [
@@ -194,8 +194,23 @@ function padView(m: WarnaMatch, me: number, ctx: ViewContext): ControllerView {
       body: m.solo ? STR.voteSoloBody : m.votes.has(me) ? undefined : STR.voteBody,
       tone: 'yellow',
     };
-  } else if (c.dead) alert = { title: STR.alertBack, tone: 'red' };
-  else if (c.inExit) alert = { title: STR.alertDoor, body: STR.alertDoorBody, tone: 'yellow' };
+  } else if (c.dead) {
+    const pen = m.cfg.fallPenaltyS;
+    alert = { title: pen > 0 ? STR.alertBackPenalty(pen) : STR.alertBack, tone: 'red' };
+  } else if (c.inExit) alert = { title: STR.alertDoor, body: STR.alertDoorBody, tone: 'yellow' };
+  else {
+    // Permata gaib: only this phone knows where a teammate's hidden gem lies.
+    const tell = m.whispers(me)[0];
+    if (tell) {
+      const where = STR.zone(tell.zone.h, tell.zone.v);
+      const color = SLOT_NAME[tell.slot];
+      alert = {
+        title: STR.whisperTitle,
+        body: m.solo ? STR.whisperSolo(color, where) : STR.whisperBody(color, where),
+        tone: 'yellow',
+      };
+    }
+  }
   return {
     kind: 'pad',
     mode: 'stick',

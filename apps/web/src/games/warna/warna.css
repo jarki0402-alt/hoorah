@@ -339,6 +339,13 @@
   color: #fff;
 }
 
+.wa-clear-note {
+  margin-top: 6px;
+  font-size: 17px;
+  font-weight: 800;
+  color: #ffe27a;
+}
+
 .wa-next {
   margin-top: 12px;
   font-size: 17px;

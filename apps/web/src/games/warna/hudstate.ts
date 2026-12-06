@@ -3,6 +3,8 @@
  * and a far-away main screen (long-distance play) fills from the published state, so both
  * screens show the same cards, chips and lines.
  */
+
+import type { Level as Difficulty } from '../common/level';
 import type { HudState, LegendRow, Overlay } from './hud';
 import { BIOMES, type BiomeId, biomeOf, Cell, LEVELS, type Level, type Slot } from './levels';
 import {
@@ -11,10 +13,13 @@ import {
   needsPass,
   nextLevelOf,
   nextNeedsPassOf,
+  PAR_WARN_S,
   type Phase,
   type PickStep,
   type Progress,
+  parOf,
   type StageScore,
+  warnaConfig,
   worldNeedsPass,
   worldStars,
 } from './logic';
@@ -23,7 +28,10 @@ import { BIOME_TEXT, formatClock, levelName, levelTip, STR } from './strings';
 import type { World } from './world';
 
 /** What the clear card shows of the last stage. */
-export type ScoreLine = Pick<StageScore, 'time' | 'gems' | 'gemTotal' | 'starGems' | 'starTime' | 'skipped'>;
+export type ScoreLine = Pick<
+  StageScore,
+  'time' | 'gems' | 'gemTotal' | 'starGems' | 'starTime' | 'skipped' | 'penalty' | 'par' | 'hinted' | 'near'
+>;
 
 export interface HudSource {
   phase: Phase;
@@ -39,6 +47,12 @@ export interface HudSource {
   host: string;
   /** Seconds played in this stage. */
   playT: number;
+  /** Santai/Seru/Gila. */
+  difficulty: Difficulty;
+  /** Seconds added for falls in this stage (Seru/Gila). */
+  penalty: number;
+  /** 3-star stages in a row this session. */
+  streak: number;
   /** Seconds before the next level starts by itself (0: it does not). */
   nextLeft: number;
   /** The stage tip still shows. */
@@ -144,10 +158,15 @@ function clearOverlay(src: HudSource): Overlay {
       : [
           { label: STR.starClear, on: true },
           { label: STR.starGems, on: Boolean(s?.starGems) },
-          { label: STR.starTime(formatClock(lv.par)), on: Boolean(s?.starTime) },
+          { label: STR.starTime(formatClock(s?.par ?? lv.par)), on: Boolean(s?.starTime) },
         ],
-    time: skipped ? STR.skippedNote : STR.clearTime(formatClock(s?.time ?? 0)),
+    time: skipped
+      ? STR.skippedNote
+      : s && s.penalty > 0
+        ? STR.clearTimePenalty(formatClock(s.time), Math.round(s.penalty))
+        : STR.clearTime(formatClock(s?.time ?? 0)),
     gems: skipped ? '' : STR.clearGems(s?.gems ?? 0, s?.gemTotal ?? 0),
+    notes: skipped || !s ? [] : clearNotes(s, src.streak),
     next: !choosing
       ? next
         ? STR.nextStage(levelName(next.id))
@@ -160,6 +179,31 @@ function clearOverlay(src: HudSource): Overlay {
           ? STR.passNextHost(src.host)
           : STR.worldDone(src.host),
   };
+}
+
+/** Honest lines under the clear card: a near miss, a hint's cost, a 3-star streak. */
+function clearNotes(s: ScoreLine, streak: number): string[] {
+  const out: string[] = [];
+  if (s.near && !s.starTime)
+    out.push(
+      STR.nearTime(
+        Math.max(0.1, s.time - s.par)
+          .toFixed(1)
+          .replace('.', ','),
+      ),
+    );
+  if (s.hinted) out.push(STR.hintCost);
+  if (streak >= 2) out.push(STR.streak(streak));
+  return out;
+}
+
+/** Seconds left for the time star while it is about to run out (Seru/Gila), else null. */
+export function parLeftOf(
+  src: Pick<HudSource, 'difficulty' | 'level' | 'playT' | 'penalty' | 'phase'>,
+): number | null {
+  if (src.phase !== 'play' || src.difficulty === 'santai') return null;
+  const left = parOf(src.level, warnaConfig(src.difficulty)) - (src.playT + src.penalty);
+  return left > 0 && left <= PAR_WARN_S ? left : null;
 }
 
 export function overlayOf(src: HudSource): Overlay {
@@ -193,15 +237,21 @@ export function hudOf(src: HudSource): HudState {
   if (w) for (let s = 0; s < w.colors; s++) chips.push({ slot: s as Slot, ...w.exitCount(s as Slot) });
   const g = w?.allGems() ?? { taken: 0, total: 0 };
   const hint = hintText(lv, src.hint);
+  const parLeft = parLeftOf(src);
+  const hidden = w ? w.gems.filter((x) => x.hidden && !x.taken).length : 0;
+  const alarm = parLeft !== null ? STR.parSoon(Math.ceil(parLeft)) : '';
   return {
     show: src.phase === 'play' || src.phase === 'clear' || src.phase === 'next',
     stage: STR.worldLevel(BIOME_TEXT[lv.biome].name, lv.number),
     name: levelName(lv.id),
-    timer: formatClock(src.playT),
-    gems: `${STR.hudGems} ${g.taken}/${g.total}`,
+    timer: formatClock(src.playT + src.penalty),
+    gems:
+      hidden > 0
+        ? `${STR.hudGems} ${g.taken}/${g.total} · ${STR.hudHidden(hidden)}`
+        : `${STR.hudGems} ${g.taken}/${g.total}`,
     chips,
-    tip: hint || (playing && src.tip ? levelTip(lv.id) : ''),
-    hint: Boolean(hint),
+    tip: hint || alarm || (playing && src.tip ? levelTip(lv.id) : ''),
+    hint: Boolean(hint || alarm),
     vote: playing && src.vote ? `${STR.voteTitle} ${STR.voteCount(src.vote.count, src.vote.need)}` : '',
     overlay: overlayOf(src),
   };

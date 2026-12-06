@@ -8,6 +8,7 @@ import { lookOfFruit, type PlayerInfo, type RelayedInput } from '@hoorah/protoco
 import type { GameResult, HoorahGame, MusicIntensity } from '@hoorah/sdk';
 import type * as Phaser from 'phaser';
 import { celebrate } from '../../shared/confetti';
+import { levelFrom } from '../common/level';
 import { loadJson, saveJson } from '../common/store';
 import { GameClock } from './clock';
 import { type FxEvent, isFx, showEffect } from './effects';
@@ -69,7 +70,7 @@ export class Driver {
     private readonly phaser: Phaser.Game,
   ) {
     // A free main screen sends `limited: true`; a missing setting keeps every stage open.
-    this.match = new WarnaMatch(loadProgress(), game.settings.limited === true);
+    this.match = new WarnaMatch(loadProgress(), game.settings.limited === true, levelFrom(game.settings));
     this.onPlayers();
   }
 
@@ -302,6 +303,12 @@ export class Driver {
         return;
       case 'stage':
         return;
+      case 'parWarn':
+        // The time star is about to run out: an honest alarm, also on every phone.
+        this.sfx('weker');
+        for (const p of m.cast) this.buzz(p.id, [30, 60, 30]);
+        this.lastHud = Number.NEGATIVE_INFINITY;
+        return;
       case 'hint':
         this.sfx(e.level === 1 ? 'select' : 'reveal');
         this.lastHud = Number.NEGATIVE_INFINITY;
@@ -320,7 +327,7 @@ export class Driver {
 
   /** Plays an effect on this screen and keeps it for far-away screens. */
   private effect(e: FxEvent): void {
-    showEffect(this.scene, this.hud, this.match.sim, e);
+    showEffect(this.scene, this.hud, this.match.sim, e, this.match.cfg.fallPenaltyS);
     if (this.game.mirrored) this.mirror.note(e);
   }
 
@@ -350,6 +357,13 @@ export class Driver {
         this.sfx('ding');
         const c = w.chars[e.key];
         if (c) this.buzz(c.owner, 30);
+        return;
+      }
+      case 'reveal': {
+        this.sfx('reveal', 200);
+        const c = w.chars[e.key];
+        if (c) this.buzz(c.owner, [20, 30, 20]);
+        this.sendViews();
         return;
       }
       case 'checkpoint':
@@ -477,6 +491,9 @@ export class Driver {
       limited: m.limited,
       host: this.nameOf(this.hostId()),
       playT: m.playT,
+      difficulty: m.difficulty,
+      penalty: m.penalty,
+      streak: m.streak(),
       nextLeft: m.nextLeft(),
       tip: this.tipShown(),
       hint: m.currentHint(),
