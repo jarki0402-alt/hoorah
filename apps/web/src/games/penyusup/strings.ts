@@ -1,11 +1,17 @@
 /** Every player-facing string of Penyusup lives here (Indonesian). */
-import type { Mode, Role, Side } from './logic';
+import type { Card, Mode, Role, Side } from './logic';
 import type { Lang } from './words';
 
 export const LANG_NAME: Record<Lang, string> = { id: 'Bahasa Indonesia', en: 'Bahasa Inggris' };
 export const LANG_TAG: Record<Lang, string> = { id: 'ID', en: 'EN' };
 export const MODE_NAME: Record<Mode, string> = { lisan: 'Diucapkan', ketik: 'Ketik' };
 export const ROLE_NAME: Record<Role, string> = { warga: 'Warga', penyusup: 'Penyusup', kosong: 'Si Kosong' };
+export const CARD_NAME: Record<Card, string> = { ganda: 'Suara Ganda', tameng: 'Tameng', intip: 'Intip' };
+export const CARD_DESC: Record<Card, string> = {
+  ganda: 'Suaramu dihitung dua kali di voting ini.',
+  tameng: 'Satu suara untukmu dibatalkan di voting ini.',
+  intip: 'Pilih satu pemain dulu: kamu tahu katanya sama atau beda denganmu.',
+};
 
 export const STR = {
   logo: 'PENYUSUP',
@@ -54,6 +60,7 @@ export const STR = {
   finalChip: 'FINAL · POIN GANDA',
   modeChip: 'MODE',
   voteNo: (n: number, max: number) => `VOTING ${n}/${max}`,
+  levelChip: { santai: 'SANTAI', seru: 'SERU', gila: 'GILA' } as Record<'santai' | 'seru' | 'gila', string>,
   footer: (n: number, lang: string) => `${n} pemain · kata: ${lang}`,
 
   /* Deal */
@@ -61,6 +68,8 @@ export const STR = {
   dealTitle: 'TAHAN KARTU DI HP',
   dealBody: 'Kata hanya terlihat selama kartu ditahan. Jangan sampai teman mengintip!',
   dealReady: (done: number, of: number) => `${done} dari ${of} sudah melihat`,
+  dealPace: (s: number) => `Waktu petunjuk ronde ini: ${s} detik`,
+  dealFinal: (votes: number) => `RONDE FINAL · POIN GANDA · HANYA ${votes} KALI VOTING`,
 
   /* Clue */
   turnEyebrow: 'GILIRAN',
@@ -81,6 +90,12 @@ export const STR = {
   voteTitleB: 'PENYUSUPNYA?',
   voteBody: 'Pilih di HP. Suara dibuka bersamaan.',
   voteLocked: (done: number, of: number) => `${done} dari ${of} suara terkunci`,
+  voteLast: 'VOTING TERAKHIR! Salah pilih, penyusup lolos.',
+  rumourTitle: 'KABAR BURUNG',
+  rumourBody: (name: string) => `Katanya ${name} mencurigakan.`,
+  rumourNote: 'Bisa benar, bisa bohong.',
+  rumourTrue: (name: string) => `Kabar burung tentang ${name} BENAR.`,
+  rumourLie: (name: string) => `Kabar burung tentang ${name} BOHONG.`,
 
   /* Tally and reveal */
   tallyTitle: 'SUARA DIBUKA',
@@ -88,6 +103,8 @@ export const STR = {
   tallyNone: 'TIDAK ADA SUARA',
   tallyOut: (name: string) => `${name.toUpperCase()} TERSINGKIR`,
   votes: (n: number) => `${n} suara`,
+  tallyDouble: (names: string) => `Suara Ganda: ${names}`,
+  tallyShield: (names: string) => `Tameng menahan 1 suara: ${names}`,
   revealEyebrow: 'KARTU DIBUKA',
   revealWas: 'ternyata',
   revealWordLabel: 'KATANYA',
@@ -115,7 +132,9 @@ export const STR = {
   } as Record<'caught' | 'outnumber' | 'escaped' | 'steal', string>,
   wordWarga: 'KATA WARGA',
   wordBeda: 'KATA PENYUSUP',
-  gained: (n: number) => (n > 0 ? `+${n}` : '0'),
+  gained: (n: number) => (n > 0 ? `+${n}` : n < 0 ? `${n}` : '0'),
+  nearMiss: 'NYARIS! Penyusup lolos dengan selisih satu suara.',
+  streakChip: (n: number) => `${n}× beruntun`,
   nextRound: (s: number) => `Ronde berikutnya dalam ${s}`,
   finalSoon: (s: number) => `Hasil akhir dalam ${s}`,
   finalTitle: 'HASIL AKHIR',
@@ -130,6 +149,14 @@ export const STR = {
   cardHintKosong: 'Tebak kata warga dari petunjuk mereka. Kalau tertangkap, kamu boleh menebak.',
   cardSeen: 'Sudah lihat',
   cardWaiting: 'Menunggu yang lain melihat kartunya…',
+  secretCard: (name: string) => `Kartu rahasiamu: ${name}. Sekali per game, saat voting.`,
+  cardUse: (name: string) => `Pakai ${name}`,
+  cardActive: (name: string) => `${name} aktif di voting ini!`,
+  cardIntipFirst: 'Pilih pemain dulu, lalu ketuk Pakai Intip.',
+  peekSame: (name: string) => `Intip: kata ${name} SAMA denganmu.`,
+  peekDiff: (name: string) => `Intip: kata ${name} BEDA denganmu!`,
+  wrongVoteCost: (n: number) => `Kamu ikut menyingkirkan warga: ${n} poin.`,
+  streakPhone: (n: number) => `Menang ${n} ronde beruntun!`,
   turnMine: 'GILIRANMU!',
   turnMineHint: 'Ucapkan satu kata petunjuk dengan lantang, lalu ketuk Selesai.',
   turnDone: 'Selesai',

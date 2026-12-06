@@ -830,6 +830,62 @@
   color: var(--ps-yellow);
 }
 
+.ps-gain-pts.is-minus {
+  color: #ff5a4f;
+}
+
+.ps-gain-streak {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ps-yellow);
+  color: var(--ps-ink);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+/* ---------------------------------------------------------------- Seru/Gila: alerts, rumour */
+
+.ps-alert {
+  margin-top: 6px;
+  padding: 8px 18px;
+  border-radius: 12px;
+  background: #ff8a1f;
+  color: var(--ps-ink);
+  font-weight: 800;
+  font-size: 20px;
+  letter-spacing: 0.02em;
+}
+
+.ps-rumour {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: #18181a;
+  box-shadow: inset 0 0 0 2px var(--ps-line);
+  text-align: left;
+}
+
+.ps-rumour-k {
+  color: var(--ps-yellow);
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.ps-rumour-v {
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.ps-rumour-n {
+  color: var(--ps-grey);
+  font-size: 15px;
+  font-weight: 700;
+}
+
 /* ---------------------------------------------------------------- final */
 
 .ps-podium {

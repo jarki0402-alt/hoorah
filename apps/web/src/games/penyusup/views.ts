@@ -5,7 +5,7 @@
  */
 import type { ControllerView, MenuOption } from '@hoorah/protocol';
 import { KOSONG_MIN, MIN_PLAYERS, type PenyusupMatch, type Seat } from './logic';
-import { LANG_NAME, LANG_TAG, MODE_NAME, ROLE_NAME, STR } from './strings';
+import { CARD_DESC, CARD_NAME, LANG_NAME, LANG_TAG, MODE_NAME, ROLE_NAME, STR } from './strings';
 
 export const ACCENT = '#FFC928';
 const SETUP_COLORS = ['#FFC928', '#FF8A1F', '#14B8C4', '#22B35E'] as const;
@@ -128,12 +128,30 @@ function waiting(title: string, subtitle: string, reactions = true): ControllerV
   return { kind: 'message', title, subtitle, tone: 'neutral', reactions };
 }
 
+/** The Intip result of this ronde, seen only on the player's own phone. */
+function peekLine(s: Seat, ctx: ViewContext): string | null {
+  if (!s.peek) return null;
+  const name = ctx.name(s.peek.target);
+  return s.peek.same ? STR.peekSame(name) : STR.peekDiff(name);
+}
+
+/** What the secret card says on the vote menu (hint) and its button, if it can be played. */
+function cardParts(m: PenyusupMatch, s: Seat, ctx: ViewContext): { hint: string | null; button: boolean } {
+  const peek = peekLine(s, ctx);
+  if (s.cardNow) return { hint: STR.cardActive(CARD_NAME[s.cardNow]), button: false };
+  if (!m.cardReady(s)) return { hint: peek, button: false };
+  if (s.card === 'intip' && s.role === 'kosong') return { hint: peek, button: false };
+  const desc = s.card === 'intip' && s.vote === null ? STR.cardIntipFirst : CARD_DESC[s.card];
+  return { hint: `${STR.secretCard(CARD_NAME[s.card])} ${desc}`, button: true };
+}
+
 function voteView(m: PenyusupMatch, s: Seat, ctx: ViewContext): ControllerView {
   if (s.locked) {
+    const peek = peekLine(s, ctx);
     return {
       kind: 'message',
       title: STR.voteLockedTitle,
-      subtitle: STR.voteLockedSub,
+      subtitle: s.cardNow ? STR.cardActive(CARD_NAME[s.cardNow]) : (peek ?? STR.voteLockedSub),
       tone: 'good',
       eyebrow: STR.voteMenuEyebrow(m.round + 1),
     };
@@ -147,14 +165,20 @@ function voteView(m: PenyusupMatch, s: Seat, ctx: ViewContext): ControllerView {
       sub: STR.voteSeat(order.indexOf(t) + 1),
       color: ctx.color(t.id),
     }));
+  const card = s.alive ? cardParts(m, s, ctx) : { hint: null, button: false };
+  const last = s.alive && m.votes + 1 >= m.maxVotes && m.level !== 'santai';
+  const base = s.alive ? (last ? STR.voteLast : STR.voteMenuHint) : STR.guessMenuHint;
   return {
     kind: 'menu',
     eyebrow: STR.voteMenuEyebrow(m.round + 1),
     title: s.alive ? STR.voteMenuTitle : STR.guessMenuTitle,
-    hint: s.alive ? STR.voteMenuHint : STR.guessMenuHint,
+    hint: card.hint ?? base,
     options,
     ...(s.vote !== null ? { selected: String(s.vote) } : {}),
     confirm: { id: 'lock', label: STR.voteLock, style: 'yellow' },
+    ...(card.button && s.card
+      ? { back: { id: 'card', label: STR.cardUse(CARD_NAME[s.card]), style: 'secondary' } }
+      : {}),
   };
 }
 
@@ -183,12 +207,16 @@ export function viewFor(m: PenyusupMatch, me: number, now: number, ctx: ViewCont
   if (!s.inRound) return waiting(STR.watchTitle, STR.watchSub);
 
   switch (m.phase) {
-    case 'deal':
+    case 'deal': {
+      const secret =
+        s.card && !s.cardUsed ? { hint: `${STR.secretCard(CARD_NAME[s.card])} ${CARD_DESC[s.card]}` } : {};
       return card(m, s, now, {
+        ...secret,
         ...(s.ready
           ? { hint: STR.cardWaiting }
           : { action: { id: 'ready', label: STR.cardSeen, style: 'yellow' } }),
       });
+    }
     case 'clue': {
       if (!s.alive) return waiting(STR.outTitle, STR.outSub);
       const speaker = m.speaker;
@@ -220,7 +248,7 @@ export function viewFor(m: PenyusupMatch, me: number, now: number, ctx: ViewCont
       return card(m, s, now, {
         title: speaker !== null ? STR.turnOther(ctx.name(speaker)) : STR.cardEyebrow,
         eyebrow: position > 0 ? STR.turnOrder(position) : STR.cardEyebrow,
-        hint: STR.turnOtherHint,
+        hint: peekLine(s, ctx) ?? STR.turnOtherHint,
       });
     }
     case 'vote':
@@ -230,6 +258,14 @@ export function viewFor(m: PenyusupMatch, me: number, now: number, ctx: ViewCont
     case 'reveal': {
       const out = m.tally?.out ?? null;
       if (out === me) return { kind: 'message', title: STR.revealYouOut, subtitle: STR.outSub, tone: 'bad' };
+      if (s.cost > 0) {
+        return {
+          kind: 'message',
+          title: out !== null ? STR.revealOtherOut(ctx.name(out)) : STR.tallyPhoneTitle,
+          subtitle: STR.wrongVoteCost(-s.cost),
+          tone: 'bad',
+        };
+      }
       return waiting(
         out !== null ? STR.revealOtherOut(ctx.name(out)) : STR.tallyPhoneTitle,
         STR.tallyPhoneSub,
@@ -260,7 +296,12 @@ export function viewFor(m: PenyusupMatch, me: number, now: number, ctx: ViewCont
         kind: 'message',
         eyebrow: STR.sideTitle[m.outcome?.side ?? 'warga'],
         title: STR.roundYou(ROLE_NAME[s.role], s.word.toUpperCase()),
-        subtitle: m.outcome ? STR.reasonText[m.outcome.reason] : undefined,
+        subtitle:
+          won && s.streak >= 2
+            ? STR.streakPhone(s.streak)
+            : m.outcome
+              ? STR.reasonText[m.outcome.reason]
+              : undefined,
         tone: won ? 'good' : 'neutral',
         stats: roundStats(s),
       };

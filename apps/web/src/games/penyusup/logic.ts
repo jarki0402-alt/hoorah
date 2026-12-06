@@ -9,7 +9,14 @@
  * one-word clues in turn (spoken aloud, or typed in Ketik mode), then vote on their phones. The
  * most-voted player is out and their card is revealed. A caught Si Kosong may guess the warga's
  * word to steal the ronde. The final ronde scores double.
+ *
+ * Difficulty (PRD 6.6, `PenyusupConfig`): Santai keeps the original pace. Seru and Gila shorten the
+ * clue clock every ronde, tighten the final vote, cost a warga points for voting out a fellow
+ * warga, deal every player one secret card on the phone (played once per game while voting) and
+ * spread a rumour ("kabar burung", maybe a lie) from the second ronde on; the truth comes out at
+ * the ronde's end.
  */
+import { byLevel, LEVEL_DEFAULT, type Level } from '../common/level';
 import { type Lang, normalizeWord, PAIRS, pairKey, type WordPair } from './words';
 
 export type Mode = 'lisan' | 'ketik';
@@ -49,7 +56,7 @@ export const TIMING = {
   finalMs: 4_500,
 } as const;
 
-/** Votes per ronde before the impostors are declared to have slipped away. */
+/** Most votes a ronde can ever hold (each level's limits stay at or below this). */
 export const MAX_VOTES = 3;
 export const MIN_PLAYERS = 3;
 /** Si Kosong only joins from this many players (with fewer the impostors would be too many). */
@@ -65,6 +72,93 @@ export const POINTS = {
   correctVote: 1,
 } as const;
 
+/**
+ * Secret cards (Seru/Gila), one per player per game, seen only on their own phone:
+ * ganda = this vote counts twice, tameng = one vote against you is cancelled this vote,
+ * intip = learn whether the player you picked holds the same word as you.
+ */
+export type Card = 'ganda' | 'tameng' | 'intip';
+export const CARDS: readonly Card[] = ['ganda', 'tameng', 'intip'];
+
+/** The numbers a level changes (Santai = the original game). */
+export interface PenyusupConfig {
+  level: Level;
+  /** Clue clock of the first ronde, shortened by `clueStepMs` every ronde down to `clueMinMs`. */
+  clueMs: number;
+  clueStepMs: number;
+  clueMinMs: number;
+  voteMs: number;
+  /** Vote clock and vote limit of the final ronde. */
+  finalVoteMs: number;
+  maxVotes: number;
+  finalMaxVotes: number;
+  /** Points a warga loses for helping vote out another warga (times the ronde multiplier). */
+  wrongVote: number;
+  cards: boolean;
+  /** Chance the rumour names a real impostor (0 = no rumours). */
+  rumourTruth: number;
+  /** The first ronde draws an easy pair. */
+  easyOpener: boolean;
+  /** The final ronde never draws an easy pair. */
+  hardFinal: boolean;
+}
+
+export function penyusupConfig(level: Level): PenyusupConfig {
+  return byLevel<PenyusupConfig>(level, {
+    santai: {
+      level,
+      clueMs: 20_000,
+      clueStepMs: 0,
+      clueMinMs: 20_000,
+      voteMs: 25_000,
+      finalVoteMs: 25_000,
+      maxVotes: 3,
+      finalMaxVotes: 3,
+      wrongVote: 0,
+      cards: false,
+      rumourTruth: 0,
+      easyOpener: true,
+      hardFinal: false,
+    },
+    seru: {
+      level,
+      clueMs: 18_000,
+      clueStepMs: 2_000,
+      clueMinMs: 12_000,
+      voteMs: 20_000,
+      finalVoteMs: 15_000,
+      maxVotes: 3,
+      finalMaxVotes: 2,
+      wrongVote: 1,
+      cards: true,
+      rumourTruth: 0.6,
+      easyOpener: true,
+      hardFinal: true,
+    },
+    gila: {
+      level,
+      clueMs: 15_000,
+      clueStepMs: 2_000,
+      clueMinMs: 9_000,
+      voteMs: 16_000,
+      finalVoteMs: 12_000,
+      maxVotes: 3,
+      finalMaxVotes: 2,
+      wrongVote: 2,
+      cards: true,
+      rumourTruth: 0.4,
+      easyOpener: false,
+      hardFinal: true,
+    },
+  });
+}
+
+/** Clue clock of a ronde (0-based): shorter every ronde on Seru and Gila. */
+export function clueMsFor(level: Level, round: number): number {
+  const c = penyusupConfig(level);
+  return Math.max(c.clueMinMs, c.clueMs - c.clueStepMs * Math.max(0, round));
+}
+
 export interface Stats {
   correctVotes: number;
   votesAsWarga: number;
@@ -77,6 +171,9 @@ export interface Stats {
   /** Total ms spent on spoken/typed turns, for the quickest-clue award. */
   clueMs: number;
   timesOut: number;
+  /** Times this warga helped vote out another warga. */
+  wrongVotes: number;
+  bestStreak: number;
 }
 
 export interface Seat {
@@ -95,8 +192,19 @@ export interface Seat {
   /** Clue given this cycle (Ketik mode); null = not yet. '' = stayed silent. */
   clue: string | null;
   score: number;
-  /** Points won in the current ronde (shown at the ronde's end). */
+  /** Points won in the current ronde (shown at the ronde's end; negative after a costly vote). */
   gained: number;
+  /** Rondes won in a row. */
+  streak: number;
+  /** Secret card (Seru/Gila), kept until played. */
+  card: Card | null;
+  cardUsed: boolean;
+  /** Card played in the current vote (ganda/tameng act when the vote closes). */
+  cardNow: Card | null;
+  /** Intip result of this ronde. */
+  peek: { target: number; same: boolean } | null;
+  /** Points lost in the last vote for helping push a warga out (Seru/Gila). */
+  cost: number;
   stats: Stats;
 }
 
@@ -107,11 +215,20 @@ export interface Settings {
 }
 
 export interface Tally {
-  /** Votes per target, only targets with at least one vote, most first. */
+  /** Votes per target (a Suara Ganda counts twice, a Tameng cancels one), most first. */
   counts: { id: number; votes: number; from: number[] }[];
   /** Player voted out, or null on a tie / no votes. */
   out: number | null;
   tie: boolean;
+  /** Voters whose Suara Ganda counted twice, and players whose Tameng cancelled a vote. */
+  doubled: number[];
+  shielded: number[];
+}
+
+/** The rumour of this ronde: who it names, and whether it was true (null until the ronde ends). */
+export interface Rumour {
+  id: number;
+  truth: boolean | null;
 }
 
 export interface RoundOutcome {
@@ -121,6 +238,8 @@ export interface RoundOutcome {
   wargaWord: string;
   bedaWord: string;
   kosongId: number | null;
+  /** The impostors escaped while one of them was at most a single vote from going out. */
+  near: boolean;
 }
 
 /**
@@ -139,6 +258,8 @@ export interface SceneSeat {
   readonly locked: boolean;
   readonly score: number;
   readonly gained: number;
+  /** Rondes won in a row (shown at the ronde's end). */
+  readonly streak: number;
 }
 
 /** What the main-screen stage reads: the live match on the Host's screen, a replica on a mirror. */
@@ -150,6 +271,10 @@ export interface PenyusupScene {
   readonly rounds: number;
   readonly isFinal: boolean;
   readonly votes: number;
+  /** Votes this ronde may hold before the impostors slip away. */
+  readonly maxVotes: number;
+  readonly level: Level;
+  readonly rumour: Rumour | null;
   readonly roster: readonly SceneSeat[];
   readonly table: readonly SceneSeat[];
   readonly voters: readonly SceneSeat[];
@@ -207,7 +332,8 @@ export type PenyusupEvent =
   | { type: 'timeout' }
   | { type: 'locked'; id: number }
   | { type: 'ready'; id: number }
-  | { type: 'guess'; id: number; correct: boolean };
+  | { type: 'guess'; id: number; correct: boolean }
+  | { type: 'card'; id: number; card: Card };
 
 export interface MatchOptions {
   rounds: number;
@@ -216,6 +342,7 @@ export interface MatchOptions {
   players: readonly { id: number; connected: boolean }[];
   /** Pair keys played recently on this screen, drawn last. */
   recent?: ReadonlySet<string>;
+  level?: Level;
 }
 
 const emptyStats = (): Stats => ({
@@ -229,6 +356,8 @@ const emptyStats = (): Stats => ({
   clues: 0,
   clueMs: 0,
   timesOut: 0,
+  wrongVotes: 0,
+  bestStreak: 0,
 });
 
 function mulberry(seed: number): () => number {
@@ -278,6 +407,7 @@ export function clueProblem(clue: string, ownWord: string): 'empty' | 'own' | nu
 
 export class PenyusupMatch implements PenyusupScene {
   readonly rounds: number;
+  readonly cfg: PenyusupConfig;
   phase: Phase = 'setup';
   step: SetupStep = 'lang';
   settings: Settings = { lang: 'id', mode: 'lisan', kosong: false };
@@ -303,6 +433,10 @@ export class PenyusupMatch implements PenyusupScene {
   clueWall: { id: number; text: string; cycle: number }[] = [];
   /** Played pairs (keys), for the screen's recent memory. */
   readonly played: string[] = [];
+  /** Kabar burung of this ronde (Seru/Gila, from the second ronde). */
+  rumour: Rumour | null = null;
+  /** An impostor came within one vote of going out this ronde. */
+  private close = false;
 
   private readonly seats = new Map<number, Seat>();
   private joinCounter = 0;
@@ -319,6 +453,7 @@ export class PenyusupMatch implements PenyusupScene {
 
   constructor(opts: MatchOptions) {
     this.rounds = Math.max(1, Math.min(5, Math.floor(opts.rounds)));
+    this.cfg = penyusupConfig(opts.level ?? LEVEL_DEFAULT);
     this.rnd = mulberry(opts.seed);
     this.recent = opts.recent ?? new Set();
     this.last = opts.now;
@@ -352,6 +487,23 @@ export class PenyusupMatch implements PenyusupScene {
     return this.isFinal ? 2 : 1;
   }
 
+  get level(): Level {
+    return this.cfg.level;
+  }
+
+  get maxVotes(): number {
+    return this.isFinal ? this.cfg.finalMaxVotes : this.cfg.maxVotes;
+  }
+
+  /** Clue clock of the current ronde: shorter every ronde on Seru and Gila. */
+  get clueMs(): number {
+    return clueMsFor(this.cfg.level, this.round);
+  }
+
+  get voteMs(): number {
+    return this.isFinal ? this.cfg.finalVoteMs : this.cfg.voteMs;
+  }
+
   get speaker(): number | null {
     return this.phase === 'clue' ? (this.order[this.turn] ?? null) : null;
   }
@@ -377,6 +529,8 @@ export class PenyusupMatch implements PenyusupScene {
 
   /** The current clock's full length, for rings. */
   phaseLength(): number {
+    if (this.phase === 'clue') return this.clueMs;
+    if (this.phase === 'vote') return this.voteMs;
     return clockLength(this.phase);
   }
 
@@ -433,6 +587,12 @@ export class PenyusupMatch implements PenyusupScene {
           clue: null,
           score: 0,
           gained: 0,
+          streak: 0,
+          card: null,
+          cardUsed: false,
+          cardNow: null,
+          peek: null,
+          cost: 0,
           stats: emptyStats(),
         };
         this.seats.set(p.id, s);
@@ -557,6 +717,32 @@ export class PenyusupMatch implements PenyusupScene {
     return this.flush();
   }
 
+  /**
+   * Play the secret card while voting (once per game). Intip needs a picked player and a word of
+   * one's own. Returns the events, empty when refused.
+   */
+  useCard(id: number, now: number): PenyusupEvent[] {
+    this.advance(now);
+    const s = this.seats.get(id);
+    if (!this.cardReady(s)) return [];
+    const card = s.card;
+    if (card === 'intip') {
+      const target = s.vote !== null ? this.seats.get(s.vote) : undefined;
+      if (!target?.inRound || s.role === 'kosong') return [];
+      s.peek = { target: target.id, same: target.role !== 'kosong' && target.word === s.word };
+    } else {
+      s.cardNow = card;
+    }
+    s.cardUsed = true;
+    this.events.push({ type: 'card', id, card });
+    return this.flush();
+  }
+
+  /** Can this player play their card right now? */
+  cardReady(s: Seat | undefined): s is Seat & { card: Card } {
+    return this.phase === 'vote' && !!s?.inRound && s.alive && !s.locked && s.card !== null && !s.cardUsed;
+  }
+
   guess(id: number, text: string, now: number): PenyusupEvent[] {
     this.advance(now);
     if (this.phase !== 'guess' || this.guessed || this.tally?.out !== id) return [];
@@ -634,10 +820,14 @@ export class PenyusupMatch implements PenyusupScene {
   private drawPair(): WordPair {
     const lang = this.settings.lang;
     const all = PAIRS[lang];
-    const wantEasy = this.round === 0;
+    // Warm-up ronde easy (unless Gila), the final ronde never easy on Seru and Gila.
+    const wantEasy: boolean | null =
+      this.round === 0 ? this.cfg.easyOpener : this.isFinal && this.cfg.hardFinal ? false : null;
+    const fits = (p: WordPair) => wantEasy === null || p.easy === wantEasy;
     const fresh = (p: WordPair) => !this.used.has(pairKey(lang, p));
     const tiers = [
-      all.filter((p) => fresh(p) && p.easy === wantEasy && !this.recent.has(pairKey(lang, p))),
+      all.filter((p) => fresh(p) && fits(p) && !this.recent.has(pairKey(lang, p))),
+      all.filter((p) => fresh(p) && fits(p)),
       all.filter((p) => fresh(p) && !this.recent.has(pairKey(lang, p))),
       all.filter(fresh),
       all.slice(),
@@ -662,6 +852,8 @@ export class PenyusupMatch implements PenyusupScene {
     this.guessed = null;
     this.lastClue = null;
     this.clueWall = [];
+    this.rumour = null;
+    this.close = false;
     const seated = shuffle(
       this.roster.filter((s) => s.present),
       this.rnd,
@@ -674,6 +866,8 @@ export class PenyusupMatch implements PenyusupScene {
       s.locked = false;
       s.clue = null;
       s.ready = false;
+      s.cardNow = null;
+      s.peek = null;
     }
     const n = seated.length;
     const imps = impostorCount(n);
@@ -692,6 +886,7 @@ export class PenyusupMatch implements PenyusupScene {
         s.word = this.wargaWord;
       }
       if (s.role !== 'warga') s.stats.timesBeda++;
+      if (this.cfg.cards && s.card === null) s.card = CARDS[Math.floor(this.rnd() * CARDS.length)] ?? 'ganda';
     });
     this.startIndex = Math.floor(this.rnd() * Math.max(1, n));
     this.enter('deal', TIMING.dealMs);
@@ -737,7 +932,7 @@ export class PenyusupMatch implements PenyusupScene {
       if (s?.present && s.alive) break;
     }
     this.turnStart = this.t;
-    this.deadline = this.t + TIMING.clueMs;
+    this.deadline = this.t + this.clueMs;
     this.events.push({ type: 'turn', id: this.order[this.turn]! });
   }
 
@@ -746,7 +941,7 @@ export class PenyusupMatch implements PenyusupScene {
     const s = id !== null ? this.seats.get(id) : undefined;
     if (timedOut) this.events.push({ type: 'timeout' });
     if (s) {
-      s.stats.clueMs += Math.min(TIMING.clueMs, this.t - this.turnStart);
+      s.stats.clueMs += Math.min(this.clueMs, this.t - this.turnStart);
       if (!timedOut) s.stats.clues++;
     }
     if (this.settings.mode === 'ketik' && s && timedOut) {
@@ -760,7 +955,7 @@ export class PenyusupMatch implements PenyusupScene {
     s.clue = text;
     if (text) {
       s.stats.clues++;
-      s.stats.clueMs += Math.min(TIMING.clueMs, this.t - this.turnStart);
+      s.stats.clueMs += Math.min(this.clueMs, this.t - this.turnStart);
     }
     this.lastClue = { id: s.id, text };
     this.clueWall.push({ id: s.id, text, cycle: this.votes });
@@ -772,13 +967,28 @@ export class PenyusupMatch implements PenyusupScene {
     for (const s of this.seats.values()) {
       s.vote = null;
       s.locked = false;
+      s.cardNow = null;
+      s.cost = 0;
     }
-    this.enter('vote', TIMING.voteMs);
+    if (this.votes === 0 && this.round > 0 && this.cfg.rumourTruth > 0) this.spreadRumour();
+    this.enter('vote', this.voteMs);
+  }
+
+  /** Kabar burung: names a real impostor with the level's chance, otherwise an innocent warga. */
+  private spreadRumour(): void {
+    const alive = this.alive;
+    const beda = alive.filter((s) => s.role !== 'warga');
+    const warga = alive.filter((s) => s.role === 'warga');
+    const truthful = beda.length > 0 && (warga.length === 0 || this.rnd() < this.cfg.rumourTruth);
+    const pool = truthful ? beda : warga;
+    const pick = pool[Math.floor(this.rnd() * pool.length)];
+    this.rumour = pick ? { id: pick.id, truth: null } : null;
   }
 
   private closeVote(): void {
     this.votes++;
     const counts = new Map<number, number[]>();
+    const doubled: number[] = [];
     for (const s of this.table) {
       if (!s.alive || !s.locked || s.vote === null) continue;
       const target = this.seats.get(s.vote);
@@ -786,18 +996,35 @@ export class PenyusupMatch implements PenyusupScene {
       const list = counts.get(s.vote) ?? [];
       list.push(s.id);
       counts.set(s.vote, list);
+      if (s.cardNow === 'ganda') doubled.push(s.id);
     }
+    const shielded: number[] = [];
     const rows = [...counts.entries()]
-      .map(([id, from]) => ({ id, votes: from.length, from }))
+      .map(([id, from]) => {
+        let votes = from.reduce((n, f) => n + (doubled.includes(f) ? 2 : 1), 0);
+        if (this.seats.get(id)?.cardNow === 'tameng') {
+          votes--;
+          shielded.push(id);
+        }
+        return { id, votes, from };
+      })
       .sort(
         (a, b) =>
           b.votes - a.votes ||
           (this.seats.get(a.id)?.joinIndex ?? 0) - (this.seats.get(b.id)?.joinIndex ?? 0),
       );
     const top = rows[0];
-    const tie = rows.length > 1 && rows[1]!.votes === top?.votes;
-    const out = top && !tie ? top.id : null;
-    this.tally = { counts: rows, out, tie };
+    const most = top?.votes ?? 0;
+    const tie = rows.length > 1 && rows[1]!.votes === most && most > 0;
+    const out = top && !tie && most > 0 ? top.id : null;
+    this.tally = { counts: rows, out, tie, doubled, shielded };
+    const outSeat = out !== null ? this.seats.get(out) : undefined;
+    // Honest "nyaris": an impostor who stayed in was at most one vote short of the top.
+    if (!outSeat || outSeat.role === 'warga') {
+      for (const r of rows) {
+        if (r.votes > 0 && r.votes >= most - 1 && this.seats.get(r.id)?.role !== 'warga') this.close = true;
+      }
+    }
     const mult = this.multiplier;
     // Every locked vote or bonus guess on a non-warga scores, caught or not.
     for (const s of this.table) {
@@ -811,6 +1038,10 @@ export class PenyusupMatch implements PenyusupScene {
       if (target.role !== 'warga') {
         s.stats.correctVotes++;
         this.award(s, POINTS.correctVote * mult);
+      } else if (s.alive && s.role === 'warga' && target.id === out && this.cfg.wrongVote > 0) {
+        // Seru/Gila: pushing a fellow warga out costs points (never below zero).
+        s.stats.wrongVotes++;
+        this.penalize(s, this.cfg.wrongVote * mult);
       }
     }
     this.enter('tally', TIMING.tallyMs);
@@ -819,7 +1050,7 @@ export class PenyusupMatch implements PenyusupScene {
   private afterTally(): void {
     const out = this.tally?.out ?? null;
     if (out === null) {
-      if (this.votes >= MAX_VOTES) this.endRound('beda', 'escaped');
+      if (this.votes >= this.maxVotes) this.endRound('beda', 'escaped');
       else this.startCycle();
       return;
     }
@@ -844,7 +1075,7 @@ export class PenyusupMatch implements PenyusupScene {
     }
     const side = this.sideAfterOut();
     if (side) this.endRound(side, this.reasonAfterOut());
-    else if (this.votes >= MAX_VOTES) this.endRound('beda', 'escaped');
+    else if (this.votes >= this.maxVotes) this.endRound('beda', 'escaped');
     else this.startCycle();
   }
 
@@ -866,7 +1097,7 @@ export class PenyusupMatch implements PenyusupScene {
     const warga = alive.length - beda;
     if (beda === 0) return 'warga';
     if (beda >= warga) return 'beda';
-    if (this.votes >= MAX_VOTES) return 'beda';
+    if (this.votes >= this.maxVotes) return 'beda';
     return null;
   }
 
@@ -880,7 +1111,7 @@ export class PenyusupMatch implements PenyusupScene {
   private endRound(side: Side | null, reason: RoundOutcome['reason']): void {
     if (side === null) {
       // The guess failed and the ronde is not decided yet: play on.
-      if (this.votes >= MAX_VOTES) this.endRound('beda', 'escaped');
+      if (this.votes >= this.maxVotes) this.endRound('beda', 'escaped');
       else this.startCycle();
       return;
     }
@@ -891,10 +1122,21 @@ export class PenyusupMatch implements PenyusupScene {
       wargaWord: this.wargaWord,
       bedaWord: this.bedaWord,
       kosongId: kosong?.id ?? null,
+      near: side === 'beda' && this.close,
     };
+    if (this.rumour) {
+      const named = this.seats.get(this.rumour.id);
+      this.rumour = { id: this.rumour.id, truth: named !== undefined && named.role !== 'warga' };
+    }
     const mult = this.multiplier;
     for (const s of this.table) {
       if (s.role !== 'warga' && s.alive) s.stats.survivedAsBeda++;
+      const won =
+        (side === 'kosong' && s.role === 'kosong') ||
+        (side === 'warga' && s.role === 'warga') ||
+        (side === 'beda' && s.role !== 'warga');
+      s.streak = won ? s.streak + 1 : 0;
+      s.stats.bestStreak = Math.max(s.stats.bestStreak, s.streak);
       if (side === 'kosong') {
         if (s.role === 'kosong') {
           this.award(s, POINTS.kosongSteal * mult);
@@ -915,6 +1157,13 @@ export class PenyusupMatch implements PenyusupScene {
   private award(s: Seat, pts: number): void {
     s.score += pts;
     s.gained += pts;
+  }
+
+  private penalize(s: Seat, pts: number): void {
+    const lost = Math.min(pts, Math.max(0, s.score));
+    s.score -= lost;
+    s.gained -= lost;
+    s.cost = lost;
   }
 
   /** Early exits when everyone needed has acted, and skipping players who left. */

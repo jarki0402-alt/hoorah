@@ -857,6 +857,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     category: 'kuis',
     mood: 'ramai',
     available: true,
+    levels: true,
     remote: true,
     badge: 'BARU',
     logoColor: '#FFC928',
@@ -869,6 +870,7 @@ export const GAMES: Record<GameId, GameInfo> = {
     tips: [
       'Kamu bisa saja penyusup tanpa sadar. Dengarkan dulu petunjuk yang lain.',
       'Si Kosong yang tertangkap masih bisa menang dengan menebak kata warga.',
+      'Seru dan Gila: kartu rahasia sekali pakai (Suara Ganda, Tameng, Intip) dan kabar burung yang bisa bohong.',
       'Butuh 3 pemain atau lebih, jadi perlu Kacaw Pass.',
     ],
   },

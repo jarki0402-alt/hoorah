@@ -189,6 +189,7 @@ describe('penyusup mirror', () => {
       reason: m.outcome!.reason,
       wargaWord: m.outcome!.wargaWord,
       bedaWord: m.outcome!.bedaWord,
+      near: m.outcome!.near,
     });
     expect(end.table.map((s) => [s.id, s.role, s.gained])).toEqual(
       m.table.map((s) => [s.id, s.role, s.gained]),
@@ -258,11 +259,54 @@ describe('penyusup mirror', () => {
       { ...good, ta: { c: [[1, 2, ['a']]], o: 1, t: false } },
       { ...good, gu: ['A', 'ya'] },
       { ...good, oc: ['warga', 'kabur', 'A', 'B'] },
+      { ...good, oc: ['warga', 'caught', 'A', 'B'] },
+      { ...good, lv: 'edan' },
+      { ...good, mx: 0 },
+      { ...good, cl: -5 },
+      { ...good, ru: [1, 2] },
+      { ...good, sk: [[1, -1]] },
+      { ...good, ta: { c: [], o: null, t: false, d: ['x'], s: [] } },
       { ...good, pl: [{ id: 1, name: 'A', color: '#000', look: { c: 'bukan' } }] },
       { ...good, pl: undefined },
       { ...good, ro: Array.from({ length: 99 }, (_, i) => [i, 1]) },
     ];
     for (const b of bad) expect(applyMirror(b)).toBeNull();
+  });
+
+  it('carries the level, cards in the count, the rumour and streaks (Seru)', () => {
+    const t = setup(4);
+    const { m, clock } = t;
+    expect(m.level).toBe('seru');
+    toVote(t);
+    const vote = scene(t, 4);
+    expect([vote.level, vote.maxVotes, vote.phaseLength()]).toEqual([m.level, m.maxVotes, m.phaseLength()]);
+    expect(vote.phaseLength()).toBe(m.voteMs);
+    const imp = m.table.find((s) => s.role === 'penyusup')!;
+    const warga = m.table.filter((s) => s.role === 'warga');
+    warga[0]!.card = 'ganda';
+    m.vote(warga[0]!.id, imp.id, clock.now);
+    m.useCard(warga[0]!.id, clock.now);
+    voteImpostor(t);
+    const count = scene(t, 4);
+    expect(count.tally).toEqual(m.tally);
+    expect(count.tally?.doubled).toEqual([warga[0]!.id]);
+    // The secret card itself never crosses the network.
+    expect(JSON.stringify(toMirror(m, extras(4)))).not.toContain('ganda');
+    for (let guard = 0; m.phase !== 'roundEnd' && guard < 200; guard++) t.run(250);
+    t.run(TIMING.roundEndMs + 100);
+    toVote(t);
+    expect(m.rumour).not.toBeNull();
+    const hidden = toMirror(m, extras(4));
+    expect(hidden.ru).toEqual([m.rumour!.id, -1]);
+    expect(scene(t, 4).rumour).toEqual({ id: m.rumour!.id, truth: null });
+    voteImpostor(t);
+    for (let guard = 0; m.phase !== 'roundEnd' && guard < 200; guard++) t.run(250);
+    const end = scene(t, 4);
+    expect(end.rumour).toEqual(m.rumour);
+    expect(end.table.map((s) => [s.id, s.streak])).toEqual(
+      m.table.map((s) => [s.id, s.streak >= 2 ? s.streak : 0]),
+    );
+    expect(end.table.some((s) => s.streak === 2)).toBe(true);
   });
 
   it('stays small for a full room', () => {
