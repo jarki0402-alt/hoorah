@@ -908,50 +908,64 @@ test('solo: Dapur Heboh with a computer helper, floating stick and three buttons
 
 test('free tier: a locked game offers the Pass, the trial opens everything once', async () => {
   await setOpenAll(false);
-  const tv = await open(chrome, { viewport: { width: 1920, height: 1080 } }, `${BASE}/main`, 'free-tv');
-  const codeEl = tv.locator('.room-code');
-  await expect(codeEl).toHaveText(/^\d{3} \d{3}$/);
-  const code = (await codeEl.textContent())!.replace(/\s/g, '');
-  const rina = await open(chrome, { ...devices['Pixel 7'] }, `${BASE}/?r=${code}`, 'free-rina');
-  await rina.getByPlaceholder('Contoh: Rina').fill('Rina');
-  await rina.getByRole('button', { name: 'Masuk' }).click();
-  await ready(rina);
-  await expect(rina.getByText('HOST', { exact: true })).toBeVisible();
-  await tv.locator('button', { hasText: /mulai|beranda/i }).click();
-  await tv.mouse.move(2, 2);
-  // Let the home page settle first, like the other tests: an early click can be lost.
-  await tv.waitForTimeout(800);
-
-  // A Pass game carries the PASS chip; its detail page offers the Pass instead of starting.
-  await expect(tv.locator('.card', { hasText: 'Obby' }).getByText('PASS')).toBeVisible();
-  // A click while the home rows are still settling can be lost: retry until the detail page opens.
-  const unlock = tv.getByRole('button', { name: /Buka dengan Pass/ });
+  // Always reopen everything: a failure here must not leave later tests facing locked games.
   try {
-    await expect(async () => {
-      if (!(await unlock.isVisible())) await tv.locator('.card', { hasText: 'Obby' }).first().click();
-      await expect(unlock).toBeVisible({ timeout: 2_000 });
-    }).toPass({ timeout: 20_000 });
-  } catch (e) {
-    // Kept on purpose: this step fails now and then in full runs only; the picture shows why.
-    await shot(tv, 'free-tier-detail-failed');
-    throw e;
+    const tv = await open(chrome, { viewport: { width: 1920, height: 1080 } }, `${BASE}/main`, 'free-tv');
+    const codeEl = tv.locator('.room-code');
+    await expect(codeEl).toHaveText(/^\d{3} \d{3}$/);
+    const code = (await codeEl.textContent())!.replace(/\s/g, '');
+    const rina = await open(chrome, { ...devices['Pixel 7'] }, `${BASE}/?r=${code}`, 'free-rina');
+    await rina.getByPlaceholder('Contoh: Rina').fill('Rina');
+    await rina.getByRole('button', { name: 'Masuk' }).click();
+    await ready(rina);
+    await expect(rina.getByText('HOST', { exact: true })).toBeVisible();
+    await tv.locator('button', { hasText: /mulai|beranda/i }).click();
+    await tv.mouse.move(2, 2);
+    // Let the home page settle first, like the other tests: an early click can be lost.
+    await tv.waitForTimeout(800);
+
+    // A Pass game carries the PASS chip; its detail page offers the Pass instead of starting.
+    await expect(
+      tv
+        .locator('.card')
+        .filter({ has: tv.locator('.card-title', { hasText: /^Obby$/ }) })
+        .getByText('PASS'),
+    ).toBeVisible();
+    // A click while the home rows are still settling can be lost: retry until the detail page opens.
+    const unlock = tv.getByRole('button', { name: /Buka dengan Pass/ });
+    try {
+      await expect(async () => {
+        if (!(await unlock.isVisible()))
+          await tv
+            .locator('.card')
+            .filter({ has: tv.locator('.card-title', { hasText: /^Obby$/ }) })
+            .first()
+            .click();
+        await expect(unlock).toBeVisible({ timeout: 2_000 });
+      }).toPass({ timeout: 20_000 });
+    } catch (e) {
+      // Kept on purpose: this step fails now and then in full runs only; the picture shows why.
+      await shot(tv, 'free-tier-detail-failed');
+      throw e;
+    }
+    await unlock.click();
+    await expect(tv.locator('.offer-panel')).toBeVisible();
+    await expect(tv.getByText('Obby butuh Kacaw Pass')).toBeVisible();
+    await shot(tv, '40-free-offer');
+
+    // The trial starts once: everything opens and the top bar counts down.
+    await tv.getByRole('button', { name: /Coba gratis \d+ menit/ }).click();
+    await expect(tv.locator('.offer-panel')).toBeHidden();
+    await expect(tv.getByRole('button', { name: /^Main$/ })).toBeVisible();
+    // Back on the home screen the top bar counts the trial down.
+    await tv.keyboard.press('Escape');
+    await expect(tv.getByText(/Coba gratis · \d+/)).toBeVisible();
+    await shot(tv, '41-free-trial-home');
+
+    for (const p of [tv, rina]) await p.context().close();
+  } finally {
+    await setOpenAll(true);
   }
-  await unlock.click();
-  await expect(tv.locator('.offer-panel')).toBeVisible();
-  await expect(tv.getByText('Obby butuh Kacaw Pass')).toBeVisible();
-  await shot(tv, '40-free-offer');
-
-  // The trial starts once: everything opens and the top bar counts down.
-  await tv.getByRole('button', { name: /Coba gratis \d+ menit/ }).click();
-  await expect(tv.locator('.offer-panel')).toBeHidden();
-  await expect(tv.getByRole('button', { name: /^Main$/ })).toBeVisible();
-  // Back on the home screen the top bar counts the trial down.
-  await tv.keyboard.press('Escape');
-  await expect(tv.getByText(/Coba gratis · \d+/)).toBeVisible();
-  await shot(tv, '41-free-trial-home');
-
-  for (const p of [tv, rina]) await p.context().close();
-  await setOpenAll(true);
   expect(errors, errors.join('\n')).toEqual([]);
 });
 

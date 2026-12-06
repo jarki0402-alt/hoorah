@@ -68,6 +68,16 @@ Daftar ini hasil diskusi. Tidak ada yang dikerjakan sebelum pemilik memutuskan d
 
 ## Log
 
+### 2026-12-06 · Gabung Gelombang 2 (2a, 2b, 2c, D, platform) ke branch `gelombang-2` + perbaikan tes e2e Pass
+
+**Apa:** lima branch agen (`gelombang-2-a` sampai `-e`, semua dari `gelombang-1`) digabung ke `gelombang-2`. Bentrok hanya di PRD 6.6 dan PROGRESS.md (semua isi disimpan; baris "Gelombang berikutnya" diganti "Status Gelombang 2"). Tes e2e "free tier" rapuh: kartu dicari dengan teks "Obby", padahal roda kartu Acak kadang memuat nama itu, sehingga tes mengklik Acak. Saat gagal, server tertinggal dalam mode terkunci dan 14 tes jarak jauh berikutnya ikut gagal ("butuh Kacaw Pass"). Diperbaiki: kartu dicari lewat `.card-title` persis, dan `setOpenAll(true)` selalu dijalankan di `finally`.
+
+**File:** `e2e/hoorah.spec.ts`, `PRD-Hoorah.md`, `PROGRESS.md` (sisanya dari commit gabungan).
+
+**Verifikasi:** `npm run check` → lulus (162 file tes, 3006 tes, build OK). `npm run e2e` pertama → 15 gagal (sebab di atas), setelah perbaikan → 30/30 lulus (12,3 menit). `npm run docker:up` → OK, `curl http://192.168.0.104:1010/health` → `{"ok":true,"rooms":0,"sockets":0}`, teks baru ("Tantangan Harian", "LANTAI MAUT", "Papan rapuh", "SPESIAL", "Terawang", "PAGAR MENYEMPIT") ada di `/srv`. Tampilan baru di dalam 12 game belum dilihat di 16:9/16:10/4:3 maupun HP sungguhan.
+
+**Selanjutnya / catatan:** branch `gelombang-2` hanya lokal (belum di-push, belum ke `main`). Format paket jarak jauh berubah di banyak game: kedua layar wajib build yang sama. Angka Seru/Gila hasil simulasi, perlu disetel setelah dicoba. Tes Obby "computer runners on Gila" bisa timeout 5 dtk saat mesin sangat sibuk (lulus saat normal).
+
 ### 2026-12-06 · Tingkat Santai/Seru/Gila + kesulitan sungguhan di Rusun dan Bajaj Rush (Gelombang 2a)
 
 **Apa yang diubah:**
