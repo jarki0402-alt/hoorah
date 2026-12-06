@@ -997,6 +997,7 @@ export const GAMES: Record<GameId, GameInfo> = {
       'Disorot senter sebentar membuat hantu silau dan melambat.',
       'Titik merah berkedip di layar menunjukkan posisi hantu. Seram Ringan: sering. Seram Beneran: jarang, atau saat hantu mendekat.',
       'Yang tertangkap jadi kunang-kunang dan tetap menerangi jalan teman.',
+      'Papan retak berderit dan membuka posisimu. Tengah malam hantu makin cepat, malam terakhir poin ganda.',
       'Main sendiri: lawan hantu komputer.',
     ],
   },

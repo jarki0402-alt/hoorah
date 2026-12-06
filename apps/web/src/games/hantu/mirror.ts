@@ -35,11 +35,16 @@ import {
   type FrightTune,
   type GhostPing,
   type HauntWorld,
+  NOISE_S,
+  type Noise,
   PING_S,
   SKINS,
   type Skin,
   TUNE,
 } from './world';
+
+/** Most creaky boards a round scatters (RAMP.beneran.traps, with room to spare). */
+const MAX_TRAPS = 16;
 
 /** Publish interval during the hunt (every 4th frame at 60 fps: the shell holds each publish 50 ms). */
 export const MIRROR_LIVE_MS = 60;
@@ -203,6 +208,8 @@ const G_REVEALED = 4;
 
 /** The red ping while it blinks: x, y (1/100 tile), age ms. */
 export type PingRow = [number, number, number];
+/** A creak while it rings: x, y (1/100 tile), age ms. */
+export type NoiseRow = [number, number, number];
 
 export type WhoRow = [number, string, Look, string];
 export type EndRowW = [number, string, Look, string, number, string];
@@ -238,6 +245,9 @@ export interface StageRow {
   rs: ResidentRow[];
   gh: GhostRow | null;
   pg: PingRow | null;
+  /** Creaky boards (tiles) and the creak ringing now. */
+  tr: [number, number][];
+  nz: NoiseRow | null;
 }
 
 /** Compact wire shape (short keys: it crosses the network about 16 times a second). */
@@ -336,6 +346,8 @@ function stageRow(w: HauntWorld, round: number, who: (id: number) => Who): Stage
     }),
     gh,
     pg: w.ping ? [q(w.ping.x), q(w.ping.y), Math.round(w.ping.age * 1000)] : null,
+    tr: w.traps.map((t) => [t.x, t.y]),
+    nz: w.noise ? [q(w.noise.x), q(w.noise.y), Math.round(w.noise.age * 1000)] : null,
   };
 }
 
@@ -409,6 +421,8 @@ export interface MirrorStage {
   residents: MirrorResident[];
   ghost: MirrorGhost | null;
   ping: GhostPing | null;
+  traps: { x: number; y: number }[];
+  noise: Noise | null;
 }
 
 /** A validated, decoded packet. */
@@ -542,6 +556,14 @@ function parsePing(v: unknown): GhostPing | null {
   return { x: x / Q, y: y / Q, age: age / 1000 };
 }
 
+function parseNoise(v: unknown): Noise | null {
+  if (!Array.isArray(v) || v.length !== 3) return null;
+  const [x, y, age] = v as unknown[];
+  if (!inX(x) || !inY(y) || !isNat(age) || age > NOISE_S * 1000) return null;
+  // Who creaked stays on the Host (the far-away stage only draws the ring).
+  return { x: x / Q, y: y / Q, age: age / 1000, by: -1 };
+}
+
 function parseStage(v: unknown, map: MapId): MirrorStage | null {
   if (!isObj(v)) return null;
   const doors = MAPS[map].doors.length;
@@ -560,6 +582,13 @@ function parseStage(v: unknown, map: MapId): MirrorStage | null {
   const ghost = v.gh === null ? null : parseGhost(v.gh);
   const ping = v.pg === null ? null : parsePing(v.pg);
   if ((v.gh !== null && !ghost) || (v.pg !== null && !ping)) return null;
+  const traps = parseList(v.tr, MAX_TRAPS, (x) => {
+    if (!Array.isArray(x) || x.length !== 2) return null;
+    const [tx, ty] = x as unknown[];
+    return isNat(tx) && tx < COLS && isNat(ty) && ty < ROWS ? { x: tx, y: ty } : null;
+  });
+  const noise = v.nz === null ? null : parseNoise(v.nz);
+  if (!traps || (v.nz !== null && !noise)) return null;
   return {
     round: v.rd,
     left: v.left,
@@ -573,6 +602,8 @@ function parseStage(v: unknown, map: MapId): MirrorStage | null {
     residents,
     ghost,
     ping,
+    traps,
+    noise,
   };
 }
 
@@ -726,6 +757,8 @@ export class MirrorWorld implements StageModel {
   readonly residents: ReplicaResident[];
   ghost: MirrorGhost | null = null;
   ping: GhostPing | null = null;
+  traps: { x: number; y: number }[];
+  noise: Noise | null = null;
   exitOpen = false;
   fuse = 0;
   fuseOn = false;
@@ -742,6 +775,7 @@ export class MirrorWorld implements StageModel {
     this.tune = FRIGHT[s.fright];
     this.round = s.stage.round;
     this.keys = s.stage.keys.map((k) => ({ ...k }));
+    this.traps = s.stage.traps.map((t) => ({ ...t }));
     this.residents = s.stage.residents.map((r) => ({
       id: r.id,
       x: r.x,
@@ -832,6 +866,9 @@ export class MirrorWorld implements StageModel {
     const p = a.ping;
     const run = span.a.hold ? 0 : Math.max(0, span.at - span.a.t) / 1000;
     this.ping = p && p.age + run < PING_S ? { x: p.x, y: p.y, age: p.age + run } : null;
+    const nz = a.noise;
+    this.noise = nz && nz.age + run < NOISE_S ? { ...nz, age: nz.age + run } : null;
+    this.traps = a.traps.map((t) => ({ ...t }));
   }
 }
 

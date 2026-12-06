@@ -5,10 +5,17 @@
  * of light on the ghost (max 3), +1 per narrow escape (max 2); the ghost +2 per catch and +3
  * when the ghost side wins.
  *
+ * Pressure (PRD 6.6, wave 2): each later round the ghost is a little faster, creaky boards are
+ * scattered through the house, on Seram Beneran a caught resident loses CAUGHT points of the
+ * round, and the last round (of two or more) scores double.
+ *
  * Phases: setup → reveal → hunt → end → (reveal of the next round | done).
  */
 import { MAPS, type MapId } from './maps';
-import { type Fright, type HauntEvent, HauntWorld, SKINS, type Skin } from './world';
+import { type Fright, type HauntEvent, HauntWorld, RAMP, SKINS, type Skin } from './world';
+
+/** Points of the last round count this many times (when there are two rounds or more). */
+export const FINAL_MULT = 2;
 
 export const REVEAL_S = 4.5;
 export const END_S = 6.5;
@@ -42,6 +49,10 @@ export interface RoundResult {
   escaped: number;
   residents: number;
   points: Map<number, number>;
+  /** The last round, scored double. */
+  final: boolean;
+  /** Points caught residents lost (Seram Beneran). */
+  lost: Map<number, number>;
 }
 
 export type MatchEvent =
@@ -188,6 +199,11 @@ export class HauntMatch {
     return this.ghostId === this.cpuId;
   }
 
+  /** The current round is the double-points finale. */
+  get isFinal(): boolean {
+    return this.rounds > 1 && this.round === this.rounds - 1;
+  }
+
   private beginRound(): void {
     const here = this.connected().map((p) => p.id);
     const ids = here.length ? here : this.people.slice(0, 1).map((p) => p.id);
@@ -203,6 +219,8 @@ export class HauntMatch {
       skin,
       rnd: this.rnd,
       ghostSpeedMul: ghostId === this.cpuId ? this.cpuSpeed : 1,
+      roundMul: 1 + RAMP[this.fright].roundStep * this.round,
+      trapCount: RAMP[this.fright].traps,
     });
     // Shuffled: a human ghost always shown last would give the secret role away on the screen.
     this.cast = shuffled(ghostId === this.cpuId ? residents : [...residents, ghostId], this.rnd);
@@ -248,15 +266,22 @@ export class HauntMatch {
     const w = this.world;
     if (!w || this.phase !== 'hunt') return;
     const points = new Map<number, number>();
+    const lost = new Map<number, number>();
+    const mult = this.isFinal ? FINAL_MULT : 1;
+    const cost = RAMP[this.fright].caughtCost;
     for (const r of w.residents) {
       const s = r.stats;
       const escaped = r.state === 'out';
-      const pts =
+      const earned =
         (escaped ? 3 : 0) +
         s.keys +
         (s.fuse >= 1.5 ? 1 : 0) +
         Math.min(3, Math.floor(s.lit / 3)) +
         Math.min(2, s.near);
+      // Seram Beneran: getting caught costs (never below zero for the round).
+      const minus = r.state === 'fly' ? Math.min(cost, earned) : 0;
+      if (minus > 0) lost.set(r.id, minus * mult);
+      const pts = (earned - minus) * mult;
       points.set(r.id, pts);
       const t = this.tallies.get(r.id) ?? emptyTally(r.id);
       t.points += pts;
@@ -269,7 +294,7 @@ export class HauntMatch {
       this.tallies.set(r.id, t);
     }
     const g = w.ghost;
-    const gp = g.catches * 2 + (winner === 'hantu' ? 3 : 0);
+    const gp = (g.catches * 2 + (winner === 'hantu' ? 3 : 0)) * mult;
     points.set(g.id, gp);
     const gt = this.tallies.get(g.id) ?? emptyTally(g.id);
     gt.points += gp;
@@ -282,6 +307,8 @@ export class HauntMatch {
       escaped: w.escapedCount(),
       residents: w.residents.length,
       points,
+      final: this.isFinal,
+      lost,
     });
     this.setPhase('end');
   }

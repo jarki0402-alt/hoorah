@@ -8,6 +8,12 @@
  * keys and charge the fuse box; then the exit opens and they escape. A caught resident becomes a
  * firefly that drifts freely and lights the way. The round ends when nobody is left inside or
  * the time is up; residents win when at least half of them escaped.
+ *
+ * Ramp (PRD 6.6, wave 2): every round goes calm (tenang), then the ghost grows bolder once two
+ * keys are found or 40% of the time has gone (naik), then midnight (puncak: the exit opened or
+ * the last seconds) makes it faster still. Creaky floorboards (jebakan bunyi) are scattered
+ * through the house: running over one (on Beneran also walking) creaks, rings the spot on the
+ * main screen and tells the ghost where someone is.
  */
 
 import { inCone, lineOfSight, type Opaque, opaqueFor } from './light';
@@ -61,6 +67,83 @@ export const TUNE = {
   flyGlow: 2,
 } as const;
 
+export type RampStage = 'tenang' | 'naik' | 'puncak';
+export const RAMP_STAGES: readonly RampStage[] = ['tenang', 'naik', 'puncak'];
+
+/**
+ * Pressure per fright: ghost speed in the rising and midnight stages, seconds left when midnight
+ * starts, the extra speed per later round, creaky boards, whether walking creaks too, and the
+ * points a caught resident loses.
+ */
+export interface RampTune {
+  riseMul: number;
+  climaxMul: number;
+  climaxS: number;
+  roundStep: number;
+  traps: number;
+  walkCreaks: boolean;
+  caughtCost: number;
+}
+
+export const RAMP: Record<Fright, RampTune> = {
+  ringan: {
+    riseMul: 1.05,
+    climaxMul: 1.1,
+    climaxS: 50,
+    roundStep: 0.03,
+    traps: 4,
+    walkCreaks: false,
+    caughtCost: 0,
+  },
+  beneran: {
+    riseMul: 1.1,
+    climaxMul: 1.2,
+    climaxS: 60,
+    roundStep: 0.05,
+    traps: 7,
+    walkCreaks: true,
+    caughtCost: 2,
+  },
+};
+/** A board creaks again only after this long. */
+export const TRAP_REARM_S = 6;
+/** How long a creak rings on the main screen. */
+export const NOISE_S = 1.8;
+/** Boards stay this far (tiles) from starts, keys, the fuse, the exits and each other. */
+const TRAP_SPACE = 3;
+
+export interface Trap extends Pt {
+  /** Seconds until it can creak again. */
+  cd: number;
+}
+
+export interface Noise {
+  x: number;
+  y: number;
+  age: number;
+  by: number;
+}
+
+/** Spots for creaky boards: plain floor away from everything that matters and from each other. */
+export function placeTraps(m: HauntMap, keys: readonly Pt[], count: number, rnd: () => number): Pt[] {
+  if (count <= 0) return [];
+  const avoid: Pt[] = [...m.spawns, ...keys, m.fuse, ...m.exits, m.ghost];
+  const far = (x: number, y: number, list: readonly Pt[]) =>
+    list.every((p) => Math.hypot(p.x - x, p.y - y) >= TRAP_SPACE);
+  const pool: Pt[] = [];
+  for (let y = 1; y < ROWS - 1; y++)
+    for (let x = 1; x < COLS - 1; x++) {
+      const t = tileAt(m, x, y);
+      if ((t === Tile.Floor || t === Tile.Rug) && far(x, y, avoid)) pool.push({ x, y });
+    }
+  const out: Pt[] = [];
+  while (out.length < count && pool.length) {
+    const p = pool.splice(Math.floor(rnd() * pool.length), 1)[0]!;
+    if (far(p.x, p.y, out)) out.push(p);
+  }
+  return out;
+}
+
 export interface FrightTune {
   ghostSpeed: number;
   range: number;
@@ -105,6 +188,8 @@ export interface ResidentStats {
   /** Round time at escape, or -1. */
   escapedAt: number;
   flyS: number;
+  /** Creaky boards this resident stepped on. */
+  creaks: number;
 }
 
 export interface Resident {
@@ -164,6 +249,8 @@ export type HauntEvent =
   | { type: 'near'; id: number }
   | { type: 'battery'; id: number }
   | { type: 'ping'; x: number; y: number }
+  | { type: 'creak'; id: number; x: number; y: number }
+  | { type: 'ramp'; stage: RampStage }
   | { type: 'over'; winner: 'penghuni' | 'hantu' };
 
 export interface WorldSetup {
@@ -174,6 +261,10 @@ export interface WorldSetup {
   skin: Skin;
   rnd?: () => number;
   ghostSpeedMul?: number;
+  /** Extra ghost speed of a later round (1 = the first). */
+  roundMul?: number;
+  /** Creaky boards to scatter (0 = none). */
+  trapCount?: number;
 }
 
 export class HauntWorld {
@@ -197,6 +288,12 @@ export class HauntWorld {
   winner: 'penghuni' | 'hantu' | null = null;
   /** The ghost's spot blinking on the main screen right now, if any. */
   ping: GhostPing | null = null;
+  readonly ramp: RampTune;
+  stage: RampStage = 'tenang';
+  readonly roundMul: number;
+  readonly traps: Trap[];
+  /** The last creak while it rings. */
+  noise: Noise | null = null;
   /** Seconds to the next timed ping, and to the earliest next ping of any kind. */
   pingIn: number;
   private pingGap = 0;
@@ -210,6 +307,8 @@ export class HauntWorld {
     this.map = s.map;
     this.fright = s.fright;
     this.tune = FRIGHT[s.fright];
+    this.ramp = RAMP[s.fright];
+    this.roundMul = s.roundMul ?? 1;
     this.pingIn = PING[s.fright].every;
     const rnd = s.rnd ?? Math.random;
     s.residents.forEach((id, i) => {
@@ -231,7 +330,7 @@ export class HauntWorld {
         heart: 0,
         nearArmed: false,
         nearCd: 0,
-        stats: { keys: 0, fuse: 0, lit: 0, near: 0, escapedAt: -1, flyS: 0 },
+        stats: { keys: 0, fuse: 0, lit: 0, near: 0, escapedAt: -1, flyS: 0, creaks: 0 },
       });
     });
     this.ghost = {
@@ -250,6 +349,7 @@ export class HauntWorld {
       speedMul: s.ghostSpeedMul ?? 1,
     };
     this.keys = pickKeys(s.map, rnd).map((k) => ({ ...k, taken: false, by: -1 }));
+    this.traps = placeTraps(s.map, this.keys, s.trapCount ?? 0, rnd).map((p) => ({ ...p, cd: 0 }));
     this.doorShut = s.map.doors.map(() => 0);
     s.map.doors.forEach((d, i) => {
       this.doorIndex.set(d.y * COLS + d.x, i);
@@ -259,6 +359,19 @@ export class HauntWorld {
 
   get timeLeft(): number {
     return Math.max(0, this.tune.roundS - this.t);
+  }
+
+  /** The ramp stage the round has reached by now (it never steps back). */
+  rampNow(): RampStage {
+    if (this.exitOpen || this.timeLeft <= this.ramp.climaxS) return 'puncak';
+    if (this.stage === 'naik' || this.keysFound >= 2 || this.t >= this.tune.roundS * 0.4) return 'naik';
+    return this.stage;
+  }
+
+  /** Ghost speed multiplier of the ramp stage and the round. */
+  pressure(): number {
+    const s = this.stage === 'puncak' ? this.ramp.climaxMul : this.stage === 'naik' ? this.ramp.riseMul : 1;
+    return s * this.roundMul;
   }
 
   drainEvents(): HauntEvent[] {
@@ -439,14 +552,24 @@ export class HauntWorld {
     g.silau = Math.max(0, g.silau - step);
 
     for (const r of this.residents) this.stepResident(r, step);
+    const stage = this.rampNow();
+    if (stage !== this.stage) {
+      this.stage = stage;
+      this.events.push({ type: 'ramp', stage });
+    }
     const gs =
-      this.tune.ghostSpeed * SKIN_TRAITS[g.skin].speed * g.speedMul * (g.silau > 0 ? TUNE.silauSlow : 1);
+      this.tune.ghostSpeed *
+      SKIN_TRAITS[g.skin].speed *
+      g.speedMul *
+      this.pressure() *
+      (g.silau > 0 ? TUNE.silauSlow : 1);
     this.move(g, g.inX * gs * step, g.inY * gs * step, 'ghost', TUNE.ghostHalf);
     g.x = Math.max(0.6, Math.min(COLS - 0.6, g.x));
     g.y = Math.max(0.6, Math.min(ROWS - 0.6, g.y));
 
     this.updateLight(step);
     this.updateCatch();
+    this.updateTraps(step);
     this.updatePing(step);
     this.updateObjectives(step);
     this.checkOver();
@@ -542,6 +665,28 @@ export class HauntWorld {
           r.nearCd = 4;
           this.events.push({ type: 'near', id: r.id });
         }
+      }
+    }
+  }
+
+  /** Creaky boards: running over one (walking too on Beneran) rings the spot for everyone. */
+  private updateTraps(dt: number): void {
+    if (this.noise) {
+      this.noise.age += dt;
+      if (this.noise.age >= NOISE_S) this.noise = null;
+    }
+    for (const tr of this.traps) {
+      tr.cd = Math.max(0, tr.cd - dt);
+      if (tr.cd > 0) continue;
+      for (const r of this.residents) {
+        if (r.state !== 'in' || Math.floor(r.x) !== tr.x || Math.floor(r.y) !== tr.y) continue;
+        const moving = r.inX !== 0 || r.inY !== 0;
+        if (!moving || !(r.running || this.ramp.walkCreaks)) continue;
+        tr.cd = TRAP_REARM_S;
+        r.stats.creaks++;
+        this.noise = { x: tr.x + 0.5, y: tr.y + 0.5, age: 0, by: r.id };
+        this.events.push({ type: 'creak', id: r.id, x: tr.x + 0.5, y: tr.y + 0.5 });
+        break;
       }
     }
   }

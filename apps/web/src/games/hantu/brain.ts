@@ -7,6 +7,9 @@
  * Paths: breadth-first search over the cells the ghost can float through (everything but walls
  * and the exit), recomputed a few times a second.
  *
+ * Wave 2 (PRD 6.6): it hears creaky boards from across the house and goes to look, searches
+ * around the last place it saw someone before giving up, and at midnight guards the exit.
+ *
  * Computer residents (`?demo=N` only, never in a real session): `ResidentBrain` walks to the
  * keys, the fuse and the exit, sweeps its flashlight as it goes, shines on a ghost it spots and
  * runs from one that gets too close.
@@ -78,6 +81,11 @@ export class GhostBrain {
   private powerT = 0;
   private stuck = 0;
   private lastPos: Pt = { x: 0, y: 0 };
+  /** Seconds left searching around the last place it noticed someone (or heard a creak). */
+  private search = 0;
+  private searchAt: Pt | null = null;
+  /** The creak it already reacted to (by its spot and age, so one creak is heard once). */
+  private heard: { x: number; y: number } | null = null;
 
   constructor(
     readonly skill: number,
@@ -129,17 +137,37 @@ export class GhostBrain {
         preyD = d;
       }
     }
+    const n = w.noise;
+    const fresh = n && (!this.heard || this.heard.x !== n.x || this.heard.y !== n.y);
     if (prey) {
       if (this.chasing !== prey.id) {
         this.chasing = prey.id;
         this.react = bySkill(this.skill, 0.8, 0.25) * (0.6 + this.rnd() * 0.8);
       }
       this.target = { x: Math.floor(prey.x), y: Math.floor(prey.y) };
+      this.searchAt = this.target;
+      this.search = bySkill(this.skill, 1.5, 5);
       this.usePowers(w, prey, preyD);
+    } else if (n && fresh && Math.hypot(n.x - g.x, n.y - g.y) <= bySkill(this.skill, 9, 30)) {
+      // A creak: go and look, then search around it.
+      this.heard = { x: n.x, y: n.y };
+      this.chasing = null;
+      this.target = { x: Math.floor(n.x), y: Math.floor(n.y) };
+      this.searchAt = this.target;
+      this.search = bySkill(this.skill, 2, 6);
+      this.react = bySkill(this.skill, 0.7, 0.2);
+      this.repath = 0;
     } else {
       this.chasing = null;
-      if (!this.target || (Math.floor(g.x) === this.target.x && Math.floor(g.y) === this.target.y))
-        this.target = this.patrol(w);
+      const arrived =
+        !this.target || (Math.floor(g.x) === this.target.x && Math.floor(g.y) === this.target.y);
+      if (arrived) {
+        if (this.search > 0 && this.searchAt) {
+          // Lost them: sweep the cells around where they were before patrolling again.
+          this.target = this.around(w, this.searchAt);
+        } else this.target = this.patrol(w);
+      }
+      this.search = Math.max(0, this.search - dt);
     }
     if (this.react > 0) return { x: 0, y: 0 };
 
@@ -176,12 +204,25 @@ export class GhostBrain {
     return { x: dx / d, y: dy / d };
   }
 
+  /** A passable cell a few tiles around `at` (the search sweep). */
+  private around(w: HauntWorld, at: Pt): Pt {
+    for (let tries = 0; tries < 8; tries++) {
+      const x = at.x + Math.round((this.rnd() * 2 - 1) * 3);
+      const y = at.y + Math.round((this.rnd() * 2 - 1) * 3);
+      if (x > 0 && y > 0 && x < COLS - 1 && y < ROWS - 1 && passable(w.map, x, y)) return { x, y };
+    }
+    return at;
+  }
+
   /** Somewhere worth haunting: an untaken key, the fuse while it is off, the exit late on. */
   private patrol(w: HauntWorld): Pt {
     const spots: Pt[] = [];
     for (const k of w.keys) if (!k.taken) spots.push(k);
     if (!w.fuseOn) spots.push(w.map.fuse, w.map.fuse);
     if (w.exitOpen || w.keysFound >= 2) for (const e of w.map.exits) spots.push({ x: e.x, y: e.y - 1 });
+    // Midnight: a sharp ghost guards the way out.
+    if (w.stage === 'puncak' && this.rnd() < bySkill(this.skill, 0.2, 0.7))
+      for (const e of w.map.exits) spots.push({ x: e.x, y: e.y - 1 }, { x: e.x, y: e.y - 1 });
     for (const l of w.map.lamps) spots.push(l);
     const pick = spots[Math.floor(this.rnd() * spots.length)] ?? w.map.ghost;
     // A floor cell next to solid spots (the fuse box) so the path can end there.

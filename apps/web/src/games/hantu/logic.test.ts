@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { GhostBrain, nextStep } from './brain';
 import { castRay, inCone, lineOfSight, opaqueFor } from './light';
-import { ghostFor, HauntMatch, REVEAL_S, shuffled } from './logic';
+import { FINAL_MULT, ghostFor, HauntMatch, REVEAL_S, shuffled } from './logic';
 import { COLS, MAP_IDS, MAPS, pickKeys, ROWS, Tile, tileAt } from './maps';
 import { buildResult, pickAwards } from './results';
-import { HauntWorld, PING_S, TUNE } from './world';
+import { HauntWorld, PING_S, placeTraps, RAMP, TRAP_REARM_S, TUNE } from './world';
 
 function seq(seed = 1): () => number {
   let s = seed;
@@ -318,5 +318,156 @@ describe('role deal order', () => {
       lastSeen.add(out[out.length - 1]!);
     }
     expect(lastSeen.size).toBeGreaterThan(1);
+  });
+});
+
+describe('pressure (PRD 6.6, wave 2)', () => {
+  function trapWorld(fright: 'ringan' | 'beneran', residents = [1, 2]) {
+    return new HauntWorld({
+      map: MAPS.rumah,
+      fright,
+      residents,
+      ghostId: 9,
+      skin: 'bayangan',
+      rnd: seq(11),
+      trapCount: RAMP[fright].traps,
+    });
+  }
+
+  it('scatters creaky boards on plain floor, away from starts, keys, fuse, exits and each other', () => {
+    const w = trapWorld('beneran');
+    expect(w.traps.length).toBe(RAMP.beneran.traps);
+    const avoid = [...w.map.spawns, ...w.keys, w.map.fuse, ...w.map.exits, w.map.ghost];
+    for (const t of w.traps) {
+      expect([Tile.Floor, Tile.Rug]).toContain(tileAt(w.map, t.x, t.y));
+      for (const p of avoid) expect(Math.hypot(p.x - t.x, p.y - t.y)).toBeGreaterThanOrEqual(3);
+      for (const o of w.traps)
+        if (o !== t) expect(Math.hypot(o.x - t.x, o.y - t.y)).toBeGreaterThanOrEqual(3);
+    }
+    expect(placeTraps(MAPS.rumah, [], 0, seq(1))).toEqual([]);
+  });
+
+  it('creaks under a running resident (Ringan) or any step (Beneran), then rests before creaking again', () => {
+    for (const fright of ['ringan', 'beneran'] as const) {
+      const w = trapWorld(fright);
+      const t = w.traps[0]!;
+      const r = w.residents[0]!;
+      r.x = t.x + 0.5;
+      r.y = t.y + 0.5;
+      r.inX = 0.01;
+      r.wantRun = false;
+      w.update(1 / 60);
+      const walked = w.drainEvents().some((e) => e.type === 'creak');
+      expect(walked).toBe(fright === 'beneran');
+      r.x = t.x + 0.5;
+      r.wantRun = true;
+      r.stamina = 1;
+      w.update(1 / 60);
+      if (fright === 'ringan') {
+        expect(w.drainEvents().some((e) => e.type === 'creak')).toBe(true);
+        expect(w.noise?.by).toBe(r.id);
+      }
+      // Resting board: no second creak right away.
+      r.x = t.x + 0.5;
+      w.update(1 / 60);
+      expect(w.drainEvents().some((e) => e.type === 'creak')).toBe(false);
+      expect(r.stats.creaks).toBe(1);
+      expect(w.traps[0]!.cd).toBeGreaterThan(TRAP_REARM_S - 1);
+    }
+  });
+
+  it('ramps up inside a round: calm, bolder after two keys, faster at midnight', () => {
+    const w = trapWorld('beneran');
+    w.ghost.x = 1.5;
+    w.ghost.y = 1.5;
+    expect(w.stage).toBe('tenang');
+    expect(w.pressure()).toBe(1);
+    w.keysFound = 2;
+    w.update(1 / 60);
+    expect(w.stage).toBe('naik');
+    expect(w.drainEvents()).toContainEqual({ type: 'ramp', stage: 'naik' });
+    expect(w.pressure()).toBeCloseTo(RAMP.beneran.riseMul, 5);
+    w.t = w.tune.roundS - RAMP.beneran.climaxS + 0.01;
+    w.update(1 / 60);
+    expect(w.stage).toBe('puncak');
+    expect(w.pressure()).toBeCloseTo(RAMP.beneran.climaxMul, 5);
+    // Later rounds start faster.
+    const later = new HauntWorld({
+      map: MAPS.rumah,
+      fright: 'ringan',
+      residents: [1],
+      ghostId: 9,
+      skin: 'bayangan',
+      roundMul: 1.06,
+    });
+    expect(later.pressure()).toBeCloseTo(1.06, 5);
+  });
+
+  it('scores the last round double and charges a caught resident on Beneran', () => {
+    const m = new HauntMatch({ rounds: 2, offset: 0, cpuId: -1, rnd: seq(7) });
+    m.setPeople([
+      { id: 1, name: 'Rina', connected: true },
+      { id: 2, name: 'Tono', connected: true },
+      { id: 3, name: 'Dodi', connected: true },
+    ]);
+    m.pick('rumah');
+    m.next();
+    m.pick('beneran');
+    m.start();
+    expect(m.isFinal).toBe(false);
+    expect(m.world!.traps.length).toBe(RAMP.beneran.traps);
+    const firstMul = m.world!.roundMul;
+    for (let t = 0; t < REVEAL_S + 0.1; t += 1 / 30) m.update(1 / 30);
+    // A resident holding a key is caught: the key point goes, minus the Beneran cost.
+    const w = m.world!;
+    const victim = w.residents[0]!;
+    victim.stats.keys = 3;
+    w.ghost.x = victim.x;
+    w.ghost.y = victim.y;
+    m.update(1 / 60);
+    for (const r of w.residents) {
+      w.ghost.x = r.x;
+      w.ghost.y = r.y;
+      m.update(1 / 60);
+    }
+    expect(m.phase).toBe('end');
+    const first = m.lastResult()!;
+    expect(first.final).toBe(false);
+    expect(first.points.get(victim.id)).toBe(3 - RAMP.beneran.caughtCost);
+    expect(first.lost.get(victim.id)).toBe(RAMP.beneran.caughtCost);
+    for (let t = 0; t < 7; t += 1 / 30) m.update(1 / 30);
+    expect(m.isFinal).toBe(true);
+    expect(m.world!.roundMul).toBeGreaterThan(firstMul);
+    for (let t = 0; t < REVEAL_S + 0.1; t += 1 / 30) m.update(1 / 30);
+    const w2 = m.world!;
+    const ghost = w2.ghost.id;
+    for (const r of w2.residents) {
+      w2.ghost.x = r.x;
+      w2.ghost.y = r.y;
+      m.update(1 / 60);
+    }
+    const last = m.lastResult()!;
+    expect(last.final).toBe(true);
+    expect(last.points.get(ghost)).toBe((w2.residents.length * 2 + 3) * FINAL_MULT);
+  });
+
+  it('the computer ghost goes to look at a creak it hears', () => {
+    const w = trapWorld('ringan', [1]);
+    const brain = new GhostBrain(0.9, seq(2));
+    const t = w.traps[0]!;
+    w.residents[0]!.x = t.x + 0.5;
+    w.residents[0]!.y = t.y + 0.5;
+    w.noise = { x: t.x + 0.5, y: t.y + 0.5, age: 0, by: 1 };
+    // Keep the resident out of its senses: far, dark, still.
+    w.residents[0]!.light = false;
+    const before = Math.hypot(w.ghost.x - t.x, w.ghost.y - t.y);
+    for (let i = 0; i < 180; i++) {
+      const s = brain.update(w, 1 / 60);
+      w.setStick(9, s.x, s.y);
+      w.update(1 / 60);
+      w.residents[0]!.x = t.x + 0.5;
+      w.residents[0]!.y = t.y + 0.5;
+    }
+    expect(Math.hypot(w.ghost.x - t.x, w.ghost.y - t.y)).toBeLessThan(before);
   });
 });
