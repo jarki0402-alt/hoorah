@@ -43,6 +43,12 @@ export const STR = {
     bets: 'Sebelum soal, pasang taruhan rahasia di HP. Salah, poin taruhan hilang!',
     final: 'Satu soal terakhir. Semua masih bisa berbalik!',
   },
+  surpriseTitle: { kilat: 'SOAL KILAT', rebutan: 'REBUTAN' },
+  surpriseText: {
+    kilat: 'Waktu menjawab tinggal setengah, bonus cepat jadi dobel.',
+    rebutan: 'Hanya jawaban benar tercepat yang dapat poin, dan poinnya dobel!',
+  },
+  surpriseLost: 'Benar, tapi kalah cepat',
   betEyebrow: (n: number, total: number) => `TARUHAN · SOAL ${n} DARI ${total}`,
   betTitle: 'Pasang taruhan di HP!',
   betText: (category: string) => `Soal berikutnya: ${category}. Seberapa yakin kamu?`,

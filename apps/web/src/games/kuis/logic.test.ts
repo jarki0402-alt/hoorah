@@ -7,6 +7,7 @@ import {
   betFromFor,
   buildResult,
   computeAwards,
+  KILAT,
   type KuisEvent,
   KuisMatch,
   type KuisRules,
@@ -20,6 +21,7 @@ import {
   scoreAnswer,
   slotPlan,
   soloRecord,
+  surprisePlan,
   TIMING,
   warmUpCount,
 } from './logic';
@@ -1037,5 +1039,111 @@ describe('secret bets', () => {
     const end = viewFor(m, 2, revealAt + 99_000);
     const gap = m.record(1)!.score - m.record(2)!.score;
     expect(end).toMatchObject({ tone: 'lose', subtitle: `Kurang ${formatNumber(gap)} poin dari juara` });
+  });
+});
+
+describe('surprise rounds', () => {
+  function seedWith(
+    kind: 'kilat' | 'rebutan',
+    rules: KuisRules,
+    ids: number[],
+  ): { seed: number; round: number } {
+    for (let seed = 1; seed < 500; seed++) {
+      const plan = surprisePlan(rules, 10, seed, ids.length > 1);
+      const round = plan.indexOf(kind);
+      if (round >= 0) return { seed, round };
+    }
+    throw new Error(`no ${kind}`);
+  }
+
+  /** Answer everything right until the question of `round` is open; returns its start time. */
+  function playTo(m: KuisMatch, ids: number[], round: number): number {
+    let now = toFirstQuestion(m);
+    while (m.round < round) {
+      for (const id of ids) m.answer(id, m.question.answer, now + 800, now + 800);
+      now = toQuestion(m, nextPhase(m, now + 800));
+    }
+    return now;
+  }
+
+  it('never surprises on Santai, outside the middle act or without rivals for Rebutan', () => {
+    for (let seed = 0; seed < 200; seed++) {
+      expect(surprisePlan(RULES.santai, 10, seed, true).every((x) => x === null)).toBe(true);
+      const gila = surprisePlan(RULES.gila, 10, seed, true);
+      gila.forEach((x, i) => {
+        if (x === null) return;
+        expect(i).toBeGreaterThanOrEqual(warmUpCount(10));
+        expect(i).toBeLessThan(betFromFor(10));
+        expect(bannerFor(RULES.gila, i, 10)).toBeNull();
+      });
+      expect(surprisePlan(RULES.gila, 10, seed, false)).not.toContain('rebutan');
+    }
+  });
+
+  it('Soal Kilat halves the window (5 s at least) and doubles the speed bonus', () => {
+    const ids = [1, 2];
+    const { seed, round } = seedWith('kilat', RULES.gila, ids);
+    const m = new KuisMatch({
+      seed,
+      rounds: 10,
+      now: T0,
+      players: ids.map((id) => ({ id, connected: true })),
+      rules: RULES.gila,
+    });
+    const start = playTo(m, ids, round);
+    expect(m.surprise).toBe('kilat');
+    const normal = answerWindowMs(RULES.gila, round, 10);
+    expect(m.limit).toBe(Math.max(KILAT.minWindowMs, Math.round((normal * KILAT.windowMul) / 500) * 500));
+    m.answer(1, m.question.answer, start, start);
+    m.answer(2, wrongOf(m), start + 100, start + 100);
+    nextPhase(m, start + 100);
+    const o1 = m.outcomes.find((o) => o.playerId === 1)!;
+    expect(o1.score.speed).toBe(SCORING.speedMax * KILAT.speedMul);
+  });
+
+  it("Rebutan pays only the fastest correct answer, double, and keeps the others' streak", () => {
+    const ids = [1, 2, 3];
+    const { seed, round } = seedWith('rebutan', RULES.gila, ids);
+    const m = new KuisMatch({
+      seed,
+      rounds: 10,
+      now: T0,
+      players: ids.map((id) => ({ id, connected: true })),
+      rules: RULES.gila,
+    });
+    const start = playTo(m, ids, round);
+    expect(m.surprise).toBe('rebutan');
+    const streak2 = m.record(2)!.streak;
+    m.answer(1, m.question.answer, start + 1500, start + 1500);
+    m.answer(2, m.question.answer, start + 900, start + 900);
+    m.answer(3, wrongOf(m), start + 500, start + 500);
+    nextPhase(m, start + 1500);
+    const o1 = m.outcomes.find((o) => o.playerId === 1)!;
+    const o2 = m.outcomes.find((o) => o.playerId === 2)!;
+    const plain = scoreAnswer(true, 900, streak2, m.limit, 1, RULES.gila.loss);
+    expect(o2.score.total).toBe(plain.total * 2);
+    expect(o1.score).toMatchObject({ correct: true, total: 0 });
+    expect(m.record(1)!.streak).toBeGreaterThan(0);
+    expect(m.record(2)!.surpriseWins).toBe(1);
+    expect(m.record(1)!.surpriseWins).toBe(0);
+  });
+
+  it('reports honest title stats in the result', () => {
+    const ids = [1, 2];
+    const m = setup(ids, 3, RULES.santai);
+    let now = toFirstQuestion(m);
+    for (let i = 0; i < 3; i++) {
+      m.answer(1, m.question.answer, now + 700 + i * 100, now + 700 + i * 100);
+      m.answer(2, wrongOf(m), now + 400, now + 400);
+      now = nextPhase(m, now + 1000);
+      if (i < 2) now = toQuestion(m, nextPhase(m, now));
+    }
+    while (m.phase !== 'ended') now = nextPhase(m, now);
+    const r = buildResult(m, (id) => `P${id}`);
+    const s1 = r.stats?.find((s) => s.playerId === 1);
+    const s2 = r.stats?.find((s) => s.playerId === 2);
+    expect(s1).toMatchObject({ bestStreak: 3, fastestMs: 700, worstRank: 1, risks: 0 });
+    expect(s2).toMatchObject({ bestStreak: 0, worstRank: 2 });
+    expect(s2?.fastestMs).toBeUndefined();
   });
 });

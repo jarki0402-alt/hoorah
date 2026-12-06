@@ -445,6 +445,12 @@
   animation: rise-in 0.35s var(--ease-out);
 }
 
+.tk-pill.tk-surprise {
+  font-size: 22px;
+  background: #2dd4bf;
+  padding: 8px 22px;
+}
+
 .tk-banner {
   font-size: 104px;
   --stroke: 13px;

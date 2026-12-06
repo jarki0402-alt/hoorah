@@ -214,3 +214,40 @@ export const LEVEL = {
   unlockedSub: 'Tingkat Seru sudah tamat. Siap dengan yang lebih sulit?',
   tryGila: 'Coba Gila',
 } as const;
+
+/** Player titles on the results page and the phones (PRD 6.6 "Gelar pemain"): only measured facts. */
+export const TITLES = {
+  heading: 'Gelar pemain',
+  comeback: 'Raja Comeback',
+  comebackDesc: 'Sempat di posisi terakhir, akhirnya juara',
+  surprise: 'Raja Kejutan',
+  surpriseDesc: (n: number) => (n > 1 ? `Juara di ${n} ronde kejutan` : 'Juara di ronde kejutan'),
+  nekat: 'Si Paling Nekat',
+  nekatDesc: (risks: number, won: number) => `Ambil risiko besar ${risks} kali, ${won} berhasil`,
+  petir: 'Tangan Petir',
+  petirDesc: (seconds: string) => `Reaksi benar tercepat: ${seconds} detik`,
+  phoneEyebrow: 'GELARMU',
+  close: 'Tutup',
+} as const;
+
+/** Daily challenge on the home screen (PRD 6.6 "Tantangan harian"). */
+export const DAILY = {
+  card: 'Tantangan Harian',
+  eyebrow: 'TANTANGAN HARIAN',
+  title: (game: string) => game,
+  line: (level: string, goal: string) => `Tingkat ${level}: ${goal}`,
+  goal: {
+    win: 'menangkan pertandingan',
+    streak: (n: number) => `benar ${n} kali beruntun`,
+  },
+  done: 'Selesai hari ini',
+  todo: 'Belum selesai',
+  streak: (n: number) => `${n} hari berturut-turut`,
+  noStreak: 'Mulai rantai harianmu hari ini',
+  gilaLocked: 'Tingkat Gila belum terbuka: selesaikan game ini sekali di tingkat Seru dulu.',
+  newEachDay: 'Ganti setiap hari pukul 00.00 WIB, sama untuk semua layar.',
+  go: 'Coba tantangan',
+  completed: 'Tantangan harian selesai!',
+  completedSub: (n: number) =>
+    n > 1 ? `${n} hari berturut-turut. Besok ada tantangan baru.` : 'Besok ada tantangan baru.',
+} as const;

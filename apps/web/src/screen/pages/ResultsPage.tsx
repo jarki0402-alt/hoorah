@@ -19,7 +19,8 @@ import {
   sfx,
   tryGila,
 } from '../store';
-import { LEVEL, PARTY } from '../strings';
+import { DAILY, LEVEL, PARTY, TITLES } from '../strings';
+import { pickTitles } from '../titles';
 import { OfferLayer } from './OfferOverlay';
 
 const AWARD_ICON: Record<GameIcon, { icon: IconName; tint: string }> = {
@@ -100,6 +101,10 @@ export function ResultsPage() {
   const { result, gameId } = res;
   const byId = new Map([...(result.cpuPlayers ?? []), ...players.value].map((p) => [p.id, p]));
   const top = result.ranking.slice(0, 3);
+  // Player titles from the game's measured stats (none when it reports none); they take the room
+  // of the last awards so the column keeps clear of the buttons.
+  const titles = pickTitles(result);
+  const awardRoom = titles.length === 0 ? 4 : titles.length <= 2 ? 3 : 2;
   // One person chasing a record: no crown, no "1", just their score.
   const solo = result.ranking.length === 1;
   // Classic podium order: 2nd, 1st, 3rd.
@@ -231,7 +236,7 @@ export function ResultsPage() {
         {(result.awards?.length ?? 0) > 0 && (
           <div style={{ fontSize: 15, fontWeight: 800 }}>Penghargaan malam ini</div>
         )}
-        {(result.awards ?? []).slice(0, 4).map((a, i) => {
+        {(result.awards ?? []).slice(0, awardRoom).map((a, i) => {
           const p = byId.get(a.playerId);
           const look = AWARD_ICON[a.icon] ?? AWARD_ICON.star;
           return (
@@ -251,6 +256,31 @@ export function ResultsPage() {
             </div>
           );
         })}
+        {titles.length > 0 && (
+          <>
+            <div style={{ fontSize: 15, fontWeight: 800 }}>{TITLES.heading}</div>
+            <div class="title-chips">
+              {titles.map((t, i) => {
+                const p = byId.get(t.playerId);
+                return (
+                  <div
+                    class="title-chip"
+                    key={`${t.playerId}-${t.id}`}
+                    style={{ animationDelay: `${0.8 + i * 0.12}s` }}
+                  >
+                    {p && <Avatar look={p.look} ring={p.color} size={34} />}
+                    <div class="title-chip-text">
+                      <b class="title-chip-name">{t.title}</b>
+                      <span class="title-chip-desc">
+                        {p?.name ?? 'Pemain'} · {t.desc}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
         {result.ranking.length > 3 && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             {result.ranking.slice(3).map((r) => {
@@ -277,11 +307,22 @@ export function ResultsPage() {
           gap: 12,
         }}
       >
-        {unlocked && (
-          <div class="level-unlocked">
-            <Icon name="star" size={18} color="#111214" />
-            <b class="level-unlocked-title">{LEVEL.unlocked}</b>
-            <span>{LEVEL.unlockedSub}</span>
+        {(unlocked || res.daily) && (
+          <div style={{ display: 'flex', gap: 10 }}>
+            {res.daily && (
+              <div class="level-unlocked daily-complete">
+                <Icon name="check" size={18} color="#111214" />
+                <b class="level-unlocked-title">{DAILY.completed}</b>
+                <span>{DAILY.completedSub(res.daily.streak)}</span>
+              </div>
+            )}
+            {unlocked && (
+              <div class="level-unlocked">
+                <Icon name="star" size={18} color="#111214" />
+                <b class="level-unlocked-title">{LEVEL.unlocked}</b>
+                {!res.daily && <span>{LEVEL.unlockedSub}</span>}
+              </div>
+            )}
           </div>
         )}
         <div style={{ display: 'flex', gap: 12 }}>

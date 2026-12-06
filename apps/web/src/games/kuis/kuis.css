@@ -311,6 +311,10 @@
   color: #ff8a3d;
 }
 
+.kz-big.is-banner.is-surprise {
+  color: #2dd4bf;
+}
+
 .kz-bets {
   display: flex;
   justify-content: center;

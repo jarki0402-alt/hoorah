@@ -70,6 +70,11 @@ export const STR = {
   boardEyebrow: (round: number) => `SKOR SETELAH RONDE ${round}`,
   boardNext: (round: number) => `Ronde ${round} sebentar lagi…`,
   boardFinal: 'Ronde penentuan sebentar lagi…',
+  surpriseTitle: { berat: 'TALI BERAT', cincin: 'CINCIN KILAT' },
+  surpriseText: {
+    berat: 'Tali bergerak lebih lambat. Atur napas, ronde ini panjang!',
+    cincin: 'Cincin berputar lebih cepat, tarikan super lebih kuat!',
+  },
   boardRound: (round: number) => `R${round}`,
   champion: (t: Team) => `${TEAM_LABEL[t]} juara!`,
   score: (a: number, b: number) => `${a}–${b}`,

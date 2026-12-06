@@ -104,6 +104,31 @@ const GILA: LevelRules = {
   },
 };
 
+/**
+ * Kejutan per ronde (PRD 6.6), from the shared planner: never the first round, none on Santai.
+ * - berat:  "Tali Berat", the rope moves 30 % slower, so the round lasts and napas decides it.
+ * - cincin: "Cincin Kilat", the ring spins 30 % faster and every super pulls 2 taps harder.
+ */
+export const TARIK_SURPRISES = ['berat', 'cincin'] as const;
+export type TarikSurprise = (typeof TARIK_SURPRISES)[number];
+
+export interface SurpriseMod {
+  gainMul: number;
+  ringMul: number;
+  superAdd: number;
+}
+
+export const SURPRISE_MODS: Readonly<Record<TarikSurprise, SurpriseMod>> = {
+  berat: { gainMul: 0.7, ringMul: 1, superAdd: 0 },
+  cincin: { gainMul: 1, ringMul: 0.7, superAdd: 2 },
+};
+
+const NO_MOD: SurpriseMod = { gainMul: 1, ringMul: 1, superAdd: 0 };
+
+export function surpriseMod(s: TarikSurprise | null): SurpriseMod {
+  return s ? SURPRISE_MODS[s] : NO_MOD;
+}
+
 export function rulesFor(level: Level): LevelRules {
   return byLevel(level, { santai: SANTAI, seru: SERU, gila: GILA });
 }

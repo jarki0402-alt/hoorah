@@ -9,6 +9,7 @@ export type CardRow = 'fit' | 'heboh' | 'otak' | 'ramai' | 'santai' | 'all';
 
 export const PARTY_ID = 'party';
 export const RANDOM_ID = 'random';
+export const DAILY_ID = 'daily';
 
 export const cardFocusId = (game: GameId, row: CardRow): string => `card-${game}@${row}`;
 export const shelfId = (shelf: HomeSection): string => `shelf-${shelf}`;

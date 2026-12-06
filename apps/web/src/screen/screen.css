@@ -825,6 +825,49 @@ body {
   animation: pop-in 0.6s 0.4s var(--ease-pop) both;
 }
 
+/* Player titles: two to a row, the holder's avatar and the fact that earned it. */
+.title-chips {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.title-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  background: var(--surface);
+  border-radius: 999px;
+  padding: 6px 14px 6px 6px;
+  animation: rise-in 0.5s var(--ease-out) both;
+}
+
+.title-chip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.title-chip-name {
+  font-size: 14px;
+  color: var(--yellow);
+}
+
+.title-chip-desc {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Today's daily challenge was completed by this game: a filled green line. */
+.level-unlocked.daily-complete {
+  background: #22b35e;
+}
+
 /* ------------------------------------------------------------ overlays */
 
 .toasts {

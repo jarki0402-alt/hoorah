@@ -33,10 +33,16 @@ export interface TeamHud {
 export type Overlay =
   | { kind: 'none' }
   | { kind: 'waiting'; players: HudMember[] }
-  | { kind: 'count'; value: number; round: string; note: string }
+  | { kind: 'count'; value: number; round: string; note: string; surprise: string | null }
   | { kind: 'go' }
   | { kind: 'roundEnd'; winner: Team | null; reason: string }
-  | { kind: 'scoreboard'; round: number; history: (Team | null)[]; next: string }
+  | {
+      kind: 'scoreboard';
+      round: number;
+      history: (Team | null)[];
+      next: string;
+      surprise: string | null;
+    }
   | { kind: 'matchEnd'; winner: Team; score: string };
 
 export interface HudState {
@@ -472,6 +478,7 @@ function OverlayView({ hud }: { hud: Hud }) {
       return (
         <div class="tk-overlay">
           <div class="tk-pill">{o.round}</div>
+          {o.surprise && <div class="tk-pill tk-surprise">{o.surprise}</div>}
           <div class="display outline-text tk-count-num" key={o.value}>
             {o.value}
           </div>
@@ -519,6 +526,7 @@ function OverlayView({ hud }: { hud: Hud }) {
                 </div>
               ))}
             </div>
+            {o.surprise && <div class="tk-pill tk-surprise">{o.surprise}</div>}
             <div class="tk-sub">{o.next}</div>
             <div class="tk-progress">
               <i />

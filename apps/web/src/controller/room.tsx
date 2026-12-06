@@ -36,7 +36,7 @@ import {
   vibrationOn,
   view,
 } from './store';
-import { AVATAR, STR } from './strings';
+import { AVATAR, STR, TITLE } from './strings';
 import { useControllerTheme } from './themes';
 import { TutorialPhone } from './tutorial';
 import { GameView } from './views';
@@ -445,9 +445,38 @@ export function RoomView() {
         />
       )}
       {leaving && <LeaveSheet onClose={() => setLeaving(false)} />}
+      <MyTitle />
       <HostOfferLayer />
       <Overlays />
     </>
+  );
+}
+
+/**
+ * The title this player earned, once per results page: a card over the phone, closed with one tap.
+ * Shows nothing when the game reported no stat that earns this player a title.
+ */
+function MyTitle() {
+  const pg = platform.value;
+  const myId = me.value?.id;
+  const mine = pg.page === 'results' ? pg.titles?.find((t) => t.id === myId) : undefined;
+  const key = mine ? `${pg.gameId ?? ''}|${mine.title}|${mine.desc}` : '';
+  const [closed, setClosed] = useState('');
+  if (!mine || closed === key) return null;
+  return (
+    <div class="sheet" role="dialog" aria-label={mine.title}>
+      <div class="sheet-card title-card">
+        <div class="title-card-eyebrow">{TITLE.eyebrow}</div>
+        <div class="round-icon big title-card-icon" aria-hidden="true">
+          <Icon name="star" size={30} stroke={2.4} />
+        </div>
+        <h2 class="title sheet-title">{mine.title}</h2>
+        <div class="muted">{mine.desc}</div>
+        <button type="button" class="big-btn" style={{ alignSelf: 'stretch' }} onClick={() => setClosed(key)}>
+          {TITLE.close}
+        </button>
+      </div>
+    </div>
   );
 }
 

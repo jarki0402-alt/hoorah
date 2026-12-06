@@ -110,7 +110,11 @@ export class Director {
   ) {
     this.fx = new StageEffects(scene, hud);
     this.level = levelFrom(game.settings);
-    this.match = new KarungMatch({ rounds: parseRounds(game.settings.rounds), level: this.level });
+    this.match = new KarungMatch({
+      rounds: parseRounds(game.settings.rounds),
+      level: this.level,
+      seed: Math.floor(Math.random() * 2 ** 31),
+    });
     scene.trackLength = this.match.tuning.trackLength;
     scene.hopMs = this.match.tuning.hopMs;
     this.cpus = soloOpponents(game.players, SOLO_OPPONENTS);
@@ -651,7 +655,11 @@ export class Director {
           kind: 'standings',
           eyebrow: STR.boardEyebrow(m.race, m.totalRaces),
           rows: this.boardRows(),
-          next: m.isFinalRace() ? STR.boardLast : STR.boardNext(m.race + 1),
+          next: m.isFinalRace()
+            ? STR.boardLast
+            : m.surpriseOf(m.race + 1) === 'dobel'
+              ? STR.boardDouble
+              : STR.boardNext(m.race + 1),
         };
       case 'matchEnd':
       case 'done': {
@@ -671,6 +679,7 @@ export class Director {
   private countLabel(): string {
     const m = this.match;
     const bpm = m.tempo.bpmAt(m.raceStartServer);
+    if (m.surprise === 'dobel') return STR.countDouble(m.race, m.totalRaces, bpm);
     if (m.race > 1 && m.isFinalRace()) return STR.countFinal(m.race, m.totalRaces, bpm);
     if (m.race > 1 && m.act > 1 && !onSongTempo(m.raceRules))
       return STR.countFaster(m.race, m.totalRaces, bpm);

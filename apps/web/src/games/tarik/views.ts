@@ -42,6 +42,8 @@ export function waitingView(match: TarikMatch, id: number): ControllerView {
 }
 
 function countdownSubtitle(match: TarikMatch, team: Team): string {
+  const surprise = match.surprise;
+  if (surprise) return `${STR.surpriseTitle[surprise]}! ${STR.surpriseText[surprise]}`;
   if (match.history.length === 0) return match.rules.stamina ? STR.countdownBreath : STR.countdownFirst;
   if (match.isDecider()) return STR.countdownFinal;
   const last = match.history[match.history.length - 1];

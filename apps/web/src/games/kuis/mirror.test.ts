@@ -1,6 +1,6 @@
 import type { PlayerInfo } from '@hoorah/protocol';
 import { describe, expect, it } from 'vitest';
-import { KuisMatch, RULES, TIMING } from './logic';
+import { KuisMatch, RULES, surprisePlan, TIMING } from './logic';
 import { applyMirror, type KuisMirror, type MirrorExtras, MirrorScene, toMirror } from './mirror';
 
 const T0 = 1_000_000;
@@ -205,6 +205,29 @@ describe('kuis mirror', () => {
     expect(scene.banner).toBe('faster');
     expect(scene.limit).toBeLessThan(15_000);
     expect(scene.betFrom).toBe(7);
+  });
+
+  it('carries the surprise of the round, and reads old states without one', () => {
+    let seed = 1;
+    while (!surprisePlan(RULES.gila, 10, seed, true).includes('rebutan')) seed++;
+    const m = new KuisMatch({
+      seed,
+      rounds: 10,
+      now: T0,
+      players: [1, 2].map((id) => ({ id, connected: true })),
+      rules: RULES.gila,
+    });
+    const round = m.surprises.indexOf('rebutan');
+    let t = T0;
+    while (m.round < round) {
+      t += 50;
+      m.tick(t);
+    }
+    const state = toMirror(m, t, false, extras());
+    expect(new MirrorScene(wire(state)).surprise).toBe('rebutan');
+    const { ks: _gone, ...old } = state;
+    expect(new MirrorScene(wire(old as KuisMirror)).surprise).toBeNull();
+    expect(applyMirror({ ...state, ks: 'bogus' })?.ks).toBeNull();
   });
 
   it('stays small for a full room', () => {

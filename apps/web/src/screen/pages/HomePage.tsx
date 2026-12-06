@@ -13,13 +13,15 @@ import { allGames, cardTag, type HomeRow, type HomeSection, homeRows } from '../
 import { KeyArt } from '../../shared/keyart';
 import { Icon } from '../../shared/ui';
 import { AccessTag, FocusButton, InvitePanel, TopBar } from '../components';
-import { cardFocusId, cardGame, PARTY_ID, RANDOM_ID, shelfId, shelfOf } from '../homeFocus';
+import { cardFocusId, cardGame, DAILY_ID, PARTY_ID, RANDOM_ID, shelfId, shelfOf } from '../homeFocus';
 import { focus, focused, focusFromPointer, press, setFocusMap } from '../nav';
 import { PARTY_GAMES, partyPool } from '../party';
 import { REMOTE_ID, RemoteButton, RemoteChip, RemotePanel } from '../remote';
 import { PartyCardArt, PartyHeroArt, RandomCardArt, RandomHeroArt } from '../specialArt';
 import {
   connected,
+  type DailyNow,
+  dailyNow,
   goJoin,
   homeJump,
   homeTab,
@@ -27,6 +29,7 @@ import {
   inviting,
   isMirror,
   offer,
+  openDaily,
   openDetail,
   openRemotePanel,
   recent,
@@ -39,7 +42,7 @@ import {
   TOP_BAR_IDS,
   wheelView,
 } from '../store';
-import { HOME, REMOTE } from '../strings';
+import { DAILY, HOME, LEVEL, REMOTE } from '../strings';
 import { OfferLayer } from './OfferOverlay';
 import { WheelOverlay } from './WheelOverlay';
 import './home.css';
@@ -67,9 +70,10 @@ function chunk<T>(list: readonly T[], size: number): T[][] {
   return out;
 }
 
-/** The two special cards that open every shelf. */
-const SPECIALS = [PARTY_ID, RANDOM_ID] as const;
+/** The special cards that open every shelf: Mode Pesta, Acak and today's challenge. */
+const SPECIALS = [PARTY_ID, RANDOM_ID, DAILY_ID] as const;
 type Special = (typeof SPECIALS)[number];
+const isSpecial = (id: string): id is Special => (SPECIALS as readonly string[]).includes(id);
 
 /** Games on a shelf: a home row, or every game ordered for this screen ("Semua"). */
 function shelfGames(
@@ -191,6 +195,7 @@ export function HomePage() {
             sfx('select');
             return setWheelOpen(true);
           }
+          if (id === DAILY_ID) return openDaily();
           // OK on a shelf tab steps into its grid.
           if (shelfOf(id)) return press('down');
           const g = cardGame(id);
@@ -243,7 +248,7 @@ export function HomePage() {
     lastFocus = fid;
     const game = cardGame(fid);
     if (game) setPinned(game);
-    else if (fid === PARTY_ID || fid === RANDOM_ID) setPinned(fid);
+    else if (isSpecial(fid)) setPinned(fid);
     // The grid follows the shelf tab in focus at once (no OK needed on a remote).
     if (row.key === 'shelves') {
       const next = shelvesRef.current[col]!;
@@ -264,11 +269,15 @@ export function HomePage() {
   const top = Math.min(far ? far.top : topRow, Math.max(0, gridRows.length - ROWS_IN_VIEW));
   const pinnedNow = far ? far.pinned : pinned;
 
+  // Today's challenge (re-read on completion and at midnight WIB the next time home draws).
+  const daily = dailyNow();
+  const dailyKey = `${daily.challenge.date}|${daily.status.done}|${daily.status.streak}`;
   // Far-away main screens draw this home as it is (the store sends it on every change).
   useEffect(() => {
     if (isMirror) return;
-    homeView.value = { shelf, top, pinned, art: ownArt };
-  }, [shelf, top, pinned]);
+    const { date } = daily.challenge;
+    homeView.value = { shelf, top, pinned, art: ownArt, daily: { date, ...daily.status } };
+  }, [shelf, top, pinned, dailyKey]);
   const [offset, setOffset] = useState(0);
   useEffect(() => {
     // Measured from the first row, so the top padding (room for the focus ring) is never scrolled away.
@@ -288,8 +297,7 @@ export function HomePage() {
 
   /* ------------------------------------------------------------ render */
   const fidGame = cardGame(fid);
-  const shown: GameId | Special =
-    fidGame ?? (fid === PARTY_ID || fid === RANDOM_ID ? fid : null) ?? pinnedNow;
+  const shown: GameId | Special = fidGame ?? (isSpecial(fid) ? fid : null) ?? pinnedNow;
   const hint =
     gridRows.length > ROWS_IN_VIEW
       ? HOME.hintRows(top + 1, top + ROWS_IN_VIEW, gridRows.length)
@@ -304,6 +312,7 @@ export function HomePage() {
       sfx('select');
       return setWheelOpen(true);
     }
+    if (shown === DAILY_ID) return openDaily();
     openDetail(shown);
   };
 
@@ -315,7 +324,7 @@ export function HomePage() {
         <RandomHeroArt games={art.wheel} />
       ) : (
         <div class="hero-art" key={shown}>
-          <KeyArt id={shown} width={1100} logo={false} />
+          <KeyArt id={shown === DAILY_ID ? daily.challenge.game : shown} width={1100} logo={false} />
         </div>
       )}
       <div class="scrim-left" />
@@ -335,6 +344,8 @@ export function HomePage() {
             />
           ) : shown === RANDOM_ID ? (
             <HeroText eyebrow={HOME.randomEyebrow} title={HOME.randomTitle} line={HOME.randomText} />
+          ) : shown === DAILY_ID ? (
+            <DailyHero daily={daily} />
           ) : (
             <GameHero id={shown} n={n} />
           )}
@@ -345,7 +356,13 @@ export function HomePage() {
             onClick={heroGo}
           >
             <Icon name="play" size={16} color="#111214" />
-            {shown === PARTY_ID ? HOME.partyGo : shown === RANDOM_ID ? HOME.randomGo : HOME.openGo}
+            {shown === PARTY_ID
+              ? HOME.partyGo
+              : shown === RANDOM_ID
+                ? HOME.randomGo
+                : shown === DAILY_ID
+                  ? DAILY.go
+                  : HOME.openGo}
           </button>
         </section>
 
@@ -372,6 +389,12 @@ export function HomePage() {
                   const g = cardGame(id);
                   if (g)
                     return <GameCard key={id} id={g} shelf={shelf} n={n} on={fid === id} remote={remote} />;
+                  if (id === DAILY_ID)
+                    return (
+                      <SpecialCard key={id} id={DAILY_ID} title={DAILY.card}>
+                        <DailyCardArt daily={daily} />
+                      </SpecialCard>
+                    );
                   return id === PARTY_ID ? (
                     <SpecialCard key={id} id={PARTY_ID} title={HOME.partyCard}>
                       <AccessTag game="party" />
@@ -491,5 +514,48 @@ function SpecialCard({ id, title, children }: { id: Special; title: string; chil
       <div class="card-art">{children}</div>
       <span class="card-title">{title}</span>
     </FocusButton>
+  );
+}
+
+/** Today's challenge in the hero: the game, the level and goal, the streak, and how to open Gila. */
+function DailyHero({ daily }: { daily: DailyNow }) {
+  const { challenge: ch, status } = daily;
+  const g = GAMES[ch.game];
+  const goal = ch.goal.kind === 'win' ? DAILY.goal.win : DAILY.goal.streak(ch.goal.min);
+  return (
+    <div class="home-hero-copy" key={`daily-${ch.date}`}>
+      {/* Eyebrow and chips share one line, so the hero stays as tall as Mode Pesta's. */}
+      <span class="home-hero-chips">
+        <span class="home-hero-eyebrow">{DAILY.eyebrow}</span>
+        <span class={`daily-chip ${status.done ? 'is-done' : ''}`}>
+          {status.done ? <Icon name="check" size={14} stroke={3} /> : null}
+          {status.done ? DAILY.done : DAILY.todo}
+        </span>
+        <span class="daily-chip is-streak">
+          <Icon name="fire" size={14} stroke={2.4} />
+          {status.streak > 0 ? DAILY.streak(status.streak) : DAILY.noStreak}
+        </span>
+      </span>
+      <h1 class="home-hero-title display">{DAILY.title(g.title)}</h1>
+      <p class="home-hero-line">{DAILY.line(LEVEL.name[ch.level], goal)}</p>
+      <p class="home-hero-sub">{daily.gilaLocked ? DAILY.gilaLocked : DAILY.newEachDay}</p>
+    </div>
+  );
+}
+
+/** The daily card: the game's art with its level and a filled chip once done. */
+function DailyCardArt({ daily }: { daily: DailyNow }) {
+  const { challenge: ch, status } = daily;
+  return (
+    <>
+      <span class={`tag daily-tag level-${ch.level}`}>{LEVEL.name[ch.level]}</span>
+      {status.done && (
+        <span class="tag daily-done-tag">
+          <Icon name="check" size={12} stroke={3} />
+          {DAILY.done}
+        </span>
+      )}
+      <KeyArt id={ch.game} width={CARD_W} radius={12} />
+    </>
   );
 }

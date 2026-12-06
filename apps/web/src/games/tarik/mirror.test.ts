@@ -230,6 +230,16 @@ describe('tarik mirror', () => {
     expect(rebuilt(on).slick).toBe('on');
   });
 
+  it('carries the surprise of the round, and reads an older Host or a bad value as none', () => {
+    const run = newRun(2);
+    advance(run, (m) => m.phase === 'pull');
+    const good = JSON.parse(JSON.stringify(toMirror(source(run)))) as Record<string, unknown>;
+    expect(rebuilt(applyMirror({ ...good, ks: 'berat' })!).surprise).toBe('berat');
+    const { ks: _k, ...old } = good;
+    expect(rebuilt(applyMirror(old)!).surprise).toBeNull();
+    expect(rebuilt(applyMirror({ ...good, ks: 'licin' })!).surprise).toBeNull();
+  });
+
   it('stays well under the packet limit with 8 players', () => {
     const run = newRun(8);
     advance(run, (m) => m.phase === 'pull');

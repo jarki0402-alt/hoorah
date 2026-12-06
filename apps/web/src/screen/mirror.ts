@@ -23,12 +23,21 @@ export interface WheelSnap {
   jitter: number;
 }
 
+/** The Host's daily challenge: its WIB date and how this main screen stands with it. */
+export interface DailySnap {
+  date: string;
+  done: boolean;
+  streak: number;
+}
+
 /** What the home page shows beyond the focus: the shelf, the card row on top, the hero, the art. */
 export interface HomeSnap {
   shelf: HomeSection;
   top: number;
-  pinned: GameId | 'party' | 'random';
+  pinned: GameId | 'party' | 'random' | 'daily';
   art: { party: GameId[]; wheel: GameId[] };
+  /** Missing in packets from before the daily challenge: the far screen shows its own date. */
+  daily?: DailySnap;
 }
 
 export interface MusicSnap {
@@ -71,6 +80,8 @@ export interface ResultSnap {
   result: GameResult;
   level?: Level;
   unlocked?: boolean;
+  /** This game completed today's daily challenge; the streak after it. */
+  daily?: { streak: number };
 }
 
 /** Shell pages that count down by themselves on the Host's main screen. */
@@ -176,11 +187,26 @@ function intRecord(v: unknown): Record<number, number> | null {
 
 function parseHome(v: unknown): HomeSnap | null {
   if (!isObj(v) || !isHomeSection(v.shelf) || !isInt(v.top, 0, 100) || !isObj(v.art)) return null;
-  const pinned = v.pinned === 'party' || v.pinned === 'random' || isGameId(v.pinned) ? v.pinned : null;
+  const pinned =
+    v.pinned === 'party' || v.pinned === 'random' || v.pinned === 'daily' || isGameId(v.pinned)
+      ? v.pinned
+      : null;
   const party = gameList(v.art.party, 8);
   const wheel = gameList(v.art.wheel, 16);
   if (!pinned || !party || !wheel) return null;
-  return { shelf: v.shelf, top: v.top, pinned, art: { party, wheel } };
+  const out: HomeSnap = { shelf: v.shelf, top: v.top, pinned, art: { party, wheel } };
+  if (v.daily !== undefined) {
+    const daily = parseDaily(v.daily);
+    if (!daily) return null;
+    out.daily = daily;
+  }
+  return out;
+}
+
+function parseDaily(v: unknown): DailySnap | null {
+  if (!isObj(v) || typeof v.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v.date)) return null;
+  if (typeof v.done !== 'boolean' || !isInt(v.streak, 0, 9999)) return null;
+  return { date: v.date, done: v.done, streak: v.streak };
 }
 
 function parseWheel(v: unknown): WheelSnap | null {
@@ -218,6 +244,7 @@ function parseResult(v: unknown): ShellSnap['result'] {
   const out: ResultSnap = { gameId: v.gameId, result: r as unknown as GameResult };
   if (isLevel(v.level)) out.level = v.level;
   if (v.unlocked === true) out.unlocked = true;
+  if (isObj(v.daily) && isInt(v.daily.streak, 1, 9999)) out.daily = { streak: v.daily.streak };
   return out;
 }
 

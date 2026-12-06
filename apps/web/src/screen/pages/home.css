@@ -535,3 +535,56 @@
   top: 8px;
   z-index: 1;
 }
+
+/* Today's challenge card: its level top left, a filled "Selesai" chip bottom left once done. */
+.card-art > .tag.daily-tag {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  z-index: 1;
+}
+
+.tag.daily-tag.level-santai {
+  background: #2dd4bf;
+}
+
+.tag.daily-tag.level-seru {
+  background: var(--yellow);
+}
+
+.tag.daily-tag.level-gila {
+  background: var(--orange);
+}
+
+.card-art > .tag.daily-done-tag {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #22b35e;
+}
+
+.daily-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.daily-chip.is-done {
+  color: var(--ink);
+  background: #22b35e;
+}
+
+.daily-chip.is-streak {
+  color: var(--ink);
+  background: var(--yellow);
+}

@@ -155,6 +155,33 @@ describe('far-away main screen snapshot', () => {
     expect(parseShellSnap(wire(old))).toEqual(snap());
   });
 
+  it("carries the Host's daily challenge card and its completion; older packets have none", () => {
+    const home = {
+      shelf: 'all' as const,
+      top: 0,
+      pinned: 'daily' as const,
+      art: { party: [], wheel: [] },
+      daily: { date: '2026-12-06', done: true, streak: 3 },
+    };
+    expect(parseShellSnap(wire(snap({ home })))).toEqual(snap({ home }));
+    const result = {
+      gameId: 'tarik' as const,
+      result: { title: 'Menang', ranking: [{ playerId: 1, score: 9, rank: 1 }] },
+      level: 'gila' as const,
+      daily: { streak: 3 },
+    };
+    expect(parseShellSnap(wire(snap({ page: 'results', result })))).toEqual(
+      snap({ page: 'results', result }),
+    );
+    const { daily: _d, ...oldResult } = result;
+    expect(parseShellSnap(wire(snap({ page: 'results', result: oldResult })))?.result).toEqual(oldResult);
+    const bad = { ...home, daily: { date: 'kemarin', done: true, streak: 3 } };
+    expect(parseShellSnap(wire(snap({ home: bad })))).toBeNull();
+    expect(
+      parseShellSnap(wire(snap({ home: { ...home, daily: { ...home.daily, streak: -1 } } }))),
+    ).toBeNull();
+  });
+
   it('shows whole seconds left of a deadline, never below zero', () => {
     expect(secondsLeft(10_000, 0)).toBe(10);
     expect(secondsLeft(10_000, 1)).toBe(10);
